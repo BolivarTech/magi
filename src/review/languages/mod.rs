@@ -2250,4 +2250,112 @@ mod tests {
         let py = reg.get("t.py").expect("python");
         assert!(!py.is_skipped_test("@pytest.mark.skip_slow\ndef test_a():\n    assert a() == 1\n"));
     }
+    #[test]
+    fn standard_assertion_marks_of_each_framework_count() {
+        // REQ-T16 b is an open list of families (review round 1, controller decision): the standard assertions of
+        // each language's main framework count, one row per mark.
+        let reg = LanguageRegistry::new();
+        for (path, text) in [
+            ("a.rs", "#[test]\nfn t() {\n    assert!(a());\n}\n"),
+            ("a.rs", "#[test]\nfn t() {\n    assert_eq!(a(), 1);\n}\n"),
+            ("a.rs", "#[test]\nfn t() {\n    assert_ne!(a(), 2);\n}\n"),
+            ("a.rs", "#[test]\nfn t() {\n    debug_assert!(a());\n}\n"),
+            (
+                "a.rs",
+                "#[test]\nfn t() {\n    debug_assert_eq!(a(), 1);\n}\n",
+            ),
+            (
+                "a.rs",
+                "#[test]\nfn t() {\n    debug_assert_ne!(a(), 2);\n}\n",
+            ),
+            ("a.rs", "#[test]\n#[should_panic]\nfn t() {\n    a();\n}\n"),
+            ("test_a.py", "def test_a():\n    assert a() == 1\n"),
+            (
+                "test_a.py",
+                "def test_a():\n    with pytest.raises(ValueError):\n        a()\n",
+            ),
+            (
+                "test_a.py",
+                "def test_a():\n    if a():\n        pytest.fail(\"x\")\n",
+            ),
+            ("test_a.py", "def test_a(self):\n    self.assertTrue(a())\n"),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    if A() != 1 { t.Error(\"x\") }\n}\n",
+            ),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    if A() != 1 { t.Fatal(\"x\") }\n}\n",
+            ),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    assert.Equal(t, 1, A())\n}\n",
+            ),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    require.NoError(t, A())\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    assertEquals(1, f());\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    assertTrue(f());\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    assertNotNull(f());\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    assertThrows(E.class, () -> f());\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    assertThat(f()).isEqualTo(1);\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    if (f() != 1) { fail(\"x\"); }\n}\n",
+            ),
+            ("main.cc", "TEST_CASE(\"a\") {\n  REQUIRE(f() == 1);\n}\n"),
+            ("main.cc", "TEST_CASE(\"a\") {\n  CHECK(f() == 1);\n}\n"),
+            ("main.cc", "TEST(A, B) {\n  EXPECT_EQ(f(), 1);\n}\n"),
+            ("main.cc", "TEST(A, B) {\n  ASSERT_EQ(f(), 1);\n}\n"),
+            (
+                "foo.test.ts",
+                "it('a', () => {\n  expect(f()).toBe(1);\n});\n",
+            ),
+            (
+                "foo.test.ts",
+                "it('a', async () => {\n  expect.assertions(1);\n  await f();\n});\n",
+            ),
+            ("foo.test.ts", "it('a', () => {\n  assert(f());\n});\n"),
+            (
+                "foo.test.ts",
+                "it('a', () => {\n  assert.strictEqual(f(), 1);\n});\n",
+            ),
+        ] {
+            assert!(
+                reg.get(path).expect("known").has_assertion(text),
+                "{path}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_catch2_scenario_is_a_test_unit() {
+        // REQ-T16 a (review round 1, controller decision): the plan names `SCENARIO` beside `TEST_CASE` as a header.
+        let reg = LanguageRegistry::new();
+        let path = "tests/main.cc";
+        let ex = reg.get(path).expect("cpp");
+        let src = "SCENARIO(\"pays\") {\n  REQUIRE(f() == 1);\n}\n";
+        let units = ex.extract_units(src, path, ChangedLines::All);
+        let unit = units
+            .iter()
+            .find(|u| u.name == "SCENARIO")
+            .expect("fixture: the scenario block is one unit");
+        assert!(ex.is_test_unit(unit));
+    }
 }
