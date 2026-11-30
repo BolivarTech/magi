@@ -2141,4 +2141,113 @@ mod tests {
             changed_lines: Vec::new(),
         }
     }
+    #[test]
+    fn a_js_test_base_name_keeps_every_dot_before_its_mark() {
+        // REQ-T02 (review round 1): only the `.test`/`.spec` mark is stripped; the Angular/NestJS name
+        // `pay.service.spec.ts` is about `pay.service.ts`, not about `pay`.
+        let reg = LanguageRegistry::new();
+        let ts = reg.get("src/pay.service.spec.ts").expect("typescript");
+        assert_eq!(
+            ts.test_base_name("src/pay.service.spec.ts").as_deref(),
+            Some("pay.service")
+        );
+        assert_eq!(
+            ts.test_base_name("src/pay.service.test.ts").as_deref(),
+            Some("pay.service")
+        );
+        let cands = ts.candidate_test_paths("src/pay.service.ts");
+        assert!(
+            cands.contains(&"src/pay.service.spec.ts".to_string()),
+            "{cands:?}"
+        );
+        assert!(
+            cands.contains(&"src/pay.service.test.ts".to_string()),
+            "{cands:?}"
+        );
+        for c in &cands {
+            assert_eq!(
+                ts.test_base_name(c).as_deref(),
+                Some("pay.service"),
+                "{c} maps back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_python_function_named_test_without_an_underscore_is_not_a_test_unit() {
+        // REQ-T16 a (review round 1): the convention is `def test_*` and `class Test*`; `testable()` is code.
+        let reg = LanguageRegistry::new();
+        let path = "src/a.py";
+        let ex = reg.get(path).expect("python");
+        let src = "def testable():\n    return 1\n\ndef test_a():\n    assert testable() == 1\n\nclass TestB:\n    def testing_mode(self):\n        return 2\n";
+        let names: Vec<String> = units_one_level_down(ex, src, path)
+            .into_iter()
+            .filter(|u| ex.is_test_unit(u))
+            .map(|u| u.name)
+            .collect();
+        assert_eq!(names, vec!["test_a".to_string()]);
+        let class = ex
+            .extract_units(src, path, ChangedLines::All)
+            .into_iter()
+            .find(|u| u.name == "TestB")
+            .expect("fixture: the class is one unit");
+        assert!(
+            !ex.is_test_unit(&class),
+            "a class with no `def test_` method is no test container"
+        );
+    }
+
+    #[test]
+    fn a_one_line_control_statement_is_not_a_call_unit() {
+        // U19 (review round 1): the rule is for calls; a keyword statement is no callee.
+        let reg = LanguageRegistry::new();
+        for path in ["bar.js", "bar.ts"] {
+            let ex = reg.get(path).expect("known");
+            for src in [
+                "if (ready) { items.forEach((x) => log(x)); }\n",
+                "for (const x of xs) { xs.map((y) => y); }\n",
+                "while (go()) { run(function () { step(); }); }\n",
+            ] {
+                let names: Vec<String> = ex
+                    .extract_units(src, path, ChangedLines::All)
+                    .into_iter()
+                    .map(|u| u.name)
+                    .collect();
+                assert!(
+                    !names
+                        .iter()
+                        .any(|n| ["if", "for", "while"].contains(&n.as_str())),
+                    "{path}: {src} gave {names:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_class_literal_is_not_a_class_declaration_for_skipped_scopes() {
+        // REQ-T16d (review round 1): `E.class` in a disabled one-line test must not open a scope that covers the
+        // next, live test.
+        let reg = LanguageRegistry::new();
+        let java = reg.get("PayTest.java").expect("java");
+        let text = "class PayTest {\n    @Disabled\n    @Test\n    void a() { assertThrows(E.class, () -> f()); }\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n";
+        let scopes = java.skipped_scopes(text);
+        assert!(
+            !scopes.iter().any(|&(a, b)| a <= 6 && 6 <= b),
+            "line 6 is live: {scopes:?}"
+        );
+    }
+
+    #[test]
+    fn a_skip_or_failure_query_is_not_a_mark() {
+        // REQ-T16 b/T16d (review round 1): a mark ends at an identifier boundary; `t.Skipped()` and `t.Failed()`
+        // only ask, and `@pytest.mark.skip_slow` is a mark of the user's own.
+        let reg = LanguageRegistry::new();
+        let go = reg.get("a_test.go").expect("go");
+        assert!(
+            !go.is_skipped_test("func TestA(t *testing.T) {\n    if t.Skipped() { log() }\n}\n")
+        );
+        assert!(!go.has_assertion("func TestA(t *testing.T) {\n    if t.Failed() { log() }\n}\n"));
+        let py = reg.get("t.py").expect("python");
+        assert!(!py.is_skipped_test("@pytest.mark.skip_slow\ndef test_a():\n    assert a() == 1\n"));
+    }
 }
