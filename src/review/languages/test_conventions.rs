@@ -317,44 +317,28 @@ const PYTHON_STDLIB_MODULES: &[&str] = &[
     "zoneinfo",
 ];
 
-/// Rust assertion marks that must appear at an identifier boundary in the code-only view.
-const RUST_ASSERTION_MARKS: &[&str] = &[
-    "assert!",
-    "assert_eq!",
-    "assert_ne!",
-    "debug_assert",
-    "#[should_panic",
-];
+/// Rust assertion marks (REQ-T16 b): `assert!`, `assert_eq!` and the `#[should_panic]` attribute.
+const RUST_ASSERTION_MARKS: &[&str] = &["assert!", "assert_eq!", "#[should_panic"];
 
-/// Python assertion marks (excluding the `assert` keyword, which needs a word boundary after it).
-const PYTHON_ASSERTION_MARKS: &[&str] = &[
-    "self.assert",
-    "pytest.raises",
-    "pytest.warns",
-    "pytest.fail",
-];
+/// The Python assertion keyword (REQ-T16 b): a keyword mark, so an identifier character may not follow it.
+const PYTHON_ASSERTION_KEYWORD: &str = "assert";
 
-/// Go assertion marks that are methods of the `*testing.T` receiver.
-const GO_ASSERTION_RECEIVER_MARKS: &[&str] = &["Error", "Fatal", "Fail"];
+/// Python assertion marks besides the keyword (REQ-T16 b): `pytest.raises` and unittest's `self.assert*`.
+const PYTHON_ASSERTION_MARKS: &[&str] = &["self.assert", "pytest.raises"];
 
-/// Go testify-style assertion prefixes.
-const GO_TESTIFY_ASSERTION_MARKS: &[&str] = &["assert.", "require."];
+/// Go assertion marks (REQ-T16 b), methods of the `*testing.T` receiver: `t.Error` (covers `t.Errorf`) and
+/// `t.Fatal` (covers `t.Fatalf`).
+const GO_ASSERTION_RECEIVER_MARKS: &[&str] = &["Error", "Fatal"];
 
-/// Java assertion marks (the plain `assert` prefix is handled separately).
-const JAVA_ASSERTION_MARKS: &[&str] = &["Assert.", "Assertions.", "fail("];
+/// Java assertion marks (REQ-T16 b): JUnit's `assertEquals` and `assertThrows`.
+const JAVA_ASSERTION_MARKS: &[&str] = &["assertEquals", "assertThrows"];
 
-/// JavaScript / TypeScript assertion prefixes.
-const JS_ASSERTION_MARKS: &[&str] = &["expect(", "expect.", "assert(", "assert."];
+/// JavaScript / TypeScript assertion marks (REQ-T16 b): Jest's and Vitest's `expect(`.
+const JS_ASSERTION_MARKS: &[&str] = &["expect("];
 
-/// C / C++ assertion prefixes.
-const CPP_ASSERTION_MARKS: &[&str] = &[
-    "REQUIRE",
-    "CHECK",
-    "EXPECT_",
-    "ASSERT_",
-    "TEST_ASSERT",
-    "assert(",
-];
+/// C / C++ assertion marks (REQ-T16 b): Catch2's `REQUIRE`/`CHECK` (and their `_FALSE`/`_THROWS` forms) and
+/// GoogleTest's `EXPECT_*`.
+const CPP_ASSERTION_MARKS: &[&str] = &["REQUIRE", "CHECK", "EXPECT_"];
 
 /// Callees that identify a JavaScript / TypeScript test unit.
 const JS_TEST_CALLEES: &[&str] = &[
@@ -370,20 +354,10 @@ const JS_TEST_CALLEES: &[&str] = &[
     "it.each",
     "test.each",
     "describe.each",
-    "it.only",
-    "test.only",
-    "describe.only",
 ];
 
-/// Callees that identify a C / C++ test unit.
-const CPP_TEST_CALLEES: &[&str] = &[
-    "TEST_CASE",
-    "SCENARIO",
-    "TEST",
-    "TEST_F",
-    "TEST_P",
-    "TYPED_TEST",
-];
+/// Callees that identify a C / C++ test unit (REQ-T16 a): Catch2's `TEST_CASE` and GoogleTest's `TEST`/`TEST_F`.
+const CPP_TEST_CALLEES: &[&str] = &["TEST_CASE", "TEST", "TEST_F"];
 
 /// JavaScript / TypeScript callees whose whole header is skipped.
 const JS_SKIP_CALLEES: &[&str] = &[
@@ -395,11 +369,25 @@ const JS_SKIP_CALLEES: &[&str] = &[
     "xdescribe",
 ];
 
-/// Python decorators whose presence marks a skipped test.
-const PYTHON_SKIP_MARKS: &[&str] = &["@pytest.mark.skip", "@unittest.skip"];
+/// Python decorators that skip a test (REQ-T16d), matched whole (an identifier character may not follow, so a
+/// user's own `@pytest.mark.skip_slow` is no skip).
+const PYTHON_SKIP_MARKS: &[&str] = &[
+    "@pytest.mark.skip",
+    "@pytest.mark.skipif",
+    "@unittest.skip",
+    "@unittest.skipIf",
+    "@unittest.skipUnless",
+];
 
-/// Java annotations whose presence marks a skipped test or skipped class scope.
+/// Java annotations that disable a test or a class (REQ-T16d): JUnit 5 `@Disabled`, JUnit 4 `@Ignore`, matched
+/// whole (JUnit 5's conditional `@DisabledOnOs` and kin are not in the contract).
 const JAVA_SKIP_MARKS: &[&str] = &["@Disabled", "@Ignore"];
+
+/// Go skip methods of the `*testing.T` receiver (REQ-T16d), with their `(` so the query `t.Skipped()` is none.
+const GO_SKIP_RECEIVER_MARKS: &[&str] = &["Skip(", "SkipNow(", "Skipf("];
+
+/// The Catch2 tags that hide a test case (REQ-T16d): `[.]` and `[!hide]`.
+const CATCH2_HIDDEN_TAGS: &[&str] = &["[.]", "[!hide]"];
 
 /// Rust skip prefix; the following character must be `]`, `=`, a space or a tab.
 const RUST_SKIP_MARK: &str = "#[ignore";
@@ -410,7 +398,9 @@ const RUST_TEST_DIRS: &[&str] = &["tests"];
 /// Python test directory name (`tests/**`).
 const PYTHON_TEST_DIRS: &[&str] = &["tests"];
 
-/// Java test directory name (`test/**`).
+/// Java test directory name (`test/**`, which covers Maven's `src/test/**`). A Java file outside it is a test by
+/// its name: `*Test.java`, `*_Test.java`, or `Test*.java` only when an uppercase letter follows the prefix (a class
+/// name: `TestLuhn.java` is a test, `Testimony.java` is not; REQ-T01, declared narrowing of the `Test*` glob).
 const JAVA_TEST_DIRS: &[&str] = &["test"];
 
 /// JavaScript / TypeScript test directory name (`__tests__/**`).
@@ -512,11 +502,14 @@ impl TestLanguage {
                 .unwrap_or(parts.stem)
                 .to_string(),
             TestLanguage::Java => remove_java_mark(parts.stem),
-            TestLanguage::JavaScript | TestLanguage::TypeScript => parts
-                .file
-                .split_once('.')
-                .map_or(parts.file, |(a, _)| a)
-                .to_string(),
+            TestLanguage::JavaScript | TestLanguage::TypeScript => {
+                let name = js_module_name(parts.file);
+                JS_NAME_MARKS
+                    .iter()
+                    .find_map(|mark| name.strip_suffix(mark))
+                    .unwrap_or(name)
+                    .to_string()
+            }
             TestLanguage::C | TestLanguage::Cpp => remove_cpp_mark(parts.stem),
         };
         if base.is_empty() {
@@ -548,7 +541,6 @@ impl TestLanguage {
         match self {
             TestLanguage::Rust => {
                 push_cand(&mut cands, "tests", &format!("{}.rs", parts.stem));
-                push_cand(&mut cands, "tests/unit", &format!("{}.rs", parts.stem));
             }
             TestLanguage::Python => {
                 for dir in ["tests", "tests/unit"] {
@@ -596,21 +588,11 @@ impl TestLanguage {
                 }
             }
             TestLanguage::JavaScript | TestLanguage::TypeScript => {
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("{}.test.{}", parts.stem, ext),
-                );
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("{}.spec.{}", parts.stem, ext),
-                );
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("__tests__/{}.{}", parts.stem, ext),
-                );
+                let name = js_module_name(parts.file);
+                for mark in JS_NAME_MARKS {
+                    push_cand(&mut cands, parts.dir, &format!("{name}{mark}.{ext}"));
+                }
+                push_cand(&mut cands, parts.dir, &format!("__tests__/{name}.{ext}"));
             }
             TestLanguage::C | TestLanguage::Cpp => {
                 for dir in ["test", "tests"] {
@@ -787,6 +769,16 @@ impl TestLanguage {
             }
         }
     }
+}
+
+/// The JavaScript / TypeScript test marks of a file name (REQ-T01, T02), right before its extension:
+/// `foo.test.ts`, `foo.spec.js`.
+const JS_NAME_MARKS: &[&str] = &[".test", ".spec"];
+
+/// A JavaScript / TypeScript file name without its last extension: `pay.service.ts` gives `pay.service`, and
+/// `pay.service.spec.ts` gives `pay.service.spec` (its mark is stripped by the caller, [`JS_NAME_MARKS`]). O(n).
+fn js_module_name(file: &str) -> &str {
+    file.rsplit_once('.').map_or(file, |(name, _)| name)
 }
 
 /// Splits a plain path into its directory, file name, stem (before the first `.`) and extension (after the last `.`).
@@ -982,9 +974,7 @@ fn is_callee_char(c: char) -> bool {
 /// Rust test-unit detection.
 fn rust_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
-        UnitKind::Function | UnitKind::Method => {
-            mark_matches(view, "#[test]", false) || mark_matches(view, "#[tokio::test", false)
-        }
+        UnitKind::Function | UnitKind::Method => mark_matches(view, "#[test]", false),
         UnitKind::Module => {
             (unit.name == "tests" || mark_matches(view, "#[cfg(test)]", false))
                 && brace_balanced_with_open(view)
@@ -996,8 +986,10 @@ fn rust_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
 /// Python test-unit detection.
 fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
-        UnitKind::Function | UnitKind::Method => unit.name.starts_with("test"),
-        UnitKind::Class => unit.name.starts_with("Test") && view.contains("def test"),
+        UnitKind::Function | UnitKind::Method => {
+            unit.name == "test" || unit.name.starts_with("test_")
+        }
+        UnitKind::Class => unit.name.starts_with("Test") && mark_matches(view, "def test_", false),
         _ => false,
     }
 }
@@ -1065,17 +1057,12 @@ fn cpp_is_test_unit(view: &str) -> bool {
 
 /// Python assertion detection.
 fn python_has_assertion(view: &str) -> bool {
-    if mark_matches(view, "assert", true) {
-        return true;
-    }
-    has_any_mark(view, PYTHON_ASSERTION_MARKS, false)
+    mark_matches(view, PYTHON_ASSERTION_KEYWORD, true)
+        || has_any_mark(view, PYTHON_ASSERTION_MARKS, false)
 }
 
 /// Java assertion detection.
 fn java_has_assertion(view: &str) -> bool {
-    if mark_matches(view, "assert", false) {
-        return true;
-    }
     has_any_mark(view, JAVA_ASSERTION_MARKS, false)
 }
 
@@ -1088,7 +1075,7 @@ fn go_has_assertion(view: &str) -> bool {
             }
         }
     }
-    has_any_mark(view, GO_TESTIFY_ASSERTION_MARKS, false)
+    false
 }
 
 /// Returns every `*testing.T` receiver name found in `view`, defaulting to `t`.
@@ -1140,13 +1127,16 @@ fn rust_is_skipped(view: &str) -> bool {
 
 /// Python skip detection.
 fn python_is_skipped(view: &str) -> bool {
-    has_any_mark(view, PYTHON_SKIP_MARKS, false)
+    has_any_mark(view, PYTHON_SKIP_MARKS, true)
 }
 
 /// Go skip detection.
 fn go_is_skipped(view: &str) -> bool {
     for receiver in go_receivers(view) {
-        if mark_matches(view, &format!("{receiver}.Skip"), false) {
+        if GO_SKIP_RECEIVER_MARKS
+            .iter()
+            .any(|mark| mark_matches(view, &format!("{receiver}.{mark}"), false))
+        {
             return true;
         }
     }
@@ -1155,7 +1145,7 @@ fn go_is_skipped(view: &str) -> bool {
 
 /// Java skip detection.
 fn java_is_skipped(view: &str) -> bool {
-    has_any_mark(view, JAVA_SKIP_MARKS, false)
+    has_any_mark(view, JAVA_SKIP_MARKS, true)
 }
 
 /// JavaScript / TypeScript skip detection (header-only callee rule).
@@ -1172,7 +1162,7 @@ fn cpp_is_skipped(view: &str, text: &str) -> bool {
         return false;
     };
     let is_catch = matches!(callee, "TEST_CASE" | "SCENARIO");
-    let is_gtest = matches!(callee, "TEST" | "TEST_F" | "TEST_P" | "TYPED_TEST");
+    let is_gtest = matches!(callee, "TEST" | "TEST_F");
     if !is_catch && !is_gtest {
         return false;
     }
@@ -1210,7 +1200,7 @@ fn cpp_is_skipped(view: &str, text: &str) -> bool {
     if is_catch {
         if let Some(&second) = string_offsets.get(1) {
             if let Some(tags) = raw_string_between_quotes(text, second, '"') {
-                if tags.contains("[.") || tags.contains("[!hide]") {
+                if CATCH2_HIDDEN_TAGS.iter().any(|tag| tags.contains(tag)) {
                     return true;
                 }
             }
@@ -1248,7 +1238,7 @@ const JAVA_CLASS_KEYWORD: &str = "class";
 const PYTEST_MODULE_MARK_NAME: &str = "pytestmark";
 
 /// The pytest mark that skips (covers `skipif`) when it appears in a module's `pytestmark` value.
-const PYTEST_MODULE_SKIP_MARK: &str = "pytest.mark.skip";
+const PYTEST_MODULE_SKIP_MARKS: &[&str] = &["pytest.mark.skip", "pytest.mark.skipif"];
 
 /// The lines of `view` as `str::lines` gives them (a CRLF line without its `\r`), each with the byte offset where it
 /// starts in `view`. O(F) in the view's bytes.
@@ -1300,8 +1290,14 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
             let after = line
                 .get(rel.saturating_add(JAVA_CLASS_KEYWORD.len())..)
                 .unwrap_or("");
-            if before.chars().next_back().is_some_and(is_ident_char)
+            // A declaration names its class right after the keyword; `E.class` (a class literal) has a `.` before
+            // it and is no declaration.
+            if before
+                .chars()
+                .next_back()
+                .is_some_and(|c| is_ident_char(c) || c == '.')
                 || after.chars().next().is_some_and(is_ident_char)
+                || !after.trim_start().starts_with(is_ident_char)
             {
                 continue;
             }
@@ -1310,7 +1306,7 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
             let annotations = lines.get(first..i).unwrap_or(&[]);
             let marked = std::iter::once(before)
                 .chain(annotations.iter().map(|&(_, l)| l))
-                .any(|t| has_any_mark(t, JAVA_SKIP_MARKS, false));
+                .any(|t| has_any_mark(t, JAVA_SKIP_MARKS, true));
             if !marked {
                 continue;
             }
@@ -1380,7 +1376,7 @@ fn python_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
         let decorators = lines.get(first..i).unwrap_or(&[]);
         if !decorators
             .iter()
-            .any(|&(_, l)| has_any_mark(l, PYTHON_SKIP_MARKS, false))
+            .any(|&(_, l)| has_any_mark(l, PYTHON_SKIP_MARKS, true))
         {
             continue;
         }
@@ -1405,7 +1401,7 @@ fn leading_spaces(line: &str) -> usize {
 }
 
 /// Whether line `i` is a top-level `pytestmark = …` assignment (no indentation, a single `=`) whose value, read to
-/// the end of the line or past it while a bracket it opened is unclosed, holds [`PYTEST_MODULE_SKIP_MARK`] (which
+/// the end of the line or past it while a bracket it opened is unclosed, holds one of [`PYTEST_MODULE_SKIP_MARKS`] (which
 /// covers `skipif`; `xfail` and other marks do not). O(k) for the k lines of the value.
 fn pytestmark_skips(lines: &[(usize, &str)], i: usize) -> bool {
     let Some(value) = lines
@@ -1438,7 +1434,7 @@ fn pytestmark_skips(lines: &[(usize, &str)], i: usize) -> bool {
             break;
         }
     }
-    mark_matches(&text, PYTEST_MODULE_SKIP_MARK, false)
+    has_any_mark(&text, PYTEST_MODULE_SKIP_MARKS, true)
 }
 
 /// Rust import extraction.

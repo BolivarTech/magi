@@ -918,7 +918,8 @@ impl BraceFamilyExtractor {
     /// The name of the one-line call on line `j` (0-based), for extractors with `one_line_calls`
     /// (JavaScript, TypeScript; U19, U24): a top-level line (depth 0 before it, not a block's
     /// body, not starting inside a literal) that opens with a callee (an identifier, dotted or
-    /// not: `it`, `it.skip`, `app.get`) and its `(`, that leaves no brace, parenthesis or bracket
+    /// not: `it`, `it.skip`, `app.get`; never a keyword of `not_function_names`, so a one-line
+    /// `if (x) { … }` is no call) and its `(`, that leaves no brace, parenthesis or bracket
     /// open nor closes one opened above, and whose arguments hold a function in code: an arrow
     /// `=>` (block or expression body) or the `function` keyword. An object literal
     /// (`foo({ a: 1 });`) holds none, so it stays what it was. The trailing `;` is optional.
@@ -967,7 +968,10 @@ impl BraceFamilyExtractor {
             .find(|c: char| !(is_js_word_char(c) || c == '.'))
             .unwrap_or(trimmed.len());
         let callee = trimmed.get(..callee_len)?;
+        // A keyword statement (`if (x) { … }`, `for`, `while`, `switch`, `catch`, `with`, `return`)
+        // is no call: its word is one of `not_function_names`.
         if callee.is_empty()
+            || self.not_function_names.contains(&callee)
             || callee.starts_with('.')
             || callee.starts_with(|c: char| c.is_ascii_digit())
             || !trimmed.get(callee_len..)?.trim_start().starts_with('(')
