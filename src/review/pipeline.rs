@@ -273,7 +273,7 @@ fn context_kind_name(kind: &ContextKind) -> &'static str {
         ContextKind::Unit => "unit",
         ContextKind::Definition => "definition",
         ContextKind::Caller => "caller",
-        ContextKind::Test => todo!(),
+        ContextKind::Test => "test",
         ContextKind::Documentation => "documentation",
         ContextKind::History => "history",
     }
@@ -1538,16 +1538,16 @@ fn write_context(prompt: &mut String, items: &[ContextItem]) {
     }
 }
 
-/// Position of a context kind in the fixed priority (unit, definition, caller, documentation,
-/// history).
+/// Position of a context kind in the fixed priority (unit, definition, caller, test,
+/// documentation, history).
 fn kind_rank(kind: &ContextKind) -> u8 {
     match kind {
         ContextKind::Unit => 0,
         ContextKind::Definition => 1,
         ContextKind::Caller => 2,
-        ContextKind::Test => todo!(),
-        ContextKind::Documentation => 3,
-        ContextKind::History => 4,
+        ContextKind::Test => 3,
+        ContextKind::Documentation => 4,
+        ContextKind::History => 5,
     }
 }
 
@@ -1678,8 +1678,9 @@ fn masked_store_item(item: &ContextItem) -> Option<&'static str> {
         ContextKind::Documentation | ContextKind::History => {
             masked_pattern(&item.text).or_else(|| masked_pattern(&item.label))
         }
-        ContextKind::Test => todo!(),
-        ContextKind::Unit | ContextKind::Definition | ContextKind::Caller => None,
+        ContextKind::Unit | ContextKind::Definition | ContextKind::Caller | ContextKind::Test => {
+            None
+        }
     }
 }
 

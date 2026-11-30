@@ -278,7 +278,8 @@ pub fn charged_tokens(batch_tokens: usize, units: &[ContextItem], code: &[Contex
 /// * `batch_tokens` - Tokens of the batch's own code.
 /// * `limit_tokens` - The budget for the batch and its context.
 /// * `units` - The containing units of the batch's changes.
-/// * `definitions` - Definitions followed by callers, in that order.
+/// * `definitions` - Definitions followed by callers and tests, in that order; a test wins the
+///   span it shares with a definition or a caller, in either arrival order.
 /// * `docs` - Documentation chunks, best first, or `None`.
 /// * `history` - Validated historical findings, best first, or `None`.
 ///
@@ -338,10 +339,30 @@ pub fn assemble(
     for item in optional {
         // MAGI FIX (MS3 §6 loop5): a span counts as seen only once its item entered; a trimmed
         // one marked it too, and a later item of that span went undeclared.
-        let key = matches!(item.kind, ContextKind::Definition | ContextKind::Caller)
-            .then(|| dedup_key(&item))
-            .flatten();
+        let key = matches!(
+            item.kind,
+            ContextKind::Definition | ContextKind::Caller | ContextKind::Test
+        )
+        .then(|| dedup_key(&item))
+        .flatten();
         if key.as_ref().is_some_and(|key| seen.contains(key)) {
+            // REQ-T10d: a test wins its span over a definition or a caller that entered first,
+            // so the mage sees the span once, framed `test`; every other pair keeps the first.
+            if let Some(slot) = key
+                .as_ref()
+                .filter(|_| item.kind == ContextKind::Test)
+                .and_then(|key| replaceable_slot(&items, key))
+            {
+                let cost = item_cost(&item);
+                let freed = items.get(slot).map_or(0, item_cost);
+                let after = used.saturating_sub(freed).saturating_add(cost);
+                if after <= limit_tokens {
+                    used = after;
+                    if let Some(entry) = items.get_mut(slot) {
+                        *entry = item;
+                    }
+                }
+            }
             continue;
         }
         if !full {
@@ -1049,6 +1070,15 @@ pub fn doc_search_query(prefix: &str, text: &str) -> Option<String> {
     // matches), over the whole masked query, the prefix included.
     let masked = mask_secrets(&joined);
     Some(cut_on_char(&masked, DOC_QUERY_MAX_BYTES).to_string())
+}
+
+/// The position in `items` of the definition or caller that holds the span `key`, if any: the
+/// one a test of the same span replaces. O(n).
+fn replaceable_slot(items: &[ContextItem], key: &(String, (u32, u32), bool)) -> Option<usize> {
+    items.iter().position(|item| {
+        matches!(item.kind, ContextKind::Definition | ContextKind::Caller)
+            && dedup_key(item).as_ref() == Some(key)
+    })
 }
 
 #[cfg(test)]
