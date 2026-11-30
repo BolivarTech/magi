@@ -2358,4 +2358,63 @@ mod tests {
             .expect("fixture: the scenario block is one unit");
         assert!(ex.is_test_unit(unit));
     }
+    #[test]
+    fn a_qualified_java_assertion_counts_and_an_arbitrary_receiver_does_not() {
+        // REQ-T16 b (review round 2): JUnit's static calls are often written through their class, also fully
+        // qualified; a `.assert*` of any other receiver is a helper of the code under test, not an assertion.
+        let reg = LanguageRegistry::new();
+        let java = reg.get("FooTest.java").expect("java");
+        for (text, asserts) in [
+            (
+                "@Test
+void a() {
+    Assertions.assertEquals(1, f());
+}
+",
+                true,
+            ),
+            (
+                "@Test
+void a() {
+    Assert.assertTrue(f());
+}
+",
+                true,
+            ),
+            (
+                "@Test
+void a() {
+    org.junit.Assert.assertEquals(1, f());
+}
+",
+                true,
+            ),
+            (
+                "@Test
+void a() {
+    if (f() != 1) { Assertions.fail(\"x\"); }
+}
+",
+                true,
+            ),
+            (
+                "@Test
+void a() {
+    validator.assertValid(f());
+}
+",
+                false,
+            ),
+            (
+                "@Test
+void a() {
+    MyAssert.assertTrue(f());
+}
+",
+                false,
+            ),
+        ] {
+            assert_eq!(java.has_assertion(text), asserts, "{text}");
+        }
+    }
 }
