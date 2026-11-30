@@ -47,6 +47,7 @@ pub mod rag;
 pub mod report;
 pub mod secrets;
 pub mod source;
+pub mod test_assoc;
 pub mod validate;
 pub mod window;
 
