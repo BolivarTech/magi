@@ -273,6 +273,7 @@ fn context_kind_name(kind: &ContextKind) -> &'static str {
         ContextKind::Unit => "unit",
         ContextKind::Definition => "definition",
         ContextKind::Caller => "caller",
+        ContextKind::Test => todo!(),
         ContextKind::Documentation => "documentation",
         ContextKind::History => "history",
     }
@@ -1544,9 +1545,16 @@ fn kind_rank(kind: &ContextKind) -> u8 {
         ContextKind::Unit => 0,
         ContextKind::Definition => 1,
         ContextKind::Caller => 2,
+        ContextKind::Test => todo!(),
         ContextKind::Documentation => 3,
         ContextKind::History => 4,
     }
+}
+
+/// Test hook for [`kind_rank`].
+#[cfg(test)]
+pub(crate) fn kind_rank_for_test(kind: &ContextKind) -> u8 {
+    kind_rank(kind)
 }
 
 /// Whether the secret detector matches an item's text, path or label (RV22).
@@ -1670,6 +1678,7 @@ fn masked_store_item(item: &ContextItem) -> Option<&'static str> {
         ContextKind::Documentation | ContextKind::History => {
             masked_pattern(&item.text).or_else(|| masked_pattern(&item.label))
         }
+        ContextKind::Test => todo!(),
         ContextKind::Unit | ContextKind::Definition | ContextKind::Caller => None,
     }
 }
@@ -2593,6 +2602,32 @@ mod tests {
     use crate::review::test_support::{real_report, FakeGit};
     use crate::review::validate::DiscardCause;
     use crate::review::window::BATCH_WINDOW_FRACTION_PERCENT;
+
+    #[test]
+    fn a_test_context_item_is_framed_as_test() {
+        assert_eq!(context_kind_name(&ContextKind::Test), "test");
+    }
+
+    #[test]
+    fn a_masked_test_context_item_is_not_withheld_as_a_store_item() {
+        // REQ-T11: a test comes from the review's own source, already masked there, like a
+        // caller; only memory-store items (documentation, history) carry the store's withholding
+        // rule. Test in that arm would withhold every test whose source text was masked.
+        let item = |kind| ContextItem {
+            kind,
+            file: "tests/a.rs".into(),
+            label: "parses".into(),
+            text: "fn parses() { let k = \"<redacted: stripe-key>\"; }".into(),
+            candidate: false,
+            lines: Some((1, 1)),
+            old_side: false,
+        };
+        assert!(
+            masked_store_item(&item(ContextKind::Documentation)).is_some(),
+            "fixture: the text carries a mask"
+        );
+        assert_eq!(masked_store_item(&item(ContextKind::Test)), None);
+    }
 
     /// The pool window whose batch limit is 280 tokens, of which the line-number legend takes
     /// ~70 and leaves ~210: one `workspace` file (~148 tokens with its header and its line

@@ -32,8 +32,12 @@ use super::source::ContentSource;
 use super::window::estimate_tokens;
 
 /// What a context item is. The declaration order is the priority order.
+///
+/// The enum is `#[non_exhaustive]`: a new kind may appear in a later release, and a consumer of
+/// the JSON report must tolerate a `kind` value it does not know.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ContextKind {
     /// The unit that contains a change.
     Unit,
@@ -41,6 +45,9 @@ pub enum ContextKind {
     Definition,
     /// A unit that names a changed unit.
     Caller,
+    /// A test unit associated with a changed unit; it is framed `test` so the mage knows what it
+    /// is looking at.
+    Test,
     /// A chunk of project documentation.
     Documentation,
     /// A validated historical finding.
@@ -1049,6 +1056,149 @@ mod tests {
     use super::*;
     use crate::review::secrets::display_path;
     use crate::review::window::estimate_tokens;
+
+    #[test]
+    fn the_test_kind_serializes_as_test_and_sorts_between_caller_and_documentation() {
+        assert_eq!(
+            serde_json::to_string(&ContextKind::Test).expect("ser"),
+            "\"test\""
+        );
+        // Declaration order is the priority order (rag.rs doc).
+        let order = [
+            ContextKind::Unit,
+            ContextKind::Definition,
+            ContextKind::Caller,
+            ContextKind::Test,
+            ContextKind::Documentation,
+            ContextKind::History,
+        ];
+        let ranks: Vec<u8> = order
+            .iter()
+            .map(crate::review::pipeline::kind_rank_for_test)
+            .collect();
+        let mut sorted = ranks.clone();
+        sorted.sort_unstable();
+        assert_eq!(ranks, sorted);
+        // Strictly increasing: a tie would keep the array sorted and pass, so the exact slot
+        // between Caller and Documentation would not be pinned.
+        assert!(
+            ranks.windows(2).all(|w| w.first() < w.last()),
+            "no two kinds share a rank: {ranks:?}"
+        );
+    }
+
+    #[test]
+    fn a_test_item_shares_a_span_with_a_caller_only_once() {
+        // REQ-T10d: assemble's span dedup covers Test as it covers Definition | Caller.
+        let span = |kind| ContextItem {
+            kind,
+            file: "tests/a.rs".into(),
+            label: "parses".into(),
+            text: "fn parses() {}".into(),
+            candidate: false,
+            lines: Some((1, 1)),
+            old_side: false,
+        };
+        let assembled = assemble(
+            0,
+            10_000,
+            Vec::new(),
+            vec![span(ContextKind::Caller), span(ContextKind::Test)],
+            None,
+            None,
+        )
+        .expect("assembles");
+        assert_eq!(assembled.items.len(), 1);
+        // REQ-T10d, T-S27: the survivor is the Test, framed `test`, in either arrival order.
+        assert_eq!(
+            assembled.items.first().map(|i| i.kind.clone()),
+            Some(ContextKind::Test)
+        );
+        let reversed = assemble(
+            0,
+            10_000,
+            Vec::new(),
+            vec![span(ContextKind::Test), span(ContextKind::Caller)],
+            None,
+            None,
+        )
+        .expect("assembles");
+        assert_eq!(reversed.items.len(), 1);
+        assert_eq!(
+            reversed.items.first().map(|i| i.kind.clone()),
+            Some(ContextKind::Test)
+        );
+    }
+
+    #[test]
+    fn a_definition_and_a_caller_of_one_span_keep_todays_first_seen_rule() {
+        // Only `Test` changes which item of a span survives (it wins over a `Caller`). A
+        // Definition and a Caller of the same span keep today's rule, the first one seen.
+        // Passes in Red by design (today's behaviour, a regression guard).
+        let span = |kind| ContextItem {
+            kind,
+            file: "src/a.rs".into(),
+            label: "helper".into(),
+            text: "fn helper() {}".into(),
+            candidate: false,
+            lines: Some((1, 1)),
+            old_side: false,
+        };
+        let kinds = |first, second| {
+            let a = assemble(
+                0,
+                10_000,
+                Vec::new(),
+                vec![span(first), span(second)],
+                None,
+                None,
+            )
+            .expect("assembles");
+            a.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(ContextKind::Definition, ContextKind::Caller),
+            vec![ContextKind::Definition]
+        );
+        assert_eq!(
+            kinds(ContextKind::Caller, ContextKind::Definition),
+            vec![ContextKind::Caller]
+        );
+    }
+
+    #[test]
+    fn a_test_item_wins_its_span_over_a_definition_in_any_order() {
+        // `Test` wins its span in any order, over a Definition as over a Caller (REQ-T10d).
+        let span = |kind| ContextItem {
+            kind,
+            file: "tests/a.rs".into(),
+            label: "p".into(),
+            text: "fn p() {}".into(),
+            candidate: false,
+            lines: Some((1, 1)),
+            old_side: false,
+        };
+        let kinds = |first, second| {
+            let a = assemble(
+                0,
+                10_000,
+                Vec::new(),
+                vec![span(first), span(second)],
+                None,
+                None,
+            )
+            .expect("assembles");
+            a.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(ContextKind::Definition, ContextKind::Test),
+            vec![ContextKind::Test]
+        );
+        assert_eq!(
+            kinds(ContextKind::Test, ContextKind::Definition),
+            vec![ContextKind::Test]
+        );
+    }
 
     fn item(kind: ContextKind, label: &str, tokens: usize) -> ContextItem {
         // [CP2 MS3 loop 11] `tokens` is the item's whole cost: its frame, its path ("a.rs" = 1 token)
