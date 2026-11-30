@@ -2972,4 +2972,292 @@ mod tests {
         assert_eq!(a.state(&u[0]), UnitTestState::Untested);
         assert_eq!(a.state(&u[1]), UnitTestState::Untested);
     }
+    // ---- Fix round 1 (review of task 3) ----
+
+    #[test]
+    fn a_skipped_member_does_not_skip_its_whole_rust_test_module() {
+        // C1: one `#[ignore]` member of a `mod tests` must not mark the module skipped; the state is
+        // decided per member, and one effective member makes the unit Tested.
+        let src = "pub fn parse() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() { super::parse(); assert!(true); }\n    #[test]\n    #[ignore]\n    fn b() { super::parse(); assert!(true); }\n}\n";
+        let (a, u) = associated(&[("src/a.rs", src)], &[("src/a.rs", "parse", (1, 1))]);
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn a_skipped_method_does_not_skip_its_whole_python_test_class() {
+        // C1, Python: one `@pytest.mark.skip` method of `class TestPay` and one effective method.
+        let test = "import pytest\nfrom pay import pay\n\n\nclass TestPay:\n    @pytest.mark.skip\n    def test_a(self):\n        assert pay(1) == 1\n\n    def test_b(self):\n        assert pay(2) == 2\n";
+        let (a, u) = associated(
+            &[
+                ("src/pay.py", "def pay(x):\n    return x\n"),
+                ("tests/test_pay.py", test),
+            ],
+            &[
+                ("src/pay.py", "pay", (1, 2)),
+                ("tests/test_pay.py", "", (1, 11)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn a_disabled_method_does_not_disable_its_whole_java_test_class() {
+        // C1, Java: one `@Disabled` `@Test` method and one effective one.
+        let test = "class PayTest {\n    @Test\n    @Disabled\n    void a() { assertEquals(1, Pay.pay(1)); }\n\n    @Test\n    void b() { assertEquals(2, Pay.pay(2)); }\n}\n";
+        let (a, u) = associated(
+            &[
+                (
+                    "src/main/java/a/Pay.java",
+                    "class Pay {\n    static int pay(int x) { return x; }\n}\n",
+                ),
+                ("src/test/java/a/PayTest.java", test),
+            ],
+            &[
+                ("src/main/java/a/Pay.java", "pay", (2, 2)),
+                ("src/test/java/a/PayTest.java", "", (1, 8)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn eleven_callers_that_are_methods_of_one_class_make_a_name_common() {
+        // I1: D1 counts the narrowest unit around each occurrence, as `rag::callers_for` does; eleven
+        // methods of one class are eleven callers, so `run` is common and the reference is cut.
+        let methods: String = (0..11)
+            .map(|i| format!("    def m{i}(self):\n        return run()\n\n"))
+            .collect();
+        let class = format!("class C:\n{methods}");
+        let (a, u) = associated(
+            &[
+                ("src/r.py", "def run():\n    return 1\n"),
+                ("src/c.py", &class),
+                ("checks/test_x.py", "def test_x():\n    assert run() == 1\n"),
+            ],
+            &[
+                ("src/r.py", "run", (1, 2)),
+                ("src/c.py", "", (1, 34)),
+                ("checks/test_x.py", "", (1, 2)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+    }
+
+    #[test]
+    fn a_test_unit_outside_every_hunk_is_not_changed() {
+        // I3: `changed` is per test unit, as `anchor_of` defines it: in a range file whose hunk touches
+        // only `p`, the associated `q` is an unchanged test.
+        let test = "#[test]\nfn p() { a::parse(); assert!(true); }\n#[test]\nfn q() { a::parse(); assert!(true); }\n";
+        let src = MapSource::new(
+            &[("src/a.rs", "pub fn parse() {}\n"), ("tests/a.rs", test)],
+            &[],
+        );
+        let reg = LanguageRegistry::new();
+        let diff = "diff --git a/tests/a.rs b/tests/a.rs\n--- a/tests/a.rs\n+++ b/tests/a.rs\n@@ -1,2 +1,2 @@\n #[test]\n-fn p() {}\n+fn p() { a::parse(); assert!(true); }\n";
+        let files = vec![
+            ReviewFile {
+                path: "src/a.rs".into(),
+                diff: None,
+            },
+            ReviewFile {
+                path: "tests/a.rs".into(),
+                diff: Some(diff.into()),
+            },
+        ];
+        let index = LexicalIndex::build_with_old(
+            &[
+                ("src/a.rs".into(), "pub fn parse() {}\n".into()),
+                ("tests/a.rs".into(), test.into()),
+            ],
+            &[],
+            &reg,
+        );
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let a = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        let changed: Vec<(&str, bool)> = a
+            .tests_of(&unit)
+            .iter()
+            .map(|t| (t.label.as_str(), t.changed))
+            .collect();
+        assert_eq!(changed, vec![("p", true), ("q", false)]);
+    }
+
+    #[test]
+    fn a_call_written_in_a_comment_or_string_inside_a_test_is_not_a_call() {
+        // I4 (c): the mentions sit inside the test body and are followed by `(`, so only the code-only
+        // view tells them from a call.
+        let (a, u) = associated(
+            &[
+                ("lib/pay.py", "def pay(x):\n    return x\n"),
+                (
+                    "checks/test_m2.py",
+                    "def test_m():\n    # pay(1)\n    s = \"pay(1)\"\n    assert s\n",
+                ),
+            ],
+            &[
+                ("lib/pay.py", "pay", (1, 2)),
+                ("checks/test_m2.py", "", (1, 4)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+    }
+
+    #[test]
+    fn a_candidate_present_only_on_the_old_side_is_no_test_of_a_new_unit() {
+        // I4 (j): tests/a.rs is outside the range and exists only on the old side; for a new-side unit
+        // the candidate is read with `read` alone, never with `read_old` as a fallback.
+        let test = "#[test]\nfn p() { a::parse(); assert!(true); }\n";
+        let src = MapSource::new(
+            &[("src/a.rs", "pub fn parse() {}\n")],
+            &[("tests/a.rs", test)],
+        );
+        let reg = LanguageRegistry::new();
+        let files = vec![ReviewFile {
+            path: "src/a.rs".into(),
+            diff: None,
+        }];
+        let index = LexicalIndex::build_with_old(
+            &[("src/a.rs".into(), "pub fn parse() {}\n".into())],
+            &[],
+            &reg,
+        );
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let a = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        assert_eq!(a.state(&unit), UnitTestState::Untested);
+        assert!(a.tests_of(&unit).is_empty());
+    }
+
+    #[test]
+    fn a_renamed_and_edited_test_is_served_from_the_range_by_its_new_path() {
+        // I4 (k): renamed and edited, tests/a.rs is a range file under its new path, so its test is a
+        // changed one; read under the old path, the candidate route would find it unchanged.
+        let test = "#[test]\nfn t() { parse(); assert!(true); }\n";
+        let mut new: Vec<(String, String)> =
+            vec![("src/a.rs".into(), "pub fn parse() {}\n".into())];
+        for i in 0..11 {
+            new.push((format!("src/c{i}.rs"), "fn f() { parse(); }\n".into()));
+        }
+        new.push(("tests/a.rs".into(), test.into()));
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let src = MapSource::new(&refs, &[("tests/old.rs", "#[test]\nfn t() {}\n")]);
+        let reg = LanguageRegistry::new();
+        let diff = "diff --git a/tests/old.rs b/tests/a.rs\nsimilarity index 60%\nrename from tests/old.rs\nrename to tests/a.rs\n--- a/tests/old.rs\n+++ b/tests/a.rs\n@@ -1,2 +1,2 @@\n #[test]\n-fn t() {}\n+fn t() { parse(); assert!(true); }\n";
+        let files: Vec<ReviewFile> = refs
+            .iter()
+            .map(|(p, _)| ReviewFile {
+                path: (*p).into(),
+                diff: (*p == "tests/a.rs").then(|| diff.to_string()),
+            })
+            .collect();
+        let index = LexicalIndex::build_with_old(&new, &[], &reg);
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let a = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        assert_eq!(a.state(&unit), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&unit).len(), 1);
+        assert!(
+            a.tests_of(&unit)[0].changed,
+            "served from the range, not as a candidate"
+        );
+    }
+
+    #[test]
+    fn a_turbofish_call_is_a_call() {
+        // M1: `parse::<u32>(` calls `parse`; without it the unit read as untested (a false REQ-T14 line).
+        let (a, u) = associated(
+            &[
+                ("src/a.rs", "pub fn parse<T>() {}\n"),
+                (
+                    "checks/x.rs",
+                    "#[test]\nfn t() { let _ = parse::<u32>(); assert!(true); }\n",
+                ),
+            ],
+            &[("src/a.rs", "parse", (1, 1)), ("checks/x.rs", "", (1, 2))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn a_changed_test_unit_is_never_associated_with_itself() {
+        // M5: a test unit given as a changed unit would call itself through its own declaration.
+        let (a, u) = associated(
+            &[("tests/a.rs", "#[test]\nfn p() { assert!(true); }\n")],
+            &[("tests/a.rs", "p", (1, 2))],
+        );
+        assert!(
+            a.tests_of(&u[0]).iter().all(|t| t.label != "p"),
+            "{:?}",
+            a.tests_of(&u[0])
+        );
+    }
+
+    #[test]
+    fn the_old_side_read_to_name_a_unit_is_released() {
+        // M7: the old side `associate` reads to name an old-side unit is released like any other read
+        // it does not keep.
+        let src = Releases(
+            MapSource::new(&[], &[("src/a.rs", "pub fn gone() {}\n")]),
+            std::sync::Mutex::new(Vec::new()),
+        );
+        let reg = LanguageRegistry::new();
+        let files = vec![ReviewFile {
+            path: "src/a.rs".into(),
+            diff: Some(String::new()),
+        }];
+        let index = LexicalIndex::build_with_old(
+            &[],
+            &[("src/a.rs".into(), "pub fn gone() {}\n".into())],
+            &reg,
+        );
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: true,
+        };
+        let _ = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        let released = src.1.lock().expect("lock").clone();
+        assert!(
+            released.contains(&(Face::Old, "src/a.rs".to_string())),
+            "{released:?}"
+        );
+    }
 }
