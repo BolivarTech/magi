@@ -120,7 +120,7 @@ pub struct BraceFamilyExtractor {
     /// (`it('x', () => { a(); });`, `test('y', () => expect(b()).toBe(1))`) is a function unit
     /// named after the call, as the same call spread over several lines already is through
     /// `signature_functions` ([`BraceFamilyExtractor::one_line_call_name`]): JavaScript and
-    /// TypeScript (U19, U24). The rule is general, not test-specific: `app.get('/', (r) => { … });`
+    /// TypeScript. The rule is general, not test-specific: `app.get('/', (r) => { … });`
     /// on one line is a unit `get` too.
     one_line_calls: bool,
 }
@@ -954,8 +954,8 @@ impl BraceFamilyExtractor {
             operator_overloads: false,
             optional_members: false,
             member_initializers: false,
-            // U19 (user, 2026-11-29): `it('x', () => { … });` on one line fell into a gap unit,
-            // so a test file of one-liners had no test unit.
+            // Without it, `it('x', () => { … });` on one line fell into a gap unit, so a test
+            // file of one-liners had no test unit.
             one_line_calls: true,
         }
     }

@@ -167,94 +167,186 @@ pub trait LanguageExtractor {
     /// changed lines of `unit` it holds; empty when `unit` is not a block or holds no member.
     fn split_block(&self, unit: &SemanticUnit) -> Vec<SemanticUnit>;
 
-    /// [CP2-10-C6] Infrastructure, exactly (REQ-T01b): a file named `conftest.py` or `__init__.py` under a test
-    /// directory, or any file under a `support/` or `fixtures/` directory inside one; nothing else (a
-    /// `tests/helpers.py` is Test, and without test units it associates nothing, REQ-T16 a). Default Code.
+    /// Classifies a repository path by its language's test convention (REQ-T01, T01b).
+    ///
+    /// A path is [`TestPathRole::Test`] when it lies under one of the language's test directories
+    /// (`tests/**` in Rust and Python, `test/**` in Java, `__tests__/**` in JavaScript and TypeScript,
+    /// `test/**` and `tests/**` in C and C++) or when its file name carries the language's test mark
+    /// (`test_*.py`, `*_test.go`, `FooTest.java`, `foo.test.ts`, `utest_*.c`, and so on). It is
+    /// [`TestPathRole::Infrastructure`] when, under a test directory, it is `conftest.py` or
+    /// `__init__.py` (Python) or lies under a `support/` or `fixtures/` directory; such a file holds no
+    /// tests and is reviewed like any other file. Any other path is [`TestPathRole::Code`].
+    ///
+    /// # Arguments
+    ///
+    /// * `_path` - A repository path as git reports it: relative, `/`-separated, case-sensitive.
+    ///
+    /// # Returns
+    ///
+    /// The path's role. The default, for a language with no test convention, is
+    /// [`TestPathRole::Code`].
     fn test_path_role(&self, _path: &str) -> TestPathRole {
         TestPathRole::Code
     }
-    /// The name of the code module a test file is about, its test mark stripped (REQ-T02): `tests/foo.rs` and
-    /// `test_foo.py` give `foo`. `None` for a path whose role is not [`TestPathRole::Test`]. Default `None`.
+
+    /// The name of the code module a test file is about, with its test mark stripped (REQ-T02):
+    /// `tests/foo.rs` and `test_foo.py` give `foo`, `pay.service.spec.ts` gives `pay.service`.
+    ///
+    /// # Arguments
+    ///
+    /// * `_test_path` - A repository path, as for [`Self::test_path_role`].
+    ///
+    /// # Returns
+    ///
+    /// The module name, or `None` when the path's role is not [`TestPathRole::Test`] or nothing is
+    /// left once the mark is stripped. The default is `None`.
     fn test_base_name(&self, _test_path: &str) -> Option<String> {
         None
     }
-    /// [CP2-10-C1] REQ-T15, security: only a PLAIN repository path has candidates: relative, `/`-separated, with no
-    /// empty, `.` or `..` component and no `\`; any other `code_path` gives none, and every candidate built is a
-    /// plain path too (the source still refuses symlinks and paths outside the workspace, Review Focus 1). Default
-    /// empty.
+
+    /// The conventional test paths of a code file (REQ-T02, T15): the places where an unchanged
+    /// test of that file is looked for. `src/foo.rs` gives `tests/foo.rs`, `pay.py` gives
+    /// `tests/test_pay.py` and its kin, `Foo.java` gives `FooTest.java` and its kin.
+    ///
+    /// Only a plain repository path has candidates: relative, `/`-separated, with no empty, `.` or
+    /// `..` component and no `\`. Any other path gives none, and every candidate built is a plain
+    /// path too; reading a candidate still goes through the content source, which refuses paths
+    /// outside the workspace.
+    ///
+    /// # Arguments
+    ///
+    /// * `_code_path` - The repository path of a code file.
+    ///
+    /// # Returns
+    ///
+    /// The candidate paths in a fixed order, without duplicates. The default is empty.
     fn candidate_test_paths(&self, _code_path: &str) -> Vec<String> {
         Vec::new()
     }
-    /// [CP2-10-C7] REQ-T16 a, by language: Rust `#[test]` functions; Python `def test_*` and `class Test*`; Go
-    /// `func Test*`; Java methods carrying `@Test`; JS/TS `it`/`test`/`describe` blocks (the call is the unit,
-    /// U19 for one-liners; [CP2-12-C10] their skip forms too: `it.skip`, `test.skip`, `describe.skip`, `xit`,
-    /// `xtest`, `xdescribe`, the dotted callee accepted by U19 like a plain one; [CP2-13-C4] and the parameterized
-    /// forms `it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`, whose second call carries the block;
-    /// [RD16-D1] measured: the extractor
-    /// names a dotted call after its last segment, `skip`, so recognition goes by the callee in the unit text, never by
-    /// the unit name); C/C++ `TEST_CASE`/`TEST`/`TEST_F` blocks.
-    /// [CP2-8-C1] REQ-T16 a, also on an UNSPLIT container: a Rust `mod` carrying `#[cfg(test)]` or named `tests`, a
-    /// Python `class Test*`, a Java class whose DIRECT members include an `@Test` method ([CP2-9-C3]: an outer
-    /// class holding a nested test class is not); a plain `mod`/`class` is not. T4's
-    /// `changed_units` relies on it to keep a test container out of the code units. Default false.
+
+    /// Whether a unit is a test unit by its language's convention (REQ-T16 a).
+    ///
+    /// Rust: a function carrying `#[test]`. Python: a function or method named `test` or `test_*`.
+    /// Go: a function `Test*` whose next character is not lowercase. Java: a method carrying `@Test`.
+    /// JavaScript and TypeScript: an `it`, `test` or `describe` call, their skip forms (`it.skip`,
+    /// `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`) and their parameterized forms
+    /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`). The call is recognized by the
+    /// callee at the start of the unit's text, never by the unit's name, because a dotted call is
+    /// named after its last segment (`skip`). C and C++: a `TEST_CASE`, `SCENARIO`, `TEST` or
+    /// `TEST_F` block.
+    ///
+    /// A container that was not split is a test unit too: a Rust `mod` carrying `#[cfg(test)]` or
+    /// named `tests`, a Python `class Test*` holding a `def test_` method, and a Java class whose
+    /// direct members include an `@Test` method (an outer class that only holds a nested test class
+    /// is not). A plain `mod` or `class` is not.
+    ///
+    /// # Arguments
+    ///
+    /// * `_unit` - A unit this extractor returned.
+    ///
+    /// # Returns
+    ///
+    /// `true` for a test unit. The default is `false`.
     fn is_test_unit(&self, _unit: &SemanticUnit) -> bool {
         false
     }
-    /// [CP2-6-C12] Matching rule, shared by `is_skipped_test`: a mark matches in the code-only view where the
-    /// [CP2-12-C5] (a mark is stored AS WRITTEN, receiver included: `t.Error`, `self.assert`, `pytest.raises`;
-    /// the boundary is checked before its first character, so `self.assertEqual(` matches; [CP2-13-C2] in Go the
-    /// receiver `t` stands for the name of the test function's `*testing.T` parameter, read from its signature:
-    /// `func TestA(tt *testing.T)` asserts with `tt.Error(`; [CP2-14-C4] the skip marks `t.Skip(`, `t.SkipNow(`,
-    /// `t.Skipf(` substitute it the same way, and a text with no `*testing.T` parameter in a signature falls back to
-    /// the literal `t`)
-    /// character before it is neither an identifier character nor a `.` (so `fmt.Errorf(` holds no `t.Error`, and
-    /// `RECHECK(` no `CHECK`), and anything may follow it (`t.Error` covers `t.Errorf(`, `t.Fatal` covers
-    /// `t.Fatalf(`, `CHECK` covers `CHECK_FALSE(`); a keyword mark (Python `assert`) also needs a non-identifier
-    /// character after it (`assertion = …` is no assertion).
-    /// [CP2-11-C1] REQ-T16 b, per language: the assertion marks of its named table, matched by the rule above on
-    /// the code-only view; it receives the same `mark_text` as `is_skipped_test` ([CP2-3-C4]). Default false.
+
+    /// Whether a text holds an assertion of its language (REQ-T16 b).
+    ///
+    /// Each language has a table of assertion marks, stored as written, receiver included
+    /// (`t.Error`, `self.assert`, `pytest.raises`). A mark is matched on the code-only view of the
+    /// text, so a mark inside a comment or a string never counts, and only where the character
+    /// before it is neither an identifier character nor a `.`: `fmt.Errorf(` holds no `t.Error`
+    /// and `RECHECK(` no `CHECK`. Anything may follow a mark (`t.Error` covers `t.Errorf(`,
+    /// `CHECK` covers `CHECK_FALSE(`), except a keyword mark such as Python's `assert`, which also
+    /// needs a non-identifier character after it (`assertion = …` is no assertion). In Go the
+    /// receiver `t` stands for the name of the `*testing.T` parameter read from the text's
+    /// signatures (`func TestA(tt *testing.T)` asserts with `tt.Error(`); a text with no such
+    /// parameter falls back to `t`. In Java a JUnit assertion called through its class
+    /// (`Assertions.assertEquals(`, `org.junit.Assert.assertTrue(`) counts too.
+    ///
+    /// # Arguments
+    ///
+    /// * `_text` - The test's text, as given to [`Self::is_skipped_test`].
+    ///
+    /// # Returns
+    ///
+    /// `true` when an assertion mark matches. The default is `false`.
     fn has_assertion(&self, _text: &str) -> bool {
         false
     }
-    /// [CP2-7-C8] The module paths `text` imports, AS WRITTEN (separators normalized, [CP2-1-C2]), never resolved
-    /// to files: resolving them against the range and the candidate paths is T3's, one rule. Default empty.
+
+    /// The modules a text imports, as written (REQ-T02b, T02c).
+    ///
+    /// Separators are normalized to `/` and a relative import keeps its relativity (`./`, `../`);
+    /// standard-library and third-party imports are left out. The paths are never resolved to
+    /// files here: matching them against the reviewed files and the candidate paths is the
+    /// caller's job.
+    ///
+    /// # Arguments
+    ///
+    /// * `_text` - The text of a test file.
+    ///
+    /// # Returns
+    ///
+    /// The imported module paths in text order, without duplicates. The default is empty.
     fn imported_modules(&self, _text: &str) -> Vec<String> {
         Vec::new()
     }
-    /// [CP2-2-C22] REQ-T16d: whether a test unit carries its language's skip or disable mark. `text` is the
-    /// unit's text preceded by the attribute or decorator lines directly above it (T3 builds it, so the answer
-    /// does not depend on whether the extractor puts `#[ignore]` or `@pytest.mark.skip` inside the unit). The
-    /// marks are one named `&'static [&str]` table per language (Rust `#[ignore]`, [CP2-13-C3] also
-    /// `#[ignore = "…"]`; Python `@pytest.mark.skip`,
-    /// `@pytest.mark.skipif`, `@unittest.skip`, `@unittest.skipIf`, `@unittest.skipUnless`; Go `t.Skip(`,
-    /// `t.SkipNow(`, `t.Skipf(`; Java `@Disabled`, `@Ignore`; JS/TS `it.skip(`, `test.skip(`, `describe.skip(`,
-    /// `xit(`, `xtest(`, `xdescribe(`; C/C++ the Catch2 tags `[.]`/`[!hide]` and the GoogleTest `DISABLED_` prefix).
-    /// A mark in a comment or a string does not count, the one exception being the Catch2 tag, which IS a string
-    /// argument of `TEST_CASE`: [CP2-12-C6] it counts only inside the tags argument (the second string) of a
-    /// `TEST_CASE`/`SCENARIO` header, never in a string of the body. `xfail` and its kin are not skips. A conditional mark counts. Default false.
-    /// [CP2-14-C1] JS/TS: a mark counts only in the unit's HEADER, the call that opens it (its callee, up to the first
-    /// `(`), never in its body. Under RD2-U1 the unit is the whole `describe` block, so a live `describe` holding an
-    /// `it.skip` is not skipped; `describe.skip`/`xdescribe` are. Declared limit: a live `describe` whose every inner
-    /// `it` is skipped reads as live (the safe side: never a false «all skipped»; the mage sees the marks in its
-    /// text, REQ-T16c 2).
-    /// [CP2-7-C6] The Catch2 exception lives in the C/C++ table logic only: the generic rule stays «a mark in a
-    /// string never counts». [CP2-7-C7] T3 builds `text` from the unit's line range plus the attribute or
-    /// decorator lines directly above its first line; when the extractor already includes them the text may
-    /// repeat them, which a yes/no mark ignores.
+
+    /// Whether a test unit carries its language's skip or disable mark (REQ-T16d).
+    ///
+    /// The marks are one table per language: Rust `#[ignore]` (also `#[ignore = "…"]`); Python
+    /// `@pytest.mark.skip`, `@pytest.mark.skipif`, `@unittest.skip`, `@unittest.skipIf`,
+    /// `@unittest.skipUnless`; Go `t.Skip(`, `t.SkipNow(`, `t.Skipf(` (with the receiver read as for
+    /// [`Self::has_assertion`]); Java `@Disabled`, `@Ignore`; JavaScript and TypeScript `it.skip(`,
+    /// `test.skip(`, `describe.skip(`, `xit(`, `xtest(`, `xdescribe(`; C and C++ the Catch2 tags
+    /// `[.]` and `[!hide]` and the GoogleTest `DISABLED_` prefix. Marks match by the rule of
+    /// [`Self::has_assertion`], and a conditional mark (`skipif`, a `t.Skip` inside an `if`)
+    /// counts. `xfail` and its kin are no skips: the test runs.
+    ///
+    /// A mark in a comment or a string does not count, with one exception: the Catch2 tag is a
+    /// string argument, and it counts only inside the tags argument (the second string) of a
+    /// `TEST_CASE` or `SCENARIO` header, never in a string of the body. In JavaScript and
+    /// TypeScript a mark counts only in the unit's header, the callee that opens it: a live
+    /// `describe` holding an `it.skip` is not skipped, while `describe.skip` and `xdescribe` are. A
+    /// live `describe` whose every inner `it` is skipped therefore reads as live, which is the safe
+    /// side: it never yields a false "all skipped".
+    ///
+    /// # Arguments
+    ///
+    /// * `_text` - The unit's text preceded by the attribute or decorator lines directly above it,
+    ///   so the answer does not depend on whether the extractor puts `#[ignore]` or
+    ///   `@pytest.mark.skip` inside the unit. A repeated line is harmless.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the unit is marked. The default is `false`.
     fn is_skipped_test(&self, _text: &str) -> bool {
         false
     }
-    /// [CP2-7-C4] REQ-T16d (U22, user 2026-11-29): the line ranges (1-based, inclusive) of `file_text` that a skip or
-    /// disable mark of an ENCLOSING scope covers; a test unit is covered when its first line falls in one.
-    /// [CP2-8-C3] Computed ONCE per file (T3 caches it in `associate`), O(F) in the file's bytes, never per test
-    /// unit. Java: the block of any class whose declaration has `@Disabled` or `@Ignore` among the annotation
-    /// lines directly above it (nested classes inside it included; [CP2-13-C6] class blocks and «direct members»
-    /// are found by brace depth on the code-only view, the one depth-aware step of these tables). [CP2-11-C4] U23: in Python, also the block of
-    /// a class whose decorator lines directly above it hold `@pytest.mark.skip`, `@pytest.mark.skipif`,
-    /// `@unittest.skip`, `@unittest.skipIf` or `@unittest.skipUnless`. Python: a top-level `pytestmark = …` assignment whose value holds `pytest.mark.skip` or
-    /// `pytest.mark.skipif` (alone or in a list; `xfail` is no skip): the whole file. Read on the code-only view, so a mark in a
-    /// comment or a string does not count; same matching rule as the assertion marks ([CP2-6-C12]). Every other
-    /// language has no scope mark here. Default empty.
+
+    /// The line ranges of a file that a skip or disable mark of an enclosing scope covers
+    /// (REQ-T16d); a test unit is covered when its first line falls in one.
+    ///
+    /// Java: the block of any class with `@Disabled` or `@Ignore` among the annotations directly
+    /// above its declaration (or before `class` on its own line), nested classes included; class
+    /// blocks are found by brace depth on the code-only view. Python: the block of a class whose
+    /// decorators directly above it hold `@pytest.mark.skip`, `@pytest.mark.skipif`,
+    /// `@unittest.skip`, `@unittest.skipIf` or `@unittest.skipUnless`, and the whole file when a
+    /// top-level `pytestmark = …` assignment holds `pytest.mark.skip` or `pytest.mark.skipif`
+    /// (alone or in a list; `xfail` is no skip). Marks are read on the code-only view and matched
+    /// as in [`Self::has_assertion`]. Every other language has no scope mark.
+    ///
+    /// Meant to be computed once per file: O(F) in the file's bytes, never once per test unit.
+    ///
+    /// # Arguments
+    ///
+    /// * `_file_text` - The whole text of a test file.
+    ///
+    /// # Returns
+    ///
+    /// The covered ranges, 1-based and inclusive, in file order. The default is empty.
     fn skipped_scopes(&self, _file_text: &str) -> Vec<(u32, u32)> {
         Vec::new()
     }

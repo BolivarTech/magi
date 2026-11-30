@@ -198,9 +198,9 @@ impl BraceFamilyExtractor {
                 i = (end as usize).max(i + 1);
                 continue;
             }
-            // U19, U24 (user, 2026-11-29/30): a top-level call written on one line whose argument
-            // is a function (`it('x', () => { a(); });`) fell into a gap unit, though the same call
-            // over several lines is a function through its signature.
+            // A top-level call written on one line whose argument is a function
+            // (`it('x', () => { a(); });`) is a function unit, as the same call written over
+            // several lines is through its signature; without this rule it fell into a gap unit.
             if let Some(name) = self.one_line_call_name(lines, scanned, i, members) {
                 let start = self.scan_back_for_docs(lines, scanned, i, floor);
                 constructs.push(Construct {
@@ -916,7 +916,7 @@ impl BraceFamilyExtractor {
     }
 
     /// The name of the one-line call on line `j` (0-based), for extractors with `one_line_calls`
-    /// (JavaScript, TypeScript; U19, U24): a top-level line (depth 0 before it, not a block's
+    /// (JavaScript, TypeScript): a top-level line (depth 0 before it, not a block's
     /// body, not starting inside a literal) that opens with a callee (an identifier, dotted or
     /// not: `it`, `it.skip`, `app.get`; never a keyword of `not_function_names`, so a one-line
     /// `if (x) { … }` is no call) and its `(`, that leaves no brace, parenthesis or bracket

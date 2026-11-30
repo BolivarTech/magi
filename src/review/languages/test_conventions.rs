@@ -360,7 +360,8 @@ const JS_ASSERTION_MARKS: &[&str] = &["expect(", "expect.", "assert(", "assert."
 /// GoogleTest's `EXPECT_*` and `ASSERT_*`.
 const CPP_ASSERTION_MARKS: &[&str] = &["REQUIRE", "CHECK", "EXPECT_", "ASSERT_"];
 
-/// Callees that identify a JavaScript / TypeScript test unit.
+/// Callees that open a JavaScript / TypeScript test unit (REQ-T16 a): Jest's, Vitest's and Mocha's `it`, `test`
+/// and `describe`, their skip forms ([`JS_SKIP_CALLEES`]) and their parameterized `.each` forms.
 const JS_TEST_CALLEES: &[&str] = &[
     "it",
     "test",
@@ -376,11 +377,19 @@ const JS_TEST_CALLEES: &[&str] = &[
     "describe.each",
 ];
 
-/// Callees that identify a C / C++ test unit (REQ-T16 a): Catch2's `TEST_CASE` and `SCENARIO` and GoogleTest's
-/// `TEST`/`TEST_F`.
-const CPP_TEST_CALLEES: &[&str] = &["TEST_CASE", "SCENARIO", "TEST", "TEST_F"];
+/// Catch2's test-case macros (REQ-T16 a): `TEST_CASE` and its BDD form `SCENARIO`. Their second string argument
+/// holds the tags read by [`cpp_is_skipped`].
+const CATCH2_TEST_CALLEES: &[&str] = &["TEST_CASE", "SCENARIO"];
 
-/// JavaScript / TypeScript callees whose whole header is skipped.
+/// GoogleTest's test macros (REQ-T16 a): `TEST` and `TEST_F`. A name argument starting with
+/// [`GTEST_DISABLED_PREFIX`] disables the test.
+const GTEST_TEST_CALLEES: &[&str] = &["TEST", "TEST_F"];
+
+/// GoogleTest's disable prefix (REQ-T16d): a suite or test name starting with it is not run.
+const GTEST_DISABLED_PREFIX: &str = "DISABLED_";
+
+/// JavaScript / TypeScript callees whose whole unit is skipped (REQ-T16d): Jest's, Vitest's and Mocha's `.skip`
+/// forms and their `x` aliases.
 const JS_SKIP_CALLEES: &[&str] = &[
     "it.skip",
     "test.skip",
@@ -410,27 +419,108 @@ const GO_SKIP_RECEIVER_MARKS: &[&str] = &["Skip(", "SkipNow(", "Skipf("];
 /// The Catch2 tags that hide a test case (REQ-T16d): `[.]` and `[!hide]`.
 const CATCH2_HIDDEN_TAGS: &[&str] = &["[.]", "[!hide]"];
 
-/// Rust skip prefix; the following character must be `]`, `=`, a space or a tab.
+/// The Rust attribute that skips a test (REQ-T16d), without its closing bracket so `#[ignore = "…"]` matches too;
+/// one of [`RUST_SKIP_MARK_FOLLOWERS`] must follow it.
 const RUST_SKIP_MARK: &str = "#[ignore";
 
-/// Rust test directory name (`tests/**`).
-const RUST_TEST_DIRS: &[&str] = &["tests"];
+/// The characters that may follow [`RUST_SKIP_MARK`]: the attribute's `]`, the `=` of its reason, or blanks before
+/// either. Any other character makes another attribute (`#[ignored_by_tool]`).
+const RUST_SKIP_MARK_FOLLOWERS: &[char] = &[']', '=', ' ', '\t'];
 
-/// Python test directory name (`tests/**`).
-const PYTHON_TEST_DIRS: &[&str] = &["tests"];
+/// The Rust attribute of a test function (REQ-T16 a).
+const RUST_TEST_ATTRIBUTE: &str = "#[test]";
+
+/// The Rust attribute of a test module (REQ-T16 a): `#[cfg(test)] mod …`.
+const RUST_TEST_CFG_ATTRIBUTE: &str = "#[cfg(test)]";
+
+/// The conventional name of a Rust test module (REQ-T16 a): `mod tests`.
+const RUST_TEST_MODULE_NAME: &str = "tests";
+
+/// Cargo's integration-test directory (REQ-T01): every file under it is a test, and a code file's candidate is
+/// `tests/{name}.rs` (REQ-T15).
+const RUST_TEST_DIR: &str = "tests";
+
+/// Rust test directory names (`tests/**`).
+const RUST_TEST_DIRS: &[&str] = &[RUST_TEST_DIR];
+
+/// The conventional Python test directory (REQ-T01): pytest's and unittest's `tests/**`.
+const PYTHON_TEST_DIR: &str = "tests";
+
+/// Python test directory names (`tests/**`).
+const PYTHON_TEST_DIRS: &[&str] = &[PYTHON_TEST_DIR];
+
+/// The directories where a Python code file's tests are looked for (REQ-T15): `tests/` and its common `unit/`
+/// subdirectory.
+const PYTHON_CANDIDATE_TEST_DIRS: &[&str] = &[PYTHON_TEST_DIR, "tests/unit"];
+
+/// The exact name of a pytest test function (REQ-T16 a), besides the [`PYTHON_TEST_FUNCTION_PREFIX`] names.
+const PYTHON_TEST_FUNCTION_NAME: &str = "test";
+
+/// The prefix of a pytest / unittest test function or method name (REQ-T16 a): `def test_*`.
+const PYTHON_TEST_FUNCTION_PREFIX: &str = "test_";
+
+/// The prefix of a pytest test class name (REQ-T16 a): `class Test*`.
+const PYTHON_TEST_CLASS_PREFIX: &str = "Test";
+
+/// The mark of a test method inside a Python class (REQ-T16 a): a class is a test container only when it holds one.
+const PYTHON_TEST_METHOD_MARK: &str = "def test_";
+
+/// Python files under a test directory that hold no tests (REQ-T01b): pytest's `conftest.py` and a package's
+/// `__init__.py`.
+const PYTHON_INFRASTRUCTURE_FILES: &[&str] = &["conftest.py", "__init__.py"];
+
+/// The Python keyword that declares a class, read in [`python_skipped_scopes`].
+const PYTHON_CLASS_KEYWORD: &str = "class";
+
+/// The start of a Python `import a, b` statement.
+const PYTHON_IMPORT_PREFIX: &str = "import ";
+
+/// The start of a Python `from a import b` statement.
+const PYTHON_FROM_PREFIX: &str = "from ";
+
+/// The prefix of a Go test function name (REQ-T16 a): `func TestXxx`, where the next character is not lowercase.
+const GO_TEST_FUNCTION_PREFIX: &str = "Test";
+
+/// The type of a Go test function's parameter (`t *testing.T`), whose name is the receiver of the assertion and skip
+/// marks.
+const GO_TEST_RECEIVER_TYPE: &str = "testing.T";
+
+/// The receiver name assumed when a text declares no `*testing.T` parameter: the conventional `t`.
+const GO_DEFAULT_TEST_RECEIVER: &str = "t";
 
 /// Java test directory name (`test/**`, which covers Maven's `src/test/**`). A Java file outside it is a test by
 /// its name: `*Test.java`, `*_Test.java`, or `Test*.java` only when an uppercase letter follows the prefix (a class
 /// name: `TestLuhn.java` is a test, `Testimony.java` is not; REQ-T01, declared narrowing of the `Test*` glob).
 const JAVA_TEST_DIRS: &[&str] = &["test"];
 
-/// JavaScript / TypeScript test directory name (`__tests__/**`).
-const JS_TEST_DIRS: &[&str] = &["__tests__"];
+/// Java source roots and the test root each maps to (REQ-T15), tried in order: Maven's and Gradle's
+/// `src/main/**` → `src/test/**`, then a plain `src/**` → `test/**`.
+const JAVA_SOURCE_TO_TEST_ROOTS: &[(&str, &str)] = &[("src/main", "src/test"), ("src", "test")];
 
-/// C / C++ test directory names.
+/// The start of a Java `import a.b.C;` statement.
+const JAVA_IMPORT_PREFIX: &str = "import ";
+
+/// The start of a Java `import static a.b.C.m;` statement.
+const JAVA_STATIC_IMPORT_PREFIX: &str = "import static ";
+
+/// The suffix of a Java wildcard import (`import a.b.*;`), dropped so the package is the module.
+const JAVA_WILDCARD_SUFFIX: &str = ".*";
+
+/// Jest's test directory (REQ-T01): every file under `__tests__/` is a test, and a code file's candidate is
+/// `__tests__/{name}.{ext}` beside it (REQ-T15).
+const JS_TEST_DIR: &str = "__tests__";
+
+/// JavaScript / TypeScript test directory names (`__tests__/**`).
+const JS_TEST_DIRS: &[&str] = &[JS_TEST_DIR];
+
+/// C / C++ test directory names (REQ-T01): CMake projects' `test/` and `tests/`. Also the directories where a code
+/// file's tests are looked for (REQ-T15).
 const CPP_TEST_DIRS: &[&str] = &["test", "tests"];
 
-/// Directory components after a test directory that make a path test infrastructure.
+/// The C preprocessor directive read for imports (REQ-T02c): `#include "…"`.
+const C_INCLUDE_DIRECTIVE: &str = "include";
+
+/// Directory components after a test directory that make a path test infrastructure (REQ-T01b).
 const INFRASTRUCTURE_COMPONENTS: &[&str] = &["support", "fixtures"];
 
 /// Rust path segments that name the standard library or special pseudo-modules and must be ignored.
@@ -441,8 +531,24 @@ const RUST_SKIP_SEGMENTS: &[&str] = &[
     "proc_macro",
     "test",
     "super",
-    "self",
+    RUST_SELF_SEGMENT,
 ];
+
+/// The Rust keyword of an import (`use a::b;`).
+const RUST_USE_KEYWORD: &str = "use";
+
+/// The Rust keyword of a module declaration (`mod a;`).
+const RUST_MOD_KEYWORD: &str = "mod";
+
+/// The leading `crate` segment of a Rust path, already `/`-separated, dropped so the module is relative to the
+/// crate root.
+const RUST_CRATE_PREFIX: &str = "crate/";
+
+/// The `self` segment of a Rust `use` group (`use a::{self, b}`): it imports the group's own path.
+const RUST_SELF_SEGMENT: &str = "self";
+
+/// The glob segment of a Rust `use` path (`use a::*`): it imports the path before it.
+const RUST_GLOB_SEGMENT: &str = "*";
 
 /// The JUnit annotation that marks a test method (`@Test`, JUnit 4 and 5); `@TestFactory` is not it.
 const JAVA_TEST_ANNOTATION: &str = "@Test";
@@ -454,8 +560,123 @@ const JAVA_STDLIB_PREFIXES: &[&str] = &["java.", "javax.", "jdk.", "sun."];
 /// and TypeScript resolve).
 const JS_IMPORT_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
 
+/// The JavaScript / TypeScript keywords that bring a module in: `import … from "…"`, `import "…"`, `import("…")`
+/// and `require("…")`.
+const JS_FROM_KEYWORD: &str = "from";
+
+/// See [`JS_FROM_KEYWORD`].
+const JS_IMPORT_KEYWORD: &str = "import";
+
+/// See [`JS_FROM_KEYWORD`].
+const JS_REQUIRE_KEYWORD: &str = "require";
+
+/// The prefix of a module path relative to the importing file's directory (`./a`), in JavaScript / TypeScript
+/// specifiers and in the paths built for Python's single-dot relative imports.
+const CURRENT_DIR_PREFIX: &str = "./";
+
+/// The prefix of a module path relative to the parent directory (`../a`), in JavaScript / TypeScript specifiers and
+/// in the paths built for Python's relative imports of two or more dots.
+const PARENT_DIR_PREFIX: &str = "../";
+
+/// A test mark of a file name, written before or after the name of the module it marks (REQ-T01, T02).
+#[derive(Debug, Clone, Copy)]
+enum NameMark {
+    /// A mark written before the module name: `test_` in `test_foo.py`.
+    Prefix(&'static str),
+    /// A mark written after the module name: `_test` in `foo_test.go`.
+    Suffix(&'static str),
+}
+
+impl NameMark {
+    /// The module name `stem` carries under this mark.
+    ///
+    /// # Arguments
+    ///
+    /// * `stem` - A file name without its extension.
+    ///
+    /// # Returns
+    ///
+    /// `stem` with the mark stripped (possibly empty when `stem` is the mark alone), or `None` when `stem` does
+    /// not carry the mark at its end. O(m) in the mark.
+    fn strip(self, stem: &str) -> Option<&str> {
+        match self {
+            Self::Prefix(mark) => stem.strip_prefix(mark),
+            Self::Suffix(mark) => stem.strip_suffix(mark),
+        }
+    }
+
+    /// Whether this mark goes after the module name.
+    fn is_suffix(self) -> bool {
+        matches!(self, Self::Suffix(_))
+    }
+
+    /// The file name of `module` with this mark and the extension `ext`: `test_foo.py`, `foo_test.go`. O(n).
+    fn file_name(self, module: &str, ext: &str) -> String {
+        match self {
+            Self::Prefix(mark) => format!("{mark}{module}.{ext}"),
+            Self::Suffix(mark) => format!("{module}{mark}.{ext}"),
+        }
+    }
+}
+
+/// The `test_` file-name prefix (REQ-T01): Python's `test_*.py` and C / C++'s `test_*`.
+const TEST_PREFIX: NameMark = NameMark::Prefix("test_");
+
+/// The `_test` file-name suffix (REQ-T01): Python's `*_test.py`, Go's `*_test.go` and C / C++'s `*_test`.
+const TEST_SUFFIX: NameMark = NameMark::Suffix("_test");
+
+/// The `utest_` file-name prefix of C / C++ unit tests (REQ-T01, surveyed in real projects).
+const UTEST_PREFIX: NameMark = NameMark::Prefix("utest_");
+
+/// The `Test` class-name suffix of Java (REQ-T01): `FooTest.java`.
+const JAVA_TEST_SUFFIX: NameMark = NameMark::Suffix("Test");
+
+/// The `_Test` class-name suffix of Java (REQ-T01): `Foo_Test.java`.
+const JAVA_UNDERSCORE_TEST_SUFFIX: NameMark = NameMark::Suffix("_Test");
+
+/// The `Test` class-name prefix of Java (REQ-T01): `TestFoo.java`, a test only when an uppercase letter follows.
+const JAVA_TEST_PREFIX: NameMark = NameMark::Prefix("Test");
+
+/// Python's file-name marks, in the order a test name is stripped (REQ-T02).
+const PYTHON_NAME_MARKS: &[NameMark] = &[TEST_PREFIX, TEST_SUFFIX];
+
+/// Go's file-name mark (REQ-T02).
+const GO_NAME_MARKS: &[NameMark] = &[TEST_SUFFIX];
+
+/// Java's class-name marks, in the order a test name is stripped (REQ-T02). Stripping does not re-check the
+/// uppercase rule of [`JAVA_TEST_PREFIX`]: a path that is a test by its directory alone (`src/test/Testimony.java`)
+/// still loses a leading `Test`.
+const JAVA_NAME_MARKS: &[NameMark] = &[
+    JAVA_UNDERSCORE_TEST_SUFFIX,
+    JAVA_TEST_SUFFIX,
+    JAVA_TEST_PREFIX,
+];
+
+/// C / C++'s file-name marks, in the order a test name is stripped (REQ-T02): `utest_` before `test_`, which it
+/// contains.
+const CPP_NAME_MARKS: &[NameMark] = &[UTEST_PREFIX, TEST_PREFIX, TEST_SUFFIX];
+
+/// The JavaScript / TypeScript test marks of a file name (REQ-T01, T02), right before its extension:
+/// `foo.test.ts`, `foo.spec.js`.
+const JS_NAME_MARKS: &[&str] = &[".test", ".spec"];
+
 /// A language with a test convention. `c` and `cpp` share one convention, as do `javascript` and `typescript`; the
 /// variant also selects the lexical rules of the view.
+///
+/// Every method is a pure function of its arguments and the language's `const` tables. A method that reads a text
+/// reads it through the code-only view of the language's lexer ([`code_only_view`]), so a mark inside a comment or
+/// a string never counts.
+///
+/// # Examples
+///
+/// ```text
+/// let py = TestLanguage::from_language_id("python").unwrap();
+/// py.test_path_role("tests/test_pay.py")      // TestPathRole::Test
+/// py.test_base_name("tests/test_pay.py")      // Some("pay")
+/// py.candidate_test_paths("pay.py")           // ["tests/test_pay.py", "tests/pay_test.py", …]
+/// py.has_assertion("assert pay(1) == 2")      // true
+/// py.has_assertion("# assert pay(1) == 2")    // false: a comment
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TestLanguage {
     /// Rust conventions (Cargo integration tests, `#[test]`, `#[ignore]`).
@@ -477,8 +698,15 @@ pub(crate) enum TestLanguage {
 }
 
 impl TestLanguage {
-    /// The language of an extractor's `language_id` (`"rust"`, `"python"`, `"go"`, `"java"`, `"javascript"`,
-    /// `"typescript"`, `"c"`, `"cpp"`); `None` for any other id.
+    /// The language of an extractor's `language_id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - `"rust"`, `"python"`, `"go"`, `"java"`, `"javascript"`, `"typescript"`, `"c"` or `"cpp"`.
+    ///
+    /// # Returns
+    ///
+    /// The language, or `None` for any other id (a language with no test convention). O(1).
     pub(crate) fn from_language_id(id: &str) -> Option<Self> {
         match id {
             "rust" => Some(Self::Rust),
@@ -493,9 +721,18 @@ impl TestLanguage {
         }
     }
 
-    /// Classifies `path` as production code, test code or test infrastructure.
+    /// Classifies `path` as production code, test code or test infrastructure (REQ-T01, T01b).
     ///
-    /// Runs in O(L) where L is the length of `path`.
+    /// Infrastructure wins over a test directory: `tests/support/helpers.py` and `tests/conftest.py` are
+    /// infrastructure. A path is a test by a test-directory component anywhere in it or by its file-name mark.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - A repository path, `/`-separated and case-sensitive; a `\` is no separator.
+    ///
+    /// # Returns
+    ///
+    /// The path's role. O(L) in the length of `path`.
     pub(crate) fn test_path_role(self, path: &str) -> TestPathRole {
         let components: Vec<&str> = path.split('/').collect();
         let file = components.last().copied().unwrap_or(path);
@@ -508,104 +745,124 @@ impl TestLanguage {
         TestPathRole::Code
     }
 
-    /// Returns the module name a test file is conventionally named after, or `None` if it is not a test path.
+    /// The module name a test file is conventionally named after (REQ-T02): its stem (its first-dot stem; in
+    /// JavaScript / TypeScript, its name without the last extension) with the language's first matching name mark
+    /// stripped.
+    ///
+    /// # Arguments
+    ///
+    /// * `test_path` - A repository path.
+    ///
+    /// # Returns
+    ///
+    /// The module name, or `None` when `test_path` is not a [`TestPathRole::Test`] path or the name is empty once
+    /// the mark is stripped. O(L) in the length of `test_path`.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// TestLanguage::Go.test_base_name("pay/pay_test.go")                     // Some("pay")
+    /// TestLanguage::TypeScript.test_base_name("src/pay.service.spec.ts")     // Some("pay.service")
+    /// TestLanguage::Rust.test_base_name("src/pay.rs")                        // None: not a test path
+    /// ```
     pub(crate) fn test_base_name(self, test_path: &str) -> Option<String> {
         if self.test_path_role(test_path) != TestPathRole::Test {
             return None;
         }
         let parts = split_path(test_path)?;
         let base = match self {
-            TestLanguage::Rust => parts.stem.to_string(),
-            TestLanguage::Python => remove_python_mark(parts.stem),
-            TestLanguage::Go => parts
-                .stem
-                .strip_suffix("_test")
-                .unwrap_or(parts.stem)
-                .to_string(),
-            TestLanguage::Java => remove_java_mark(parts.stem),
             TestLanguage::JavaScript | TestLanguage::TypeScript => {
                 let name = js_module_name(parts.file);
                 JS_NAME_MARKS
                     .iter()
                     .find_map(|mark| name.strip_suffix(mark))
                     .unwrap_or(name)
-                    .to_string()
             }
-            TestLanguage::C | TestLanguage::Cpp => remove_cpp_mark(parts.stem),
+            _ => self
+                .name_marks()
+                .iter()
+                .find_map(|mark| mark.strip(parts.stem))
+                .unwrap_or(parts.stem),
         };
         if base.is_empty() {
             None
         } else {
-            Some(base)
+            Some(base.to_string())
         }
     }
 
-    /// Returns the conventional test paths of `code_path`.
+    /// The conventional test paths of `code_path` (REQ-T02, T15), where an unchanged test of it is looked for.
     ///
     /// Only plain repository paths have candidates: no absolute paths, no `\`, no `.`/`..` components and no empty
-    /// components. Each candidate maps back to the code file's stem through `test_base_name`.
+    /// components; a path with no extension has none either. Each candidate maps back to the code file's module
+    /// through [`Self::test_base_name`].
     ///
-    /// Runs in O(1) in the number of candidates (the table is fixed).
+    /// - Rust: `tests/{s}.rs`.
+    /// - Python: `test_{s}`, `{s}_test` and `{s}` under `tests/` and `tests/unit/`, then the siblings `test_{s}`
+    ///   and `{s}_test`.
+    /// - Go: the sibling `{s}_test.go`.
+    /// - Java: under the mapped test root ([`JAVA_SOURCE_TO_TEST_ROOTS`]) `{s}Test`, `{s}_Test`, `Test{s}` (only
+    ///   when `{s}` starts with an uppercase letter) and `{s}`, then the same marked names as siblings.
+    /// - JavaScript / TypeScript: the siblings `{s}.test.{e}`, `{s}.spec.{e}` and `__tests__/{s}.{e}`, `{s}` being
+    ///   the file name without its last extension.
+    /// - C / C++: `test_{s}`, `utest_{s}`, `{s}_test` and `{s}` under `test/` and `tests/`, then the siblings
+    ///   `{s}_test`, `test_{s}` and `utest_{s}`.
+    ///
+    /// # Arguments
+    ///
+    /// * `code_path` - The repository path of a code file.
+    ///
+    /// # Returns
+    ///
+    /// The candidates in that order, without duplicates. O(1) in their number (the tables are fixed), O(L) each.
     pub(crate) fn candidate_test_paths(self, code_path: &str) -> Vec<String> {
         if !is_plain_repository_path(code_path) {
             return Vec::new();
         }
-        let parts = match split_path(code_path) {
-            Some(p) => p,
-            None => return Vec::new(),
+        let Some(parts) = split_path(code_path) else {
+            return Vec::new();
         };
-        let ext = match parts.ext {
-            Some(e) => e,
-            None => return Vec::new(),
+        let Some(ext) = parts.ext else {
+            return Vec::new();
         };
+        let stem = parts.stem;
+        let plain = format!("{stem}.{ext}");
         let mut cands = Vec::new();
         match self {
             TestLanguage::Rust => {
-                push_cand(&mut cands, "tests", &format!("{}.rs", parts.stem));
+                push_cand(&mut cands, RUST_TEST_DIR, &format!("{stem}.rs"));
             }
             TestLanguage::Python => {
-                for dir in ["tests", "tests/unit"] {
-                    push_cand(&mut cands, dir, &format!("test_{}.{}", parts.stem, ext));
-                    push_cand(&mut cands, dir, &format!("{}_test.{}", parts.stem, ext));
-                    push_cand(&mut cands, dir, &format!("{}.{}", parts.stem, ext));
+                for dir in PYTHON_CANDIDATE_TEST_DIRS {
+                    for mark in PYTHON_NAME_MARKS {
+                        push_cand(&mut cands, dir, &mark.file_name(stem, ext));
+                    }
+                    push_cand(&mut cands, dir, &plain);
                 }
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("test_{}.{}", parts.stem, ext),
-                );
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("{}_test.{}", parts.stem, ext),
-                );
+                for mark in PYTHON_NAME_MARKS {
+                    push_cand(&mut cands, parts.dir, &mark.file_name(stem, ext));
+                }
             }
             TestLanguage::Go => {
-                push_cand(&mut cands, parts.dir, &format!("{}_test.go", parts.stem));
+                push_cand(&mut cands, parts.dir, &TEST_SUFFIX.file_name(stem, ext));
             }
             TestLanguage::Java => {
-                let test_dir = if parts.dir == "src/main" || parts.dir.starts_with("src/main/") {
-                    let rest = parts.dir.strip_prefix("src/main").unwrap_or("");
-                    format!("src/test{rest}")
-                } else if parts.dir == "src" || parts.dir.starts_with("src/") {
-                    let rest = parts.dir.strip_prefix("src").unwrap_or("");
-                    format!("test{rest}")
-                } else {
-                    String::new()
-                };
-                let names: [Option<String>; 4] = [
-                    Some(format!("{}Test", parts.stem)),
-                    Some(format!("{}_Test", parts.stem)),
-                    java_test_prefix_name(parts.stem),
-                    Some(parts.stem.to_string()),
-                ];
-                if !test_dir.is_empty() {
-                    for name in names.iter().flatten() {
-                        push_cand(&mut cands, &test_dir, &format!("{}.{}", name, ext));
+                let marked: Vec<String> = [
+                    JAVA_TEST_SUFFIX,
+                    JAVA_UNDERSCORE_TEST_SUFFIX,
+                    JAVA_TEST_PREFIX,
+                ]
+                .into_iter()
+                .filter(|mark| mark.is_suffix() || starts_with_uppercase(stem))
+                .map(|mark| mark.file_name(stem, ext))
+                .collect();
+                if let Some(test_dir) = java_test_dir(parts.dir) {
+                    for name in marked.iter().chain(std::iter::once(&plain)) {
+                        push_cand(&mut cands, &test_dir, name);
                     }
                 }
-                for name in names.iter().take(3).flatten() {
-                    push_cand(&mut cands, parts.dir, &format!("{}.{}", name, ext));
+                for name in &marked {
+                    push_cand(&mut cands, parts.dir, name);
                 }
             }
             TestLanguage::JavaScript | TestLanguage::TypeScript => {
@@ -613,36 +870,37 @@ impl TestLanguage {
                 for mark in JS_NAME_MARKS {
                     push_cand(&mut cands, parts.dir, &format!("{name}{mark}.{ext}"));
                 }
-                push_cand(&mut cands, parts.dir, &format!("__tests__/{name}.{ext}"));
+                push_cand(
+                    &mut cands,
+                    parts.dir,
+                    &format!("{JS_TEST_DIR}/{name}.{ext}"),
+                );
             }
             TestLanguage::C | TestLanguage::Cpp => {
-                for dir in ["test", "tests"] {
-                    push_cand(&mut cands, dir, &format!("test_{}.{}", parts.stem, ext));
-                    push_cand(&mut cands, dir, &format!("utest_{}.{}", parts.stem, ext));
-                    push_cand(&mut cands, dir, &format!("{}_test.{}", parts.stem, ext));
-                    push_cand(&mut cands, dir, &format!("{}.{}", parts.stem, ext));
+                for dir in CPP_TEST_DIRS {
+                    for mark in [TEST_PREFIX, UTEST_PREFIX, TEST_SUFFIX] {
+                        push_cand(&mut cands, dir, &mark.file_name(stem, ext));
+                    }
+                    push_cand(&mut cands, dir, &plain);
                 }
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("{}_test.{}", parts.stem, ext),
-                );
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("test_{}.{}", parts.stem, ext),
-                );
-                push_cand(
-                    &mut cands,
-                    parts.dir,
-                    &format!("utest_{}.{}", parts.stem, ext),
-                );
+                for mark in [TEST_SUFFIX, TEST_PREFIX, UTEST_PREFIX] {
+                    push_cand(&mut cands, parts.dir, &mark.file_name(stem, ext));
+                }
             }
         }
         cands
     }
 
-    /// Returns `true` when `unit` is a test unit according to this language's convention.
+    /// Whether `unit` is a test unit by this language's convention (REQ-T16 a); see
+    /// `LanguageExtractor::is_test_unit` for the rules.
+    ///
+    /// # Arguments
+    ///
+    /// * `unit` - A unit an extractor of this language returned.
+    ///
+    /// # Returns
+    ///
+    /// `true` for a test function, method or block, or an unsplit test container. O(n) in the unit's text.
     pub(crate) fn is_test_unit(self, unit: &SemanticUnit) -> bool {
         let view = code_only_view(self.lexical_rules(), &unit.content);
         match self {
@@ -655,7 +913,16 @@ impl TestLanguage {
         }
     }
 
-    /// Returns `true` when `text` contains an assertion mark in code (not in a comment or string).
+    /// Whether `text` holds an assertion mark of this language in code, not in a comment or a string
+    /// (REQ-T16 b); see `LanguageExtractor::has_assertion` for the matching rule.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - A test's text.
+    ///
+    /// # Returns
+    ///
+    /// `true` when a mark matches. O(n·k) for a text of n bytes and the k marks of the table (a fixed handful).
     pub(crate) fn has_assertion(self, text: &str) -> bool {
         let view = code_only_view(self.lexical_rules(), text);
         match self {
@@ -670,12 +937,30 @@ impl TestLanguage {
         }
     }
 
-    /// Returns the repository modules imported by `text`, in text order, without duplicates.
+    /// The repository modules imported by `text` (REQ-T02b, T02c).
     ///
-    /// Standard-library imports are dropped; relative specifiers keep their relativity.
+    /// Standard-library imports are dropped (Python by [`PYTHON_STDLIB_MODULES`], Java by
+    /// [`JAVA_STDLIB_PREFIXES`], Rust by [`RUST_SKIP_SEGMENTS`]); JavaScript / TypeScript keeps only relative
+    /// specifiers, C / C++ only quoted includes. Relative imports keep their relativity (`./`, `../`). Go has no
+    /// import reading.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text of a test file.
+    ///
+    /// # Returns
+    ///
+    /// The module paths, `/`-separated, in text order, without duplicates. Linear in the text for Python, Java and
+    /// C / C++; see [`rust_imports`] and [`js_imports`] for theirs.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// TestLanguage::Python.imported_modules("import os\nfrom pkg.audit import run\n")  // ["pkg/audit"]
+    /// TestLanguage::Cpp.imported_modules("#include <vector>\n#include \"my_lib.h\"\n") // ["my_lib"]
+    /// ```
     pub(crate) fn imported_modules(self, text: &str) -> Vec<String> {
-        let rules = self.lexical_rules();
-        let view = code_only_view(rules, text);
+        let view = code_only_view(self.lexical_rules(), text);
         match self {
             TestLanguage::Rust => rust_imports(&view),
             TestLanguage::Python => python_imports(&view),
@@ -686,10 +971,18 @@ impl TestLanguage {
         }
     }
 
-    /// Returns `true` when `text` (a test unit including its decorator lines) is marked as skipped.
+    /// Whether a test unit is marked as skipped or disabled (REQ-T16d); see
+    /// `LanguageExtractor::is_skipped_test` for the marks and the rules.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The test unit's text preceded by its attribute or decorator lines.
+    ///
+    /// # Returns
+    ///
+    /// `true` when a skip mark matches. O(n·k) for a text of n bytes and the k marks of the table.
     pub(crate) fn is_skipped_test(self, text: &str) -> bool {
-        let rules = self.lexical_rules();
-        let view = code_only_view(rules, text);
+        let view = code_only_view(self.lexical_rules(), text);
         match self {
             TestLanguage::Rust => rust_is_skipped(&view),
             TestLanguage::Python => python_is_skipped(&view),
@@ -700,9 +993,17 @@ impl TestLanguage {
         }
     }
 
-    /// Returns the inclusive 1-based line ranges of scopes whose tests are skipped by language-wide marks.
+    /// The line ranges of a file whose tests an enclosing scope's skip mark covers (REQ-T16d): Java's disabled
+    /// classes ([`java_skipped_scopes`]) and Python's skipped classes or module ([`python_skipped_scopes`]).
     ///
-    /// Only Java and Python have such scopes; other languages return an empty vector.
+    /// # Arguments
+    ///
+    /// * `file_text` - The whole text of a test file.
+    ///
+    /// # Returns
+    ///
+    /// Inclusive, 1-based line ranges; empty for every other language. O(F + c·k) for a file of F bytes with c
+    /// classes of k lines each.
     pub(crate) fn skipped_scopes(self, file_text: &str) -> Vec<(u32, u32)> {
         let view = code_only_view(self.lexical_rules(), file_text);
         match self {
@@ -712,7 +1013,7 @@ impl TestLanguage {
         }
     }
 
-    /// Returns the lexical rules needed to build a code-only view for this language.
+    /// The lexical rules of this language's code-only view. O(1).
     fn lexical_rules(self) -> LexicalRules {
         match self {
             TestLanguage::Rust => LexicalRules::rust(),
@@ -726,7 +1027,20 @@ impl TestLanguage {
         }
     }
 
-    /// Returns the index of the first test-directory component, if any.
+    /// The file-name marks of this language, in stripping order; empty for Rust (no name mark) and for
+    /// JavaScript / TypeScript (their marks sit before the extension, [`JS_NAME_MARKS`]). O(1).
+    fn name_marks(self) -> &'static [NameMark] {
+        match self {
+            TestLanguage::Python => PYTHON_NAME_MARKS,
+            TestLanguage::Go => GO_NAME_MARKS,
+            TestLanguage::Java => JAVA_NAME_MARKS,
+            TestLanguage::C | TestLanguage::Cpp => CPP_NAME_MARKS,
+            TestLanguage::Rust | TestLanguage::JavaScript | TestLanguage::TypeScript => &[],
+        }
+    }
+
+    /// The index of the first test-directory component of `components`, if any; Go has no test directory. O(c)
+    /// for c components.
     fn test_dir_index(self, components: &[&str]) -> Option<usize> {
         let dirs = match self {
             TestLanguage::Rust => RUST_TEST_DIRS,
@@ -739,7 +1053,8 @@ impl TestLanguage {
         components.iter().position(|c| dirs.contains(c))
     }
 
-    /// Returns `true` when the path has a test-directory component followed by infrastructure markers.
+    /// Whether a path lies under a test directory and is infrastructure there (REQ-T01b): under a
+    /// [`INFRASTRUCTURE_COMPONENTS`] directory, or, in Python, one of [`PYTHON_INFRASTRUCTURE_FILES`]. O(c).
     fn is_infrastructure(self, components: &[&str], file: &str) -> bool {
         let Some(idx) = self.test_dir_index(components) else {
             return false;
@@ -747,12 +1062,12 @@ impl TestLanguage {
         let after = components.get(idx.saturating_add(1)..).unwrap_or(&[]);
         let has_support = after.iter().any(|c| INFRASTRUCTURE_COMPONENTS.contains(c));
         match self {
-            TestLanguage::Python => file == "conftest.py" || file == "__init__.py" || has_support,
+            TestLanguage::Python => PYTHON_INFRASTRUCTURE_FILES.contains(&file) || has_support,
             _ => has_support,
         }
     }
 
-    /// Returns `true` when the path is a test path by directory or file-name mark.
+    /// Whether a path is a test by a test-directory component or by its file name's mark. O(L).
     fn is_test_path_by_dir_or_name(self, components: &[&str], file: &str) -> bool {
         if self.test_dir_index(components).is_some() {
             return true;
@@ -760,41 +1075,36 @@ impl TestLanguage {
         self.has_name_mark(file)
     }
 
-    /// Returns `true` when the file name carries this language's test-name mark.
+    /// Whether the file name carries this language's test-name mark (REQ-T01). A Java `Test` prefix counts only
+    /// when an uppercase letter follows it (`TestLuhn`, not `Testimony`). O(n) in the name.
     fn has_name_mark(self, file: &str) -> bool {
-        let parts = match split_path(file) {
-            Some(p) => p,
-            None => return false,
+        let Some(parts) = split_path(file) else {
+            return false;
         };
         match self {
-            TestLanguage::Rust => false,
-            TestLanguage::Python => {
-                parts.stem.starts_with("test_") || parts.stem.ends_with("_test")
-            }
-            TestLanguage::Go => parts.stem.ends_with("_test"),
-            TestLanguage::Java => {
-                parts.stem.ends_with("_Test")
-                    || parts.stem.ends_with("Test")
-                    || parts
-                        .stem
-                        .strip_prefix("Test")
-                        .is_some_and(|s| s.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
-            }
-            TestLanguage::JavaScript | TestLanguage::TypeScript => {
-                file.contains(".test.") || file.contains(".spec.")
-            }
-            TestLanguage::C | TestLanguage::Cpp => {
-                parts.stem.starts_with("utest_")
-                    || parts.stem.starts_with("test_")
-                    || parts.stem.ends_with("_test")
-            }
+            TestLanguage::JavaScript | TestLanguage::TypeScript => holds_js_name_mark(file),
+            TestLanguage::Java => JAVA_NAME_MARKS.iter().any(|mark| {
+                mark.strip(parts.stem)
+                    .is_some_and(|rest| mark.is_suffix() || starts_with_uppercase(rest))
+            }),
+            _ => self
+                .name_marks()
+                .iter()
+                .any(|mark| mark.strip(parts.stem).is_some()),
         }
     }
 }
 
-/// The JavaScript / TypeScript test marks of a file name (REQ-T01, T02), right before its extension:
-/// `foo.test.ts`, `foo.spec.js`.
-const JS_NAME_MARKS: &[&str] = &[".test", ".spec"];
+/// Whether a JavaScript / TypeScript file name carries a [`JS_NAME_MARKS`] mark followed by a `.`: `foo.test.ts`,
+/// `foo.spec.js`, `pay.service.spec.ts`. O(n) in the name.
+fn holds_js_name_mark(file: &str) -> bool {
+    JS_NAME_MARKS.iter().any(|mark| {
+        file.match_indices(mark).any(|(idx, _)| {
+            file.get(idx.saturating_add(mark.len())..)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+    })
+}
 
 /// A JavaScript / TypeScript file name without its last extension: `pay.service.ts` gives `pay.service`, and
 /// `pay.service.spec.ts` gives `pay.service.spec` (its mark is stripped by the caller, [`JS_NAME_MARKS`]). O(n).
@@ -802,7 +1112,40 @@ fn js_module_name(file: &str) -> &str {
     file.rsplit_once('.').map_or(file, |(name, _)| name)
 }
 
-/// Splits a plain path into its directory, file name, stem (before the first `.`) and extension (after the last `.`).
+/// The test directory of a Java source directory under [`JAVA_SOURCE_TO_TEST_ROOTS`]: `src/main/a` gives
+/// `src/test/a`, `src/a` gives `test/a`.
+///
+/// # Arguments
+///
+/// * `dir` - The directory of a code file.
+///
+/// # Returns
+///
+/// The mapped directory, or `None` when `dir` lies under no source root. O(n).
+fn java_test_dir(dir: &str) -> Option<String> {
+    JAVA_SOURCE_TO_TEST_ROOTS.iter().find_map(|(source, test)| {
+        dir.strip_prefix(source)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .map(|rest| format!("{test}{rest}"))
+    })
+}
+
+/// Whether `s` starts with an ASCII uppercase letter, as a Java class name does. O(1).
+fn starts_with_uppercase(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+/// Splits a plain path into its directory, file name, stem and extension.
+///
+/// # Arguments
+///
+/// * `path` - A `/`-separated path.
+///
+/// # Returns
+///
+/// The parts: the directory is empty for a bare file name, the stem ends at the file name's first `.` and the
+/// extension starts after its last one (`None` without a `.`). `None` is never returned for a valid UTF-8 path;
+/// the `Option` only spares an index. O(n).
 fn split_path(path: &str) -> Option<PathParts<'_>> {
     let (dir, file) = match path.rfind('/') {
         Some(i) => (
@@ -825,28 +1168,30 @@ fn split_path(path: &str) -> Option<PathParts<'_>> {
     })
 }
 
-/// Components of a path returned by [`split_path`].
+/// Components of a path returned by [`split_path`], borrowed from it.
 struct PathParts<'a> {
+    /// The directory, without a trailing `/`; empty for a bare file name.
     dir: &'a str,
+    /// The file name.
     file: &'a str,
+    /// The file name up to its first `.`.
     stem: &'a str,
+    /// The file name after its last `.`, if it has one.
     ext: Option<&'a str>,
 }
 
-/// Returns `true` when `path` is a relative, `/`-separated repository path with no empty, `.` or `..` components.
+/// Whether `path` is a relative, `/`-separated repository path with no empty, `.` or `..` components and no `\`
+/// (REQ-T15): the only kind of path that gets candidates. O(n).
 fn is_plain_repository_path(path: &str) -> bool {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') {
         return false;
     }
-    for comp in path.split('/') {
-        if comp.is_empty() || comp == "." || comp == ".." {
-            return false;
-        }
-    }
-    true
+    path.split('/')
+        .all(|comp| !(comp.is_empty() || comp == "." || comp == ".."))
 }
 
-/// Pushes `dir/file` (or just `file` when `dir` is empty) into `cands` if it is not already present.
+/// Pushes `dir/file` (or `file` alone when `dir` is empty) into `cands` unless it is already there. O(c·L) for
+/// c candidates, a fixed handful.
 fn push_cand(cands: &mut Vec<String>, dir: &str, file: &str) {
     let path = if dir.is_empty() {
         file.to_string()
@@ -856,103 +1201,50 @@ fn push_cand(cands: &mut Vec<String>, dir: &str, file: &str) {
     push_if_new(cands, path);
 }
 
-/// Pushes `s` into `out` only if it is not already present.
+/// Pushes `s` into `out` unless it is already there, keeping first-seen order. O(m·L) for m entries.
 fn push_if_new(out: &mut Vec<String>, s: String) {
     if !out.contains(&s) {
         out.push(s);
     }
 }
 
-/// Removes Python's test-name mark from `stem`.
-fn remove_python_mark(stem: &str) -> String {
-    if let Some(rest) = stem.strip_prefix("test_") {
-        return rest.to_string();
-    }
-    if let Some(rest) = stem.strip_suffix("_test") {
-        return rest.to_string();
-    }
-    stem.to_string()
-}
-
-/// Removes Java's test-name mark from `stem`.
-fn remove_java_mark(stem: &str) -> String {
-    if let Some(rest) = stem.strip_suffix("_Test") {
-        return rest.to_string();
-    }
-    if let Some(rest) = stem.strip_suffix("Test") {
-        return rest.to_string();
-    }
-    if let Some(rest) = stem.strip_prefix("Test") {
-        return rest.to_string();
-    }
-    stem.to_string()
-}
-
-/// Removes C / C++'s test-name mark from `stem`, preferring `utest_` over `test_`.
-fn remove_cpp_mark(stem: &str) -> String {
-    if let Some(rest) = stem.strip_prefix("utest_") {
-        return rest.to_string();
-    }
-    if let Some(rest) = stem.strip_prefix("test_") {
-        return rest.to_string();
-    }
-    if let Some(rest) = stem.strip_suffix("_test") {
-        return rest.to_string();
-    }
-    stem.to_string()
-}
-
-/// Returns the `Test{s}` candidate name only when `s` starts with an ASCII uppercase letter.
-fn java_test_prefix_name(stem: &str) -> Option<String> {
-    let first = stem.chars().next()?;
-    if first.is_ascii_uppercase() {
-        Some(format!("Test{stem}"))
-    } else {
-        None
-    }
-}
-
-/// Returns `true` when `c` is a character that can appear in an identifier for boundary checks.
+/// Whether `c` is an identifier character for boundary checks: ASCII alphanumeric, `_` or `$`. O(1).
 fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Returns `true` when `mark` occurs in `view` at an identifier boundary (the previous character is not an
-/// identifier character and is not `.`). If `needs_word_after` is `true`, the character immediately after the
-/// mark must also not be an identifier character.
+/// Whether `mark` occurs in `view` at an identifier boundary: the character before it is neither an identifier
+/// character nor a `.` ([`before_boundary`]). This is the one matching rule of assertion and skip marks.
 ///
-/// This is the single mark-matching function shared by assertions and skip detection.
+/// # Arguments
+///
+/// * `view` - A code-only view.
+/// * `mark` - The mark as written; an empty mark never matches.
+/// * `needs_word_after` - Whether the character after the mark must not be an identifier character either (a
+///   keyword or a whole annotation: Python `assert`, `@Disabled` but not `@DisabledOnOs`).
+///
+/// # Returns
+///
+/// `true` at the first occurrence that satisfies the boundaries. O(n) in the view per mark.
 fn mark_matches(view: &str, mark: &str, needs_word_after: bool) -> bool {
     if mark.is_empty() {
         return false;
     }
-    for (idx, _) in view.match_indices(mark) {
-        let prev = view.get(..idx).and_then(|s| s.chars().next_back());
-        let before_ok = prev.is_none_or(|c| !is_ident_char(c) && c != '.');
-        if !before_ok {
-            continue;
-        }
-        if needs_word_after {
-            let next = view
-                .get(idx.saturating_add(mark.len())..)
-                .and_then(|s| s.chars().next());
-            if next.is_some_and(is_ident_char) {
-                continue;
-            }
-        }
-        return true;
-    }
-    false
+    view.match_indices(mark).any(|(idx, _)| {
+        before_boundary(view, idx)
+            && (!needs_word_after || is_word_boundary_after(view, idx.saturating_add(mark.len())))
+    })
 }
 
-/// Returns `true` when any mark in `marks` matches in `view`.
+/// Whether any mark of `marks` matches in `view` ([`mark_matches`]). O(n·k) for k marks.
 fn has_any_mark(view: &str, marks: &[&str], needs_word_after: bool) -> bool {
     marks
         .iter()
         .any(|m| mark_matches(view, m, needs_word_after))
 }
 
-/// Returns `true` when `view` has balanced braces and at least one opening brace.
+/// Whether `view` opens at least one brace and closes as many as it opens, as a module that holds its body
+/// does. O(n).
 fn brace_balanced_with_open(view: &str) -> bool {
     let mut open = 0usize;
     let mut close = 0usize;
@@ -966,8 +1258,12 @@ fn brace_balanced_with_open(view: &str) -> bool {
     open > 0 && open == close
 }
 
-/// Returns the callee read from the start of `view`: the longest run of identifier/`$`/`.` characters followed,
-/// after optional spaces, by `(`.
+/// The callee at the start of `view`: the run of identifier, `$` and `.` characters after leading whitespace,
+/// when a `(` follows it after optional spaces (`it(`, `it.skip (`, `TEST_CASE(`).
+///
+/// # Returns
+///
+/// The callee, or `None` when the view does not open with a call. O(n).
 fn read_callee(view: &str) -> Option<&str> {
     let trimmed = view.trim_start();
     let end = trimmed
@@ -987,49 +1283,56 @@ fn read_callee(view: &str) -> Option<&str> {
     }
 }
 
-/// Returns `true` when `c` can appear in a callee run.
+/// Whether `c` can appear in a callee run: an identifier character or a `.`. O(1).
 fn is_callee_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.'
+    is_ident_char(c) || c == '.'
 }
 
-/// Rust test-unit detection.
+/// Rust test units (REQ-T16 a): a function or method carrying [`RUST_TEST_ATTRIBUTE`], or a module named
+/// [`RUST_TEST_MODULE_NAME`] or carrying [`RUST_TEST_CFG_ATTRIBUTE`] that holds its braced body. O(n).
 fn rust_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
-        UnitKind::Function | UnitKind::Method => mark_matches(view, "#[test]", false),
+        UnitKind::Function | UnitKind::Method => mark_matches(view, RUST_TEST_ATTRIBUTE, false),
         UnitKind::Module => {
-            (unit.name == "tests" || mark_matches(view, "#[cfg(test)]", false))
+            (unit.name == RUST_TEST_MODULE_NAME
+                || mark_matches(view, RUST_TEST_CFG_ATTRIBUTE, false))
                 && brace_balanced_with_open(view)
         }
         _ => false,
     }
 }
 
-/// Python test-unit detection.
+/// Python test units (REQ-T16 a): a function or method named [`PYTHON_TEST_FUNCTION_NAME`] or starting with
+/// [`PYTHON_TEST_FUNCTION_PREFIX`], or a class starting with [`PYTHON_TEST_CLASS_PREFIX`] that holds a
+/// [`PYTHON_TEST_METHOD_MARK`] method. O(n).
 fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
         UnitKind::Function | UnitKind::Method => {
-            unit.name == "test" || unit.name.starts_with("test_")
+            unit.name == PYTHON_TEST_FUNCTION_NAME
+                || unit.name.starts_with(PYTHON_TEST_FUNCTION_PREFIX)
         }
-        UnitKind::Class => unit.name.starts_with("Test") && mark_matches(view, "def test_", false),
+        UnitKind::Class => {
+            unit.name.starts_with(PYTHON_TEST_CLASS_PREFIX)
+                && mark_matches(view, PYTHON_TEST_METHOD_MARK, false)
+        }
         _ => false,
     }
 }
 
-/// Go test-unit detection.
+/// Go test units (REQ-T16 a): a function or method named [`GO_TEST_FUNCTION_PREFIX`], alone or followed by a
+/// character that is not lowercase (`TestPay`, `Test_pay`; `Testable` is not, as `go test` reads it). O(n).
 fn go_is_test_unit(unit: &SemanticUnit) -> bool {
     if !matches!(unit.kind, UnitKind::Function | UnitKind::Method) {
         return false;
     }
-    let Some(after) = unit.name.strip_prefix("Test") else {
+    let Some(after) = unit.name.strip_prefix(GO_TEST_FUNCTION_PREFIX) else {
         return false;
     };
-    if after.is_empty() {
-        return true;
-    }
     !after.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
 
-/// Java test-unit detection.
+/// Java test units (REQ-T16 a): a method carrying [`JAVA_TEST_ANNOTATION`], or a class with such a method among
+/// its direct members (brace depth 1; a nested test class does not make its outer class a test). O(n).
 fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
         UnitKind::Function | UnitKind::Method => mark_matches(view, JAVA_TEST_ANNOTATION, true),
@@ -1046,10 +1349,7 @@ fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
                     && view
                         .get(idx..)
                         .is_some_and(|s| s.starts_with(JAVA_TEST_ANNOTATION))
-                    && !view
-                        .get(idx.saturating_add(JAVA_TEST_ANNOTATION.len())..)
-                        .and_then(|s| s.chars().next())
-                        .is_some_and(is_ident_char)
+                    && is_word_boundary_after(view, idx.saturating_add(JAVA_TEST_ANNOTATION.len()))
                 {
                     return true;
                 }
@@ -1060,29 +1360,29 @@ fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     }
 }
 
-/// JavaScript / TypeScript test-unit detection.
+/// JavaScript / TypeScript test units (REQ-T16 a): a unit whose text opens with a [`JS_TEST_CALLEES`] call. O(n).
 fn js_is_test_unit(view: &str) -> bool {
-    let Some(callee) = read_callee(view) else {
-        return false;
-    };
-    JS_TEST_CALLEES.contains(&callee)
+    read_callee(view).is_some_and(|callee| JS_TEST_CALLEES.contains(&callee))
 }
 
-/// C / C++ test-unit detection.
+/// C / C++ test units (REQ-T16 a): a unit whose text opens with a Catch2 ([`CATCH2_TEST_CALLEES`]) or GoogleTest
+/// ([`GTEST_TEST_CALLEES`]) macro. O(n).
 fn cpp_is_test_unit(view: &str) -> bool {
-    let Some(callee) = read_callee(view) else {
-        return false;
-    };
-    CPP_TEST_CALLEES.contains(&callee)
+    read_callee(view).is_some_and(|callee| {
+        CATCH2_TEST_CALLEES.contains(&callee) || GTEST_TEST_CALLEES.contains(&callee)
+    })
 }
 
-/// Python assertion detection.
+/// Python assertions (REQ-T16 b): the [`PYTHON_ASSERTION_KEYWORD`] as a whole word, or a
+/// [`PYTHON_ASSERTION_MARKS`] mark. O(n).
 fn python_has_assertion(view: &str) -> bool {
     mark_matches(view, PYTHON_ASSERTION_KEYWORD, true)
         || has_any_mark(view, PYTHON_ASSERTION_MARKS, false)
 }
 
-/// Java assertion detection.
+/// Java assertions (REQ-T16 b): a free [`JAVA_ASSERTION_MARKS`] mark, or one called through a
+/// [`JAVA_ASSERTION_CLASSES`] class, which may be package-qualified (`org.junit.Assert.`) but not part of a longer
+/// name (`MyAssert.`). O(n·k).
 fn java_has_assertion(view: &str) -> bool {
     has_any_mark(view, JAVA_ASSERTION_MARKS, false)
         || JAVA_ASSERTION_CLASSES.iter().any(|class| {
@@ -1101,19 +1401,25 @@ fn java_has_assertion(view: &str) -> bool {
         })
 }
 
-/// Go assertion detection.
+/// Go assertions (REQ-T16 b): a [`GO_ASSERTION_RECEIVER_MARKS`] method on any receiver of [`go_receivers`], or a
+/// testify mark ([`GO_TESTIFY_ASSERTION_MARKS`]). O(n·r·k) for r receivers, in practice one.
 fn go_has_assertion(view: &str) -> bool {
-    for receiver in go_receivers(view) {
-        for mark in GO_ASSERTION_RECEIVER_MARKS {
-            if mark_matches(view, &format!("{receiver}.{mark}"), false) {
-                return true;
-            }
-        }
-    }
-    has_any_mark(view, GO_TESTIFY_ASSERTION_MARKS, false)
+    go_has_receiver_mark(view, GO_ASSERTION_RECEIVER_MARKS)
+        || has_any_mark(view, GO_TESTIFY_ASSERTION_MARKS, false)
 }
 
-/// Returns every `*testing.T` receiver name found in `view`, defaulting to `t`.
+/// Whether `view` calls one of `methods` on a `*testing.T` receiver of [`go_receivers`] (`t.Error`,
+/// `tt.Skip(`). O(n·r·k).
+fn go_has_receiver_mark(view: &str, methods: &[&str]) -> bool {
+    go_receivers(view).iter().any(|receiver| {
+        methods
+            .iter()
+            .any(|method| mark_matches(view, &format!("{receiver}.{method}"), false))
+    })
+}
+
+/// Every name declared with the type `*`[`GO_TEST_RECEIVER_TYPE`] in `view` (`tt *testing.T` gives `tt`), in text
+/// order without duplicates; [`GO_DEFAULT_TEST_RECEIVER`] when there is none. O(n) per `*` read back to its name.
 fn go_receivers(view: &str) -> Vec<String> {
     let mut names = Vec::new();
     for (idx, ch) in view.char_indices() {
@@ -1121,7 +1427,7 @@ fn go_receivers(view: &str) -> Vec<String> {
             continue;
         }
         let after = view.get(idx.saturating_add(1)..).unwrap_or("");
-        if !after.trim_start().starts_with("testing.T") {
+        if !after.trim_start().starts_with(GO_TEST_RECEIVER_TYPE) {
             continue;
         }
         let before = view.get(..idx).unwrap_or("").trim_end();
@@ -1142,62 +1448,62 @@ fn go_receivers(view: &str) -> Vec<String> {
         }
     }
     if names.is_empty() {
-        names.push("t".to_string());
+        names.push(GO_DEFAULT_TEST_RECEIVER.to_string());
     }
     names
 }
 
-/// Rust skip detection.
+/// Rust skips (REQ-T16d): [`RUST_SKIP_MARK`] followed by one of [`RUST_SKIP_MARK_FOLLOWERS`]. O(n).
 fn rust_is_skipped(view: &str) -> bool {
-    for (idx, _) in view.match_indices(RUST_SKIP_MARK) {
-        let after = view
-            .get(idx.saturating_add(RUST_SKIP_MARK.len())..)
-            .and_then(|s| s.chars().next());
-        if after.is_some_and(|c| c == ']' || c == '=' || c == ' ' || c == '\t') {
-            return true;
-        }
-    }
-    false
+    view.match_indices(RUST_SKIP_MARK).any(|(idx, _)| {
+        view.get(idx.saturating_add(RUST_SKIP_MARK.len())..)
+            .and_then(|s| s.chars().next())
+            .is_some_and(|c| RUST_SKIP_MARK_FOLLOWERS.contains(&c))
+    })
 }
 
-/// Python skip detection.
+/// Python skips (REQ-T16d): a whole [`PYTHON_SKIP_MARKS`] decorator. O(n·k).
 fn python_is_skipped(view: &str) -> bool {
     has_any_mark(view, PYTHON_SKIP_MARKS, true)
 }
 
-/// Go skip detection.
+/// Go skips (REQ-T16d): a [`GO_SKIP_RECEIVER_MARKS`] call on a `*testing.T` receiver. O(n·r·k).
 fn go_is_skipped(view: &str) -> bool {
-    for receiver in go_receivers(view) {
-        if GO_SKIP_RECEIVER_MARKS
-            .iter()
-            .any(|mark| mark_matches(view, &format!("{receiver}.{mark}"), false))
-        {
-            return true;
-        }
-    }
-    false
+    go_has_receiver_mark(view, GO_SKIP_RECEIVER_MARKS)
 }
 
-/// Java skip detection.
+/// Java skips (REQ-T16d): a whole [`JAVA_SKIP_MARKS`] annotation. O(n·k).
 fn java_is_skipped(view: &str) -> bool {
     has_any_mark(view, JAVA_SKIP_MARKS, true)
 }
 
-/// JavaScript / TypeScript skip detection (header-only callee rule).
+/// JavaScript / TypeScript skips (REQ-T16d): the unit's header, the callee that opens it, is one of
+/// [`JS_SKIP_CALLEES`]; a mark in the body never counts. O(n).
 fn js_is_skipped(view: &str) -> bool {
-    let Some(callee) = read_callee(view) else {
-        return false;
-    };
-    JS_SKIP_CALLEES.contains(&callee)
+    read_callee(view).is_some_and(|callee| JS_SKIP_CALLEES.contains(&callee))
 }
 
-/// C / C++ skip detection.
+/// C / C++ skips (REQ-T16d), read in the header call of the unit only.
+///
+/// A Catch2 header ([`CATCH2_TEST_CALLEES`]) is skipped when its second string argument, its tags, holds a
+/// [`CATCH2_HIDDEN_TAGS`] tag; the tags are read in the raw text at the offset the view gives, the one place a
+/// mark inside a string counts. A GoogleTest header ([`GTEST_TEST_CALLEES`]) is skipped when one of its arguments
+/// starts with [`GTEST_DISABLED_PREFIX`].
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of `text`, the same length.
+/// * `text` - The raw text, read for the tags string.
+///
+/// # Returns
+///
+/// `true` for a hidden or disabled test. O(n).
 fn cpp_is_skipped(view: &str, text: &str) -> bool {
     let Some(callee) = read_callee(view) else {
         return false;
     };
-    let is_catch = matches!(callee, "TEST_CASE" | "SCENARIO");
-    let is_gtest = matches!(callee, "TEST" | "TEST_F");
+    let is_catch = CATCH2_TEST_CALLEES.contains(&callee);
+    let is_gtest = GTEST_TEST_CALLEES.contains(&callee);
     if !is_catch && !is_gtest {
         return false;
     }
@@ -1207,7 +1513,7 @@ fn cpp_is_skipped(view: &str, text: &str) -> bool {
     let after_open = view.get(open_idx.saturating_add(1)..).unwrap_or("");
     let mut depth = 1i32;
     let mut string_offsets: Vec<usize> = Vec::new();
-    let mut args: Vec<String> = Vec::new();
+    let mut args: Vec<&str> = Vec::new();
     let mut arg_start = open_idx.saturating_add(1);
     for (rel, ch) in after_open.char_indices() {
         let abs = open_idx.saturating_add(1).saturating_add(rel);
@@ -1217,15 +1523,13 @@ fn cpp_is_skipped(view: &str, text: &str) -> bool {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     if is_gtest {
-                        let arg = view.get(arg_start..abs).unwrap_or("").to_string();
-                        args.push(arg);
+                        args.push(view.get(arg_start..abs).unwrap_or(""));
                     }
                     break;
                 }
             }
             ',' if depth == 1 && is_gtest => {
-                let arg = view.get(arg_start..abs).unwrap_or("").to_string();
-                args.push(arg);
+                args.push(view.get(arg_start..abs).unwrap_or(""));
                 arg_start = abs.saturating_add(1);
             }
             '"' if depth == 1 && is_catch => string_offsets.push(abs),
@@ -1233,37 +1537,43 @@ fn cpp_is_skipped(view: &str, text: &str) -> bool {
         }
     }
     if is_catch {
-        if let Some(&second) = string_offsets.get(1) {
-            if let Some(tags) = raw_string_between_quotes(text, second, '"') {
-                if CATCH2_HIDDEN_TAGS.iter().any(|tag| tags.contains(tag)) {
-                    return true;
-                }
-            }
+        let hidden = string_offsets
+            .get(1)
+            .and_then(|&tags_open| raw_string_between_quotes(text, tags_open, '"'))
+            .is_some_and(|tags| CATCH2_HIDDEN_TAGS.iter().any(|tag| tags.contains(tag)));
+        if hidden {
+            return true;
         }
     }
-    if is_gtest {
-        for arg in &args {
-            if arg.trim_start().trim_end().starts_with("DISABLED_") {
-                return true;
-            }
-        }
-    }
-    false
+    is_gtest
+        && args
+            .iter()
+            .any(|arg| arg.trim().starts_with(GTEST_DISABLED_PREFIX))
 }
 
-/// Returns the raw text between `open_off` (an opening quote) and the matching unescaped closing quote.
+/// The raw text between the quote at `open_off` and the next unescaped `quote` (one preceded by an even number of
+/// backslashes).
+///
+/// # Returns
+///
+/// The string's content, or `None` when it is unclosed. O(n·b) for b backslashes before a quote, in practice O(n).
 fn raw_string_between_quotes(text: &str, open_off: usize, quote: char) -> Option<&str> {
     let start = open_off.saturating_add(quote.len_utf8());
-    for (rel, ch) in text.get(start..)?.char_indices() {
-        if ch == quote {
-            let prefix = text.get(start..start.saturating_add(rel)).unwrap_or("");
-            let backslashes = prefix.chars().rev().take_while(|&c| c == '\\').count();
-            if backslashes % 2 == 0 {
-                return text.get(start..start.saturating_add(rel));
-            }
-        }
-    }
-    None
+    let close = closing_quote(text, start, quote)?;
+    text.get(start..close)
+}
+
+/// The byte offset of the first unescaped `quote` at or after `start`, or `None`. O(n·b) as
+/// [`raw_string_between_quotes`].
+fn closing_quote(text: &str, start: usize, quote: char) -> Option<usize> {
+    text.get(start..)?
+        .char_indices()
+        .filter(|&(_, ch)| ch == quote)
+        .map(|(rel, _)| start.saturating_add(rel))
+        .find(|&abs| {
+            let prefix = text.get(start..abs).unwrap_or("");
+            prefix.chars().rev().take_while(|&c| c == '\\').count() % 2 == 0
+        })
 }
 
 /// The Java keyword that declares a class, matched as a whole word in [`java_skipped_scopes`].
@@ -1272,7 +1582,7 @@ const JAVA_CLASS_KEYWORD: &str = "class";
 /// The Python name of a module-wide mark list (pytest's `pytestmark`), read in [`pytestmark_skips`].
 const PYTEST_MODULE_MARK_NAME: &str = "pytestmark";
 
-/// The pytest mark that skips (covers `skipif`) when it appears in a module's `pytestmark` value.
+/// The pytest marks that skip when they appear in a module's `pytestmark` value (REQ-T16d), matched whole.
 const PYTEST_MODULE_SKIP_MARKS: &[&str] = &["pytest.mark.skip", "pytest.mark.skipif"];
 
 /// The lines of `view` as `str::lines` gives them (a CRLF line without its `\r`), each with the byte offset where it
@@ -1312,9 +1622,18 @@ fn decoration_lines_above(
         .count()
 }
 
-/// Java skipped scopes: the block of every class whose annotations (on the lines directly above, or before the
-/// `class` keyword on its own line) hold one of [`JAVA_SKIP_MARKS`], from its first annotation line to the line that
-/// closes its block. Nested classes fall inside the outer range. O(F + c·k) for c classes of k lines each.
+/// Java skipped scopes (REQ-T16d): the block of every class whose annotations (on the lines directly above, or
+/// before the `class` keyword on its own line) hold one of [`JAVA_SKIP_MARKS`], from its first annotation line to the
+/// line that closes its block. Nested classes fall inside the outer range. A class literal (`E.class`) is no
+/// declaration.
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of a Java file.
+///
+/// # Returns
+///
+/// Inclusive, 1-based line ranges in declaration order. O(F + c·k) for c classes of k lines each.
 fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let lines = lines_with_offsets(view);
     let last_line = line_number(lines.len().saturating_sub(1));
@@ -1384,23 +1703,30 @@ fn find_java_class_close(view: &str, class_end_abs: usize, class_line: u32, last
     last_line
 }
 
-/// Python skipped scopes: the whole file when a top-level `pytestmark` skips ([`pytestmark_skips`]); otherwise the
-/// block of every class whose decorators directly above hold one of [`PYTHON_SKIP_MARKS`], from its first decorator
-/// line to the last non-blank line of its body. O(F + c·k) for c classes of k lines each.
+/// Python skipped scopes (REQ-T16d): the whole file when a top-level `pytestmark` skips ([`pytestmark_skips`]);
+/// otherwise the block of every class whose decorators directly above, at its own indentation, hold one of
+/// [`PYTHON_SKIP_MARKS`], from its first decorator line to the last non-blank line of its body.
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of a Python file.
+///
+/// # Returns
+///
+/// Inclusive, 1-based line ranges in declaration order. O(F + c·k) for c classes of k lines each.
 fn python_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let lines = lines_with_offsets(view);
     let last_line = line_number(lines.len().saturating_sub(1));
-    if lines
-        .iter()
-        .enumerate()
-        .any(|(i, _)| pytestmark_skips(&lines, i))
-    {
+    if (0..lines.len()).any(|i| pytestmark_skips(&lines, i)) {
         return vec![(1, last_line)];
     }
     let mut scopes = Vec::new();
     for (i, &(_, line)) in lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        if !(trimmed.starts_with("class ") || trimmed.starts_with("class\t")) {
+        let is_class = line
+            .trim_start()
+            .strip_prefix(PYTHON_CLASS_KEYWORD)
+            .is_some_and(|rest| rest.starts_with([' ', '\t']));
+        if !is_class {
             continue;
         }
         let indent = leading_spaces(line);
@@ -1430,14 +1756,14 @@ fn python_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     scopes
 }
 
-/// Returns the number of leading whitespace characters (spaces or tabs) in `line`. O(n).
+/// The number of leading whitespace characters (spaces or tabs) of `line`. O(n).
 fn leading_spaces(line: &str) -> usize {
     line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
 }
 
 /// Whether line `i` is a top-level `pytestmark = …` assignment (no indentation, a single `=`) whose value, read to
-/// the end of the line or past it while a bracket it opened is unclosed, holds one of [`PYTEST_MODULE_SKIP_MARKS`] (which
-/// covers `skipif`; `xfail` and other marks do not). O(k) for the k lines of the value.
+/// the end of the line or past it while a bracket it opened is unclosed, holds one of [`PYTEST_MODULE_SKIP_MARKS`]
+/// (`xfail` and other marks do not count). O(k) for the k lines of the value.
 fn pytestmark_skips(lines: &[(usize, &str)], i: usize) -> bool {
     let Some(value) = lines
         .get(i)
@@ -1472,74 +1798,75 @@ fn pytestmark_skips(lines: &[(usize, &str)], i: usize) -> bool {
     has_any_mark(&text, PYTEST_MODULE_SKIP_MARKS, true)
 }
 
-/// Rust import extraction.
+/// The first maximal run of identifier characters ([`is_ident_char`]) of `view` at or after byte `from`, with its
+/// offset. `from` must not fall inside such a run (it is 0 or follows a non-identifier character or the end of a
+/// run), so the run returned is a whole word.
+///
+/// # Returns
+///
+/// `(offset, word)`, or `None` when no identifier character is left. O(d) for the d bytes read.
+fn next_word(view: &str, from: usize) -> Option<(usize, &str)> {
+    let rest = view.get(from..)?;
+    let start = rest.find(is_ident_char)?;
+    let word = rest.get(start..)?;
+    let len = word.find(|c: char| !is_ident_char(c)).unwrap_or(word.len());
+    Some((from.saturating_add(start), word.get(..len)?))
+}
+
+/// Rust imports (REQ-T02c): every `use` statement, its brace groups expanded ([`expand_use_groups`]), and every
+/// `mod name;` declaration (a `mod` with a body is not an import). A keyword counts only as a whole word not
+/// preceded by a `.`.
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of a Rust file.
+///
+/// # Returns
+///
+/// The module paths, `/`-separated and without a leading `crate`, in text order, without duplicates. The text is
+/// read word by word once, O(n), plus each statement read: a `use` whose `;` is missing reads to the end of the
+/// view, so u such words cost O(n·u) at worst.
 fn rust_imports(view: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut pos = 0usize;
-    loop {
-        let use_rel = view.get(pos..).and_then(|s| s.find("use"));
-        let mod_rel = view.get(pos..).and_then(|s| s.find("mod"));
-        let use_abs = use_rel.map(|i| pos.saturating_add(i));
-        let mod_abs = mod_rel.map(|i| pos.saturating_add(i));
-        let (kind, idx) = match (use_abs, mod_abs) {
-            (Some(u), Some(m)) => {
-                if u < m {
-                    ('u', u)
-                } else {
-                    ('m', m)
-                }
+    while let Some((idx, word)) = next_word(view, pos) {
+        let end = idx.saturating_add(word.len());
+        pos = end;
+        if !before_boundary(view, idx) {
+            continue;
+        }
+        if word == RUST_USE_KEYWORD {
+            if let Some(semi_rel) = view.get(end..).and_then(|s| s.find(';')) {
+                let semi_abs = end.saturating_add(semi_rel);
+                let content = view.get(end..semi_abs).unwrap_or("").trim();
+                expand_use_groups("", content, &mut out);
+                pos = semi_abs.saturating_add(1);
             }
-            (Some(u), None) => ('u', u),
-            (None, Some(m)) => ('m', m),
-            (None, None) => break,
-        };
-        if kind == 'u' {
-            if is_word_at(view, idx, "use")
-                && before_boundary(view, idx)
-                && is_word_boundary_after(view, idx.saturating_add(3))
-            {
-                if let Some(semi_rel) = view.get(idx.saturating_add(3)..).and_then(|s| s.find(';'))
-                {
-                    let semi_abs = idx.saturating_add(3).saturating_add(semi_rel);
-                    let content = view
-                        .get(idx.saturating_add(3)..semi_abs)
+        } else if word == RUST_MOD_KEYWORD {
+            if let Some(line_end) = view.get(idx..).and_then(|s| s.find('\n')) {
+                let end_abs = idx.saturating_add(line_end);
+                let line = view.get(idx..end_abs).unwrap_or("");
+                if !line.contains('{') && line.contains(';') {
+                    let declared = line
+                        .get(RUST_MOD_KEYWORD.len()..)
                         .unwrap_or("")
-                        .trim();
-                    expand_use_groups("", content, &mut out);
-                    pos = semi_abs.saturating_add(1);
-                    continue;
-                }
-            }
-            pos = idx.saturating_add(1);
-        } else {
-            if is_word_at(view, idx, "mod")
-                && before_boundary(view, idx)
-                && is_word_boundary_after(view, idx.saturating_add(3))
-            {
-                if let Some(end_rel) = view.get(idx..).and_then(|s| s.find('\n')) {
-                    let end_abs = idx.saturating_add(end_rel);
-                    let line = view.get(idx..end_abs).unwrap_or("");
-                    if !line.contains('{') && line.contains(';') {
-                        let after = line.get(3..).unwrap_or("").trim_start();
-                        if let Some(name) = after
-                            .split_whitespace()
-                            .next()
-                            .and_then(|t| t.strip_suffix(';'))
-                        {
-                            push_if_new(&mut out, name.to_string());
-                            pos = end_abs.saturating_add(1);
-                            continue;
-                        }
+                        .split_whitespace()
+                        .next()
+                        .and_then(|t| t.strip_suffix(';'));
+                    if let Some(name) = declared {
+                        push_if_new(&mut out, name.to_string());
+                        pos = end_abs.saturating_add(1);
                     }
                 }
             }
-            pos = idx.saturating_add(1);
         }
     }
     out
 }
 
-/// Expands a Rust `use` path, recursively handling brace groups, and pushes resulting modules into `out`.
+/// Expands a Rust `use` path below `prefix`, recursing into brace groups, and pushes each imported module into
+/// `out` ([`push_rust_module`]): the path itself, or, for a group, each item's path; a [`RUST_SELF_SEGMENT`] or
+/// [`RUST_GLOB_SEGMENT`] item imports the path before it. O(n·d) for a path of n bytes nested d groups deep.
 fn expand_use_groups(prefix: &str, path: &str, out: &mut Vec<String>) {
     let components = split_top_level_double_colon(path);
     let mut current = prefix.to_string();
@@ -1551,18 +1878,15 @@ fn expand_use_groups(prefix: &str, path: &str, out: &mut Vec<String>) {
         }
         if is_group(comp) {
             saw_group = true;
-            let inner = unwrap_group(comp);
-            let items = split_top_level_commas(inner);
-            for item in items {
+            for item in split_top_level_commas(unwrap_group(comp)) {
                 let item = item.trim();
-                if item.is_empty() {
-                    continue;
+                if !item.is_empty() {
+                    expand_use_groups(&current, item, out);
                 }
-                expand_use_groups(&current, item, out);
             }
         } else {
             let first = comp.split_whitespace().next().unwrap_or(comp);
-            if first == "self" || first == "*" {
+            if first == RUST_SELF_SEGMENT || first == RUST_GLOB_SEGMENT {
                 push_rust_module(out, &current);
             } else if !first.is_empty() {
                 current = if current.is_empty() {
@@ -1578,12 +1902,13 @@ fn expand_use_groups(prefix: &str, path: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Pushes a Rust module path, dropping a leading `crate` segment and skipping standard-library segments.
+/// Pushes a Rust module path into `out`, dropping a leading [`RUST_CRATE_PREFIX`] and skipping a path that is empty
+/// or starts with a [`RUST_SKIP_SEGMENTS`] segment. O(n).
 fn push_rust_module(out: &mut Vec<String>, full: &str) {
     if full.is_empty() {
         return;
     }
-    let without_crate = full.strip_prefix("crate/").unwrap_or(full);
+    let without_crate = full.strip_prefix(RUST_CRATE_PREFIX).unwrap_or(full);
     if without_crate.is_empty() {
         return;
     }
@@ -1594,7 +1919,7 @@ fn push_rust_module(out: &mut Vec<String>, full: &str) {
     push_if_new(out, without_crate.to_string());
 }
 
-/// Splits `s` on `::` that are not inside Rust brace groups.
+/// Splits `s` on the `::` that are not inside a brace group. O(n).
 fn split_top_level_double_colon(s: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut start = 0usize;
@@ -1616,38 +1941,35 @@ fn split_top_level_double_colon(s: &str) -> Vec<&str> {
     tokens
 }
 
-/// Returns `true` when `s` is a brace group with balanced outer braces.
+/// Whether `s`, trimmed, is one brace group: it opens with `{`, closes with `}` and its braces never go negative
+/// and balance. O(n).
 fn is_group(s: &str) -> bool {
     let t = s.trim();
-    if !t.starts_with('{') || !t.ends_with('}') {
-        return false;
-    }
-    let mut depth = 0i32;
-    for ch in t.chars() {
-        match ch {
-            '{' => depth = depth.saturating_add(1),
-            '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        if depth < 0 {
-            return false;
-        }
-    }
-    depth == 0
+    t.starts_with('{') && t.ends_with('}') && balanced(t, '{', '}')
 }
 
-/// Returns the content of a brace group without its outer braces.
+/// The content of a brace group without its outer braces. O(n).
 fn unwrap_group(s: &str) -> &str {
     let t = s.trim();
     t.get(1..t.len().saturating_sub(1)).unwrap_or("")
 }
 
-/// Python import extraction.
+/// Python imports (REQ-T02b, T02c): `import a.b, c` gives `a/b` and `c`; `from a.b import x` gives `a/b`;
+/// `from . import x` gives `./x`; `from ..a import x` gives `../a`. An absolute import whose first segment is a
+/// standard-library module ([`PYTHON_STDLIB_MODULES`]) is dropped.
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of a Python file.
+///
+/// # Returns
+///
+/// The module paths in text order, without duplicates. O(n) plus the duplicate check of each pushed path.
 fn python_imports(view: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in view.lines() {
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("import ") {
+        if let Some(rest) = trimmed.strip_prefix(PYTHON_IMPORT_PREFIX) {
             for token in parse_comma_list(rest) {
                 let name = token.split_whitespace().next().unwrap_or("");
                 if name.is_empty() {
@@ -1658,12 +1980,11 @@ fn python_imports(view: &str) -> Vec<String> {
                     push_if_new(&mut out, module);
                 }
             }
-        } else if let Some(rest) = trimmed.strip_prefix("from ") {
+        } else if let Some(rest) = trimmed.strip_prefix(PYTHON_FROM_PREFIX) {
             let mut chars = rest.chars();
             let module_token: String = chars.by_ref().take_while(|c| !c.is_whitespace()).collect();
             let after = chars.collect::<String>();
-            let after_trim = after.trim_start();
-            let Some(names_rest) = after_trim.strip_prefix("import ") else {
+            let Some(names_rest) = after.trim_start().strip_prefix(PYTHON_IMPORT_PREFIX) else {
                 continue;
             };
             let dots = module_token.chars().take_while(|&c| c == '.').count();
@@ -1691,22 +2012,23 @@ fn python_imports(view: &str) -> Vec<String> {
     out
 }
 
-/// Returns `true` when the first segment of `module` is in the Python standard-library table.
+/// Whether the first segment of `module` is in [`PYTHON_STDLIB_MODULES`]. O(s) for the table's s names.
 fn is_python_stdlib_first(module: &str) -> bool {
     let first = module.split('/').next().unwrap_or("");
     PYTHON_STDLIB_MODULES.contains(&first)
 }
 
-/// Returns the relative prefix for `dots` leading dots (`./`, `../`, `../../`...).
+/// The path prefix of a Python relative import with `dots` leading dots: [`CURRENT_DIR_PREFIX`] for one,
+/// [`PARENT_DIR_PREFIX`] repeated `dots - 1` times for more, empty for none. O(dots).
 fn relative_prefix(dots: usize) -> String {
     match dots {
         0 => String::new(),
-        1 => "./".to_string(),
-        _ => "../".repeat(dots.saturating_sub(1)),
+        1 => CURRENT_DIR_PREFIX.to_string(),
+        _ => PARENT_DIR_PREFIX.repeat(dots.saturating_sub(1)),
     }
 }
 
-/// Splits `s` on commas that are not inside `()`, `[]` or `{}`.
+/// Splits `s` on the commas that are not inside `()`, `[]` or `{}`. O(n).
 fn split_top_level_commas(s: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut start = 0usize;
@@ -1726,7 +2048,8 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     tokens
 }
 
-/// Recursively unwraps outer parentheses and splits on top-level commas.
+/// The trimmed, non-empty items of a comma list, a parenthesized item unwrapped and split again
+/// (`(a, b), c` gives `a`, `b`, `c`). O(n·d) for d nesting levels.
 fn parse_comma_list(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for t in split_top_level_commas(s) {
@@ -1734,7 +2057,7 @@ fn parse_comma_list(s: &str) -> Vec<&str> {
         if t.is_empty() {
             continue;
         }
-        if balanced_parens(t) {
+        if t.starts_with('(') && t.ends_with(')') && balanced(t, '(', ')') {
             if let Some(inner) = t.get(1..t.len().saturating_sub(1)) {
                 out.extend(parse_comma_list(inner));
                 continue;
@@ -1745,17 +2068,14 @@ fn parse_comma_list(s: &str) -> Vec<&str> {
     out
 }
 
-/// Returns `true` when `s` is a balanced parenthesized expression.
-fn balanced_parens(s: &str) -> bool {
-    if !s.starts_with('(') || !s.ends_with(')') {
-        return false;
-    }
+/// Whether the `open`/`close` pairs of `s` never close more than they opened and balance at the end. O(n).
+fn balanced(s: &str, open: char, close: char) -> bool {
     let mut depth = 0i32;
     for ch in s.chars() {
-        match ch {
-            '(' => depth = depth.saturating_add(1),
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
+        if ch == open {
+            depth = depth.saturating_add(1);
+        } else if ch == close {
+            depth = depth.saturating_sub(1);
         }
         if depth < 0 {
             return false;
@@ -1764,184 +2084,149 @@ fn balanced_parens(s: &str) -> bool {
     depth == 0
 }
 
-/// Java import extraction.
+/// Java imports (REQ-T02c): `import a.b.C;` and `import static a.b.C.m;` give `a/b/C` and `a/b/C/m`, a wildcard
+/// import its package; [`JAVA_STDLIB_PREFIXES`] packages are dropped. O(n).
 fn java_imports(view: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in view.lines() {
         let trimmed = line.trim_start();
-        let rest = if let Some(r) = trimmed.strip_prefix("import static ") {
-            r
-        } else if let Some(r) = trimmed.strip_prefix("import ") {
-            r
-        } else {
+        let Some(rest) = trimmed
+            .strip_prefix(JAVA_STATIC_IMPORT_PREFIX)
+            .or_else(|| trimmed.strip_prefix(JAVA_IMPORT_PREFIX))
+        else {
             continue;
         };
-        let content = rest.trim_end();
-        let Some(content) = content.strip_suffix(';') else {
+        let Some(content) = rest.trim_end().strip_suffix(';') else {
             continue;
         };
         let content = content.trim();
         if JAVA_STDLIB_PREFIXES.iter().any(|p| content.starts_with(p)) {
             continue;
         }
-        let content = content.strip_suffix(".*").unwrap_or(content);
+        let content = content
+            .strip_suffix(JAVA_WILDCARD_SUFFIX)
+            .unwrap_or(content);
         push_if_new(&mut out, content.replace('.', "/"));
     }
     out
 }
 
-/// JavaScript / TypeScript import extraction.
+/// JavaScript / TypeScript imports (REQ-T02c): the specifier of `… from "x"`, `import "x"`, `import("x")` and
+/// `require("x")`, kept only when relative ([`add_js_module`]). The keywords are found on the code-only view, as
+/// whole words not preceded by a `.`; the specifier, blanked there, is read from `text` at the same offset.
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of `text`, the same length.
+/// * `text` - The raw text.
+///
+/// # Returns
+///
+/// The module paths in text order, without duplicates. The text is read word by word once, O(n), plus each
+/// specifier string read.
 fn js_imports(view: &str, text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut pos = 0usize;
-    while pos < view.len() {
-        let from_rel = view.get(pos..).and_then(|s| s.find("from"));
-        let import_rel = view.get(pos..).and_then(|s| s.find("import"));
-        let require_rel = view.get(pos..).and_then(|s| s.find("require"));
-        let from_abs = from_rel.map(|i| pos.saturating_add(i));
-        let import_abs = import_rel.map(|i| pos.saturating_add(i));
-        let require_abs = require_rel.map(|i| pos.saturating_add(i));
-        let next = [(from_abs, 'f'), (import_abs, 'i'), (require_abs, 'r')]
-            .into_iter()
-            .filter_map(|(o, k)| o.map(|a| (a, k)))
-            .min_by_key(|(a, _)| *a);
-        let Some((idx, kind)) = next else { break };
-        match kind {
-            'f' => {
-                if is_word_at(view, idx, "from")
-                    && before_boundary(view, idx)
-                    && is_word_boundary_after(view, idx.saturating_add(4))
-                {
-                    if let Some((q_off, q_char)) = next_nonspace_quote(view, idx.saturating_add(4))
-                    {
-                        if let Some(spec) = raw_string_between_quotes(text, q_off, q_char) {
-                            add_js_module(&mut out, spec);
-                        }
-                        pos = after_raw_quote(text, q_off, q_char);
-                        continue;
-                    }
-                }
-            }
-            'i' => {
-                if is_word_at(view, idx, "import")
-                    && before_boundary(view, idx)
-                    && is_word_boundary_after(view, idx.saturating_add(6))
-                {
-                    if let Some(next_idx) = next_nonspace_char(view, idx.saturating_add(6)) {
-                        if view.get(next_idx..next_idx.saturating_add(1)) == Some("(") {
-                            if let Some((q_off, q_char)) =
-                                next_nonspace_quote(view, next_idx.saturating_add(1))
-                            {
-                                if let Some(spec) = raw_string_between_quotes(text, q_off, q_char) {
-                                    add_js_module(&mut out, spec);
-                                }
-                                pos = after_raw_quote(text, q_off, q_char);
-                                continue;
-                            }
-                        } else if let Some(q_char) = quote_at(view, next_idx) {
-                            if let Some(spec) = raw_string_between_quotes(text, next_idx, q_char) {
-                                add_js_module(&mut out, spec);
-                            }
-                            pos = after_raw_quote(text, next_idx, q_char);
-                            continue;
-                        }
-                    }
-                }
-            }
-            'r' if is_word_at(view, idx, "require")
-                && before_boundary(view, idx)
-                && is_word_boundary_after(view, idx.saturating_add(7)) =>
-            {
-                if let Some(next_idx) = next_nonspace_char(view, idx.saturating_add(7)) {
-                    if view.get(next_idx..next_idx.saturating_add(1)) == Some("(") {
-                        if let Some((q_off, q_char)) =
-                            next_nonspace_quote(view, next_idx.saturating_add(1))
-                        {
-                            if let Some(spec) = raw_string_between_quotes(text, q_off, q_char) {
-                                add_js_module(&mut out, spec);
-                            }
-                            pos = after_raw_quote(text, q_off, q_char);
-                            continue;
-                        }
-                    }
-                }
-            }
-            _ => {}
+    while let Some((idx, word)) = next_word(view, pos) {
+        let end = idx.saturating_add(word.len());
+        pos = end;
+        if !before_boundary(view, idx) {
+            continue;
         }
-        pos = idx.saturating_add(1);
+        let specifier = match word {
+            JS_FROM_KEYWORD => next_nonspace_quote(view, end),
+            JS_IMPORT_KEYWORD => next_nonspace_char(view, end).and_then(|next| {
+                if is_open_paren_at(view, next) {
+                    next_nonspace_quote(view, next.saturating_add(1))
+                } else {
+                    quote_at(view, next).map(|quote| (next, quote))
+                }
+            }),
+            JS_REQUIRE_KEYWORD => next_nonspace_char(view, end)
+                .filter(|&next| is_open_paren_at(view, next))
+                .and_then(|next| next_nonspace_quote(view, next.saturating_add(1))),
+            _ => None,
+        };
+        if let Some((q_off, q_char)) = specifier {
+            if let Some(spec) = raw_string_between_quotes(text, q_off, q_char) {
+                add_js_module(&mut out, spec);
+            }
+            pos = after_raw_quote(text, q_off, q_char);
+        }
     }
     out
 }
 
-/// Returns the character at `idx` if it is a JS/TS string quote.
+/// Whether the byte at `idx` of `view` is a `(`. O(1).
+fn is_open_paren_at(view: &str, idx: usize) -> bool {
+    view.get(idx..idx.saturating_add(1)) == Some("(")
+}
+
+/// The character at `idx` of `view` when it is a JavaScript / TypeScript string quote. O(1).
 fn quote_at(view: &str, idx: usize) -> Option<char> {
     view.get(idx..)
         .and_then(|s| s.chars().next())
         .filter(|&c| is_quote(c))
 }
 
-/// Returns `true` when `c` is a JS/TS string quote.
+/// Whether `c` is a JavaScript / TypeScript string quote: `"`, `'` or `` ` ``. O(1).
 fn is_quote(c: char) -> bool {
     c == '"' || c == '\'' || c == '`'
 }
 
-/// Returns the offset and character of the first non-whitespace quote at or after `start`.
+/// The offset and character of the first non-whitespace character at or after `start`, when it is a quote. O(d)
+/// for the d bytes skipped.
 fn next_nonspace_quote(view: &str, start: usize) -> Option<(usize, char)> {
     let idx = next_nonspace_char(view, start)?;
-    let c = view.get(idx..).and_then(|s| s.chars().next())?;
-    if is_quote(c) {
-        Some((idx, c))
-    } else {
-        None
-    }
+    quote_at(view, idx).map(|quote| (idx, quote))
 }
 
-/// Returns the offset of the first non-whitespace character at or after `start`.
+/// The offset of the first non-whitespace character at or after `start`. O(d) for the d bytes skipped.
 fn next_nonspace_char(view: &str, start: usize) -> Option<usize> {
-    for (idx, ch) in view.get(start..)?.char_indices() {
-        if !ch.is_whitespace() {
-            return Some(start.saturating_add(idx));
-        }
-    }
-    None
+    view.get(start..)?
+        .char_indices()
+        .find(|&(_, ch)| !ch.is_whitespace())
+        .map(|(idx, _)| start.saturating_add(idx))
 }
 
-/// Returns the byte offset just after the closing quote that matches the quote at `open_off`.
+/// The byte offset just past the closing quote of the string opened at `open_off`; for an unclosed string, the
+/// offset just past the opening quote. O(n·b) as [`raw_string_between_quotes`].
 fn after_raw_quote(text: &str, open_off: usize, quote: char) -> usize {
     let start = open_off.saturating_add(quote.len_utf8());
-    for (rel, ch) in text.get(start..).unwrap_or("").char_indices() {
-        if ch == quote {
-            let prefix = text.get(start..start.saturating_add(rel)).unwrap_or("");
-            let backslashes = prefix.chars().rev().take_while(|&c| c == '\\').count();
-            if backslashes % 2 == 0 {
-                return start.saturating_add(rel).saturating_add(quote.len_utf8());
-            }
-        }
-    }
-    start
+    closing_quote(text, start, quote).map_or(start, |close| close.saturating_add(quote.len_utf8()))
 }
 
-/// Adds a JS/TS import specifier as a repository module when it is relative.
+/// Pushes a JavaScript / TypeScript import specifier as a repository module when it is relative (starts with
+/// [`CURRENT_DIR_PREFIX`] or [`PARENT_DIR_PREFIX`]): a leading `./` is dropped and a known extension
+/// ([`JS_IMPORT_EXTENSIONS`]) stripped. A package specifier (`react`, `node:fs`) is no repository module. O(n).
 fn add_js_module(out: &mut Vec<String>, spec: &str) {
-    if !(spec.starts_with("./") || spec.starts_with("../")) {
+    if !(spec.starts_with(CURRENT_DIR_PREFIX) || spec.starts_with(PARENT_DIR_PREFIX)) {
         return;
     }
-    let without_leading = spec.strip_prefix("./").unwrap_or(spec);
-    let stripped = strip_js_extension(without_leading);
-    push_if_new(out, stripped);
+    let without_leading = spec.strip_prefix(CURRENT_DIR_PREFIX).unwrap_or(spec);
+    push_if_new(out, strip_js_extension(without_leading));
 }
 
-/// Strips a known JS/TS extension from the last segment of `path`.
+/// `path` without its last extension when that extension is in [`JS_IMPORT_EXTENSIONS`]. O(n).
 fn strip_js_extension(path: &str) -> String {
-    if let Some((stem, ext)) = path.rsplit_once('.') {
-        if JS_IMPORT_EXTENSIONS.contains(&ext) {
-            return stem.to_string();
-        }
+    match path.rsplit_once('.') {
+        Some((stem, ext)) if JS_IMPORT_EXTENSIONS.contains(&ext) => stem.to_string(),
+        _ => path.to_string(),
     }
-    path.to_string()
 }
 
-/// C / C++ import extraction.
+/// C / C++ imports (REQ-T02c): the path of each `#include "…"` (angle-bracket includes are system headers), `\`
+/// normalized to `/` and its extension stripped (`my_lib.h` gives `my_lib`). The directive is found on the
+/// code-only view; the path, blanked there, is read from `text` at the same offset.
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of `text`, the same length.
+/// * `text` - The raw text.
+///
+/// # Returns
+///
+/// The module paths in text order, without duplicates. O(n).
 fn c_imports(view: &str, text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut offset = 0usize;
@@ -1952,8 +2237,7 @@ fn c_imports(view: &str, text: &str) -> Vec<String> {
                 let abs = offset.saturating_add(q_idx);
                 if let Some(path) = raw_string_between_quotes(text, abs, '"') {
                     let normalized = path.replace('\\', "/");
-                    let module = strip_last_extension(&normalized);
-                    push_if_new(&mut out, module);
+                    push_if_new(&mut out, strip_last_extension(&normalized));
                 }
             }
         }
@@ -1962,17 +2246,16 @@ fn c_imports(view: &str, text: &str) -> Vec<String> {
     out
 }
 
-/// Returns `true` when `prefix` is a C preprocessor `#include` directive (whitespace tolerant after `#`).
+/// Whether `prefix` is a C preprocessor [`C_INCLUDE_DIRECTIVE`] directive, blanks allowed after the `#`. O(n).
 fn is_include_directive(prefix: &str) -> bool {
-    let trimmed = prefix.trim_start();
-    let Some(after_hash) = trimmed.strip_prefix('#') else {
-        return false;
-    };
-    let after = after_hash.trim_start();
-    after.starts_with("include")
+    prefix
+        .trim_start()
+        .strip_prefix('#')
+        .is_some_and(|after| after.trim_start().starts_with(C_INCLUDE_DIRECTIVE))
 }
 
-/// Strips the extension of the last segment of `path`.
+/// `path` with the extension of its last segment stripped (`a/b.h` gives `a/b`; a dot in a directory name is
+/// kept). O(n).
 fn strip_last_extension(path: &str) -> String {
     if let Some((dir, file)) = path.rsplit_once('/') {
         let stripped = file.rsplit_once('.').map(|(a, _)| a).unwrap_or(file);
@@ -1988,19 +2271,16 @@ fn strip_last_extension(path: &str) -> String {
     }
 }
 
-/// Returns `true` when `view` starts with `word` at byte offset `idx`.
-fn is_word_at(view: &str, idx: usize, word: &str) -> bool {
-    view.get(idx..idx.saturating_add(word.len())) == Some(word)
-}
-
-/// Returns `true` when the character immediately before `idx` is not an identifier character and is not `.`.
+/// Whether the character right before byte `idx` of `view` is neither an identifier character nor a `.` (or `idx`
+/// is the start): the left boundary of a mark or a keyword. O(1).
 fn before_boundary(view: &str, idx: usize) -> bool {
     view.get(..idx)
         .and_then(|s| s.chars().next_back())
         .is_none_or(|c| !is_ident_char(c) && c != '.')
 }
 
-/// Returns `true` when the character immediately after `idx` is not an identifier character (or `idx` is at the end).
+/// Whether the character at byte `idx` of `view` is not an identifier character (or `idx` is the end): the right
+/// boundary of a keyword. O(1).
 fn is_word_boundary_after(view: &str, idx: usize) -> bool {
     view.get(idx..)
         .and_then(|s| s.chars().next())
