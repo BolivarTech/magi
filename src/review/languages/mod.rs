@@ -98,6 +98,17 @@ pub struct SemanticUnit {
     pub changed_lines: Vec<u32>,
 }
 
+/// What a path is to its language's test convention (REQ-T01, T01b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestPathRole {
+    /// Production code: no test convention applies.
+    Code,
+    /// A test file by its language's convention.
+    Test,
+    /// Test infrastructure (helpers, fixtures, `conftest.py`): under a test directory but holding no tests.
+    Infrastructure,
+}
+
 /// Language-specific code extractor.
 ///
 /// Implementors recognize syntactic boundaries (functions, classes,
@@ -154,6 +165,96 @@ pub trait LanguageExtractor {
     /// The pieces in line order, covering every line of `unit` exactly once, each with the
     /// changed lines of `unit` it holds; empty when `unit` is not a block or holds no member.
     fn split_block(&self, unit: &SemanticUnit) -> Vec<SemanticUnit>;
+
+    /// [CP2-10-C6] Infrastructure, exactly (REQ-T01b): a file named `conftest.py` or `__init__.py` under a test
+    /// directory, or any file under a `support/` or `fixtures/` directory inside one; nothing else (a
+    /// `tests/helpers.py` is Test, and without test units it associates nothing, REQ-T16 a). Default Code.
+    fn test_path_role(&self, _path: &str) -> TestPathRole {
+        todo!()
+    }
+    fn test_base_name(&self, _test_path: &str) -> Option<String> {
+        todo!()
+    }
+    /// [CP2-10-C1] REQ-T15, security: only a PLAIN repository path has candidates: relative, `/`-separated, with no
+    /// empty, `.` or `..` component and no `\`; any other `code_path` gives none, and every candidate built is a
+    /// plain path too (the source still refuses symlinks and paths outside the workspace, Review Focus 1). Default
+    /// empty.
+    fn candidate_test_paths(&self, _code_path: &str) -> Vec<String> {
+        todo!()
+    }
+    /// [CP2-10-C7] REQ-T16 a, by language: Rust `#[test]` functions; Python `def test_*` and `class Test*`; Go
+    /// `func Test*`; Java methods carrying `@Test`; JS/TS `it`/`test`/`describe` blocks (the call is the unit,
+    /// U19 for one-liners; [CP2-12-C10] their skip forms too: `it.skip`, `test.skip`, `describe.skip`, `xit`,
+    /// `xtest`, `xdescribe`, the dotted callee accepted by U19 like a plain one; [CP2-13-C4] and the parameterized
+    /// forms `it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`, whose second call carries the block;
+    /// [RD16-D1] measured: the extractor
+    /// names a dotted call after its last segment, `skip`, so recognition goes by the callee in the unit text, never by
+    /// the unit name); C/C++ `TEST_CASE`/`TEST`/`TEST_F` blocks.
+    /// [CP2-8-C1] REQ-T16 a, also on an UNSPLIT container: a Rust `mod` carrying `#[cfg(test)]` or named `tests`, a
+    /// Python `class Test*`, a Java class whose DIRECT members include an `@Test` method ([CP2-9-C3]: an outer
+    /// class holding a nested test class is not); a plain `mod`/`class` is not. T4's
+    /// `changed_units` relies on it to keep a test container out of the code units. Default false.
+    fn is_test_unit(&self, _unit: &SemanticUnit) -> bool {
+        todo!()
+    }
+    /// [CP2-6-C12] Matching rule, shared by `is_skipped_test`: a mark matches in the code-only view where the
+    /// [CP2-12-C5] (a mark is stored AS WRITTEN, receiver included: `t.Error`, `self.assert`, `pytest.raises`;
+    /// the boundary is checked before its first character, so `self.assertEqual(` matches; [CP2-13-C2] in Go the
+    /// receiver `t` stands for the name of the test function's `*testing.T` parameter, read from its signature:
+    /// `func TestA(tt *testing.T)` asserts with `tt.Error(`; [CP2-14-C4] the skip marks `t.Skip(`, `t.SkipNow(`,
+    /// `t.Skipf(` substitute it the same way, and a text with no `*testing.T` parameter in a signature falls back to
+    /// the literal `t`)
+    /// character before it is neither an identifier character nor a `.` (so `fmt.Errorf(` holds no `t.Error`, and
+    /// `RECHECK(` no `CHECK`), and anything may follow it (`t.Error` covers `t.Errorf(`, `t.Fatal` covers
+    /// `t.Fatalf(`, `CHECK` covers `CHECK_FALSE(`); a keyword mark (Python `assert`) also needs a non-identifier
+    /// character after it (`assertion = …` is no assertion).
+    /// [CP2-11-C1] REQ-T16 b, per language: the assertion marks of its named table, matched by the rule above on
+    /// the code-only view; it receives the same `mark_text` as `is_skipped_test` ([CP2-3-C4]). Default false.
+    fn has_assertion(&self, _text: &str) -> bool {
+        todo!()
+    }
+    /// [CP2-7-C8] The module paths `text` imports, AS WRITTEN (separators normalized, [CP2-1-C2]), never resolved
+    /// to files: resolving them against the range and the candidate paths is T3's, one rule. Default empty.
+    fn imported_modules(&self, _text: &str) -> Vec<String> {
+        todo!()
+    }
+    /// [CP2-2-C22] REQ-T16d: whether a test unit carries its language's skip or disable mark. `text` is the
+    /// unit's text preceded by the attribute or decorator lines directly above it (T3 builds it, so the answer
+    /// does not depend on whether the extractor puts `#[ignore]` or `@pytest.mark.skip` inside the unit). The
+    /// marks are one named `&'static [&str]` table per language (Rust `#[ignore]`, [CP2-13-C3] also
+    /// `#[ignore = "…"]`; Python `@pytest.mark.skip`,
+    /// `@pytest.mark.skipif`, `@unittest.skip`, `@unittest.skipIf`, `@unittest.skipUnless`; Go `t.Skip(`,
+    /// `t.SkipNow(`, `t.Skipf(`; Java `@Disabled`, `@Ignore`; JS/TS `it.skip(`, `test.skip(`, `describe.skip(`,
+    /// `xit(`, `xtest(`, `xdescribe(`; C/C++ the Catch2 tags `[.]`/`[!hide]` and the GoogleTest `DISABLED_` prefix).
+    /// A mark in a comment or a string does not count, the one exception being the Catch2 tag, which IS a string
+    /// argument of `TEST_CASE`: [CP2-12-C6] it counts only inside the tags argument (the second string) of a
+    /// `TEST_CASE`/`SCENARIO` header, never in a string of the body. `xfail` and its kin are not skips. A conditional mark counts. Default false.
+    /// [CP2-14-C1] JS/TS: a mark counts only in the unit's HEADER, the call that opens it (its callee, up to the first
+    /// `(`), never in its body. Under RD2-U1 the unit is the whole `describe` block, so a live `describe` holding an
+    /// `it.skip` is not skipped; `describe.skip`/`xdescribe` are. Declared limit: a live `describe` whose every inner
+    /// `it` is skipped reads as live (the safe side: never a false «all skipped»; the mage sees the marks in its
+    /// text, REQ-T16c 2).
+    /// [CP2-7-C6] The Catch2 exception lives in the C/C++ table logic only: the generic rule stays «a mark in a
+    /// string never counts». [CP2-7-C7] T3 builds `text` from the unit's line range plus the attribute or
+    /// decorator lines directly above its first line; when the extractor already includes them the text may
+    /// repeat them, which a yes/no mark ignores.
+    fn is_skipped_test(&self, _text: &str) -> bool {
+        todo!()
+    }
+    /// [CP2-7-C4] REQ-T16d (U22, user 2026-11-29): the line ranges (1-based, inclusive) of `file_text` that a skip or
+    /// disable mark of an ENCLOSING scope covers; a test unit is covered when its first line falls in one.
+    /// [CP2-8-C3] Computed ONCE per file (T3 caches it in `associate`), O(F) in the file's bytes, never per test
+    /// unit. Java: the block of any class whose declaration has `@Disabled` or `@Ignore` among the annotation
+    /// lines directly above it (nested classes inside it included; [CP2-13-C6] class blocks and «direct members»
+    /// are found by brace depth on the code-only view, the one depth-aware step of these tables). [CP2-11-C4] U23: in Python, also the block of
+    /// a class whose decorator lines directly above it hold `@pytest.mark.skip`, `@pytest.mark.skipif`,
+    /// `@unittest.skip`, `@unittest.skipIf` or `@unittest.skipUnless`. Python: a top-level `pytestmark = …` assignment whose value holds `pytest.mark.skip` or
+    /// `pytest.mark.skipif` (alone or in a list; `xfail` is no skip): the whole file. Read on the code-only view, so a mark in a
+    /// comment or a string does not count; same matching rule as the assertion marks ([CP2-6-C12]). Every other
+    /// language has no scope mark here. Default empty.
+    fn skipped_scopes(&self, _file_text: &str) -> Vec<(u32, u32)> {
+        todo!()
+    }
 }
 
 /// A construct found inside a block: `(kind, name, first, last)`, lines 1-based and inclusive,
@@ -410,6 +511,31 @@ impl LanguageExtractor for ExtractorKind {
             Self::BraceFamily(e) => e.split_block(unit),
             Self::Python(e) => e.split_block(unit),
         }
+    }
+
+    fn test_path_role(&self, _path: &str) -> TestPathRole {
+        todo!()
+    }
+    fn test_base_name(&self, _test_path: &str) -> Option<String> {
+        todo!()
+    }
+    fn candidate_test_paths(&self, _code_path: &str) -> Vec<String> {
+        todo!()
+    }
+    fn is_test_unit(&self, _unit: &SemanticUnit) -> bool {
+        todo!()
+    }
+    fn has_assertion(&self, _text: &str) -> bool {
+        todo!()
+    }
+    fn imported_modules(&self, _text: &str) -> Vec<String> {
+        todo!()
+    }
+    fn is_skipped_test(&self, _text: &str) -> bool {
+        todo!()
+    }
+    fn skipped_scopes(&self, _file_text: &str) -> Vec<(u32, u32)> {
+        todo!()
     }
 }
 
@@ -697,6 +823,828 @@ pub fn fallback_extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One row of T-S35: (path, expected role, expected base name).
+    const PATH_ROWS: &[(&str, TestPathRole, Option<&str>)] = &[
+        ("tests/foo.rs", TestPathRole::Test, Some("foo")),
+        ("src/foo.rs", TestPathRole::Code, None),
+        ("tests/test_foo.py", TestPathRole::Test, Some("foo")),
+        ("pkg/foo_test.py", TestPathRole::Test, Some("foo")),
+        (
+            "tests/unit/test_audit_fidelity.py",
+            TestPathRole::Test,
+            Some("audit_fidelity"),
+        ),
+        ("tests/conftest.py", TestPathRole::Infrastructure, None),
+        ("tests/__init__.py", TestPathRole::Infrastructure, None),
+        (
+            "tests/support/helpers.py",
+            TestPathRole::Infrastructure,
+            None,
+        ),
+        ("tests/fixtures/data.py", TestPathRole::Infrastructure, None),
+        ("foo_test.go", TestPathRole::Test, Some("foo")),
+        (
+            "src/test/java/a/FooTest.java",
+            TestPathRole::Test,
+            Some("Foo"),
+        ),
+        ("src/luhn/TestLuhn.java", TestPathRole::Test, Some("Luhn")),
+        (
+            "src/a/PrimeGenerator_Test.java",
+            TestPathRole::Test,
+            Some("PrimeGenerator"),
+        ),
+        ("lib/foo.test.ts", TestPathRole::Test, Some("foo")),
+        ("lib/foo.spec.js", TestPathRole::Test, Some("foo")),
+        ("lib/__tests__/foo.ts", TestPathRole::Test, Some("foo")),
+        ("test/test_ring.c", TestPathRole::Test, Some("ring")),
+        (
+            "test/utest_rm_hashmap.cpp",
+            TestPathRole::Test,
+            Some("rm_hashmap"),
+        ),
+        ("tests/main.cc", TestPathRole::Test, Some("main")),
+        ("TESTS/foo.rs", TestPathRole::Code, None), // case-sensitive, [PM-C16]
+        // [CP2-1-C1] Patterns of REQ-T01 that had no row of their own.
+        ("tests/foo.py", TestPathRole::Test, Some("foo")), // Python `tests/**`, no mark in the name
+        ("test/a/Foo.java", TestPathRole::Test, Some("Foo")), // Java `test/**`, class not named as a test
+        ("src/ring_test.c", TestPathRole::Test, Some("ring")), // C `*_test.*`
+        ("src/ring_test.cpp", TestPathRole::Test, Some("ring")), // C++ `*_test.*`
+        ("test/ring.c", TestPathRole::Test, Some("ring")),    // C `test/**`, no mark in the name
+        // [CP2-1-C1] `\` is not a separator ([PM-C16]): a directory convention never matches through it.
+        ("tests\\foo.rs", TestPathRole::Code, None),
+        ("lib\\__tests__\\foo.ts", TestPathRole::Code, None),
+        // [CP2-2-C14] A mark alone, outside any test directory: `test_*.py`, C `test_*` and Java `*Test.java` were
+        // proven only together with a directory convention, so a directory-only rule passed them all.
+        ("src/test_foo.py", TestPathRole::Test, Some("foo")),
+        ("src/test_ring.c", TestPathRole::Test, Some("ring")),
+        // [CP2-6-C2] `utest_*` as a mark of its own, outside any test directory, like `test_*` above.
+        ("src/utest_ring.c", TestPathRole::Test, Some("ring")),
+        ("src/a/FooTest.java", TestPathRole::Test, Some("Foo")),
+        // [CP2-3-C2] `tests/**` is recursive (REQ-T01): a matcher that only accepts one level passed every row above.
+        ("tests/unit/foo.rs", TestPathRole::Test, Some("foo")),
+        ("tests/unit/foo.py", TestPathRole::Test, Some("foo")),
+        // [CP2-4-C11] Java `src/test/**` with a plain class name: the only `src/test` row had the `*Test` mark too.
+        ("src/test/java/a/Foo.java", TestPathRole::Test, Some("Foo")),
+    ];
+    // [CP2-1-C1] The rename row of T-S35 cannot live in a path-only table (the role of a path does not depend on
+    // where it came from): it is T3's `a_renamed_test_associates_by_its_new_path`.
+
+    #[test]
+    fn every_test_path_convention_has_its_role_and_base_name() {
+        let reg = LanguageRegistry::new();
+        for (path, role, base) in PATH_ROWS {
+            let ex = reg.get(path).expect("a known extension");
+            assert_eq!(ex.test_path_role(path), *role, "role of {path}");
+            assert_eq!(ex.test_base_name(path).as_deref(), *base, "base of {path}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_an_extractor_has_no_test_convention() {
+        // T-S11: a language with no extractor gets no convention; T3 turns that into Undetermined.
+        let reg = LanguageRegistry::new();
+        assert!(reg.get("notes.txt").is_none());
+    }
+
+    #[test]
+    fn every_registered_extension_declares_its_candidate_test_paths() {
+        // [CP2-3-C3] T-S11, the other reading: an extractor that kept the trait defaults would give no candidate
+        // path, so «no hay» (REQ-T14) would be vacuous for its units. Every extension registered today belongs to a
+        // language with a convention (REQ-T01); this pins it, so an extractor added later without one turns this red
+        // instead of reaching NO_TEST_FOUND_NOTE. T3 declares the state of such a unit: Undetermined.
+        // [CP2-4-C13] If this is red in Green because a registered language legitimately has no convention, the
+        // conflict is escalated to the user; it is never solved by inventing candidate paths (REQ-T01).
+        let reg = LanguageRegistry::new();
+        let exts: Vec<String> = reg.extensions().map(str::to_string).collect();
+        assert!(!exts.is_empty(), "fixture: the registry has extractors");
+        for ext in exts {
+            let path = format!("src/foo.{ext}");
+            let ex = reg.get(&path).expect("registered");
+            assert!(
+                !ex.candidate_test_paths(&path).is_empty(),
+                "{path}: no candidate test path"
+            );
+        }
+    }
+
+    #[test]
+    fn candidate_test_paths_follow_each_convention() {
+        let reg = LanguageRegistry::new();
+        let cands = |p: &str| reg.get(p).expect("known").candidate_test_paths(p);
+        assert!(cands("src/foo.rs").contains(&"tests/foo.rs".to_string()));
+        // [CP2-12-C9] `tests/unit/` is a fixed row of the Python table (the layout REQ-T01 observed in the user's
+        // projects, AI-Tarot); candidates are a pure function of the path, never a directory walk.
+        assert!(cands("src/pkg/audit.py").contains(&"tests/unit/test_audit.py".to_string()));
+        assert!(cands("src/pkg/audit.py").contains(&"tests/test_audit.py".to_string()));
+        assert!(cands("pkg/foo.go").contains(&"pkg/foo_test.go".to_string()));
+        assert!(
+            cands("src/main/java/a/Foo.java").contains(&"src/test/java/a/FooTest.java".to_string())
+        );
+        assert!(cands("lib/foo.ts").contains(&"lib/foo.test.ts".to_string()));
+        // Deterministic and free of duplicates.
+        let c = cands("src/pkg/audit.py");
+        // [PM-P-C4] `Vec::dedup` only drops adjacent repeats; a set sees every repeat.
+        let distinct: std::collections::BTreeSet<&String> = c.iter().collect();
+        assert_eq!(distinct.len(), c.len(), "no candidate twice: {c:?}");
+        assert_eq!(c, cands("src/pkg/audit.py"));
+        // [CP2-2-C13] C/C++ and Java `test/**` had no candidate row (T-S35: a pattern without a row is untested);
+        // a wrong table there gave a false «no hay» (REQ-T14) instead of reading the test.
+        assert!(cands("src/ring.c").contains(&"test/test_ring.c".to_string()));
+        assert!(cands("src/ring.c").contains(&"tests/test_ring.c".to_string()));
+        assert!(cands("src/ring.c").contains(&"src/ring_test.c".to_string()));
+        assert!(cands("src/ring.c").contains(&"test/utest_ring.c".to_string()));
+        assert!(cands("src/ring.cpp").contains(&"src/ring_test.cpp".to_string()));
+        assert!(cands("src/ring.cpp").contains(&"tests/test_ring.cpp".to_string()));
+        // [CP2-6-C1] One candidate per remaining REQ-T01 naming pattern: a table that omitted any of them passed every
+        // row above and gave its units a false «no hay».
+        assert!(cands("src/pkg/audit.py").contains(&"src/pkg/audit_test.py".to_string()));
+        assert!(cands("src/main/java/a/Foo.java")
+            .contains(&"src/test/java/a/Foo_Test.java".to_string()));
+        assert!(
+            cands("src/main/java/a/Foo.java").contains(&"src/test/java/a/TestFoo.java".to_string())
+        );
+        assert!(cands("lib/foo.ts").contains(&"lib/foo.spec.ts".to_string()));
+        assert!(cands("src/ring.cpp").contains(&"test/utest_ring.cpp".to_string()));
+        assert!(cands("src/a/Foo.java").contains(&"test/a/FooTest.java".to_string()));
+        assert!(cands("src/luhn/Luhn.java").contains(&"src/luhn/TestLuhn.java".to_string())); // T-S17
+                                                                                              // [CP2-8-C4] Melchior CP2-8: directory-only test files (no name mark) are Test roles in PATH_ROWS, so they are
+                                                                                              // candidates too; without them a unit whose only test is `tests/audit.py` got a false «no hay».
+        assert!(cands("src/pkg/audit.py").contains(&"tests/audit.py".to_string()));
+        assert!(cands("src/ring.c").contains(&"test/ring.c".to_string()));
+        assert!(cands("src/ring.c").contains(&"tests/ring.c".to_string()));
+        assert!(cands("src/main/java/a/Foo.java").contains(&"src/test/java/a/Foo.java".to_string()));
+        assert!(cands("src/a/Foo.java").contains(&"test/a/Foo.java".to_string()));
+        // [CP2-2-C13] Every candidate is, by definition, a path the convention maps back to the code file (REQ-T02):
+        // a test path whose base name is the code file's stem. This holds for any row a Green adds.
+        for code in [
+            "src/foo.rs",
+            "src/pkg/audit.py",
+            "pkg/foo.go",
+            "src/main/java/a/Foo.java",
+            "src/a/Foo.java",
+            "lib/foo.ts",
+            "src/ring.c",
+            "src/ring.cpp",
+        ] {
+            let stem = code
+                .rsplit('/')
+                .next()
+                .and_then(|f| f.split('.').next())
+                .expect("a file name");
+            let ex = reg.get(code).expect("known");
+            for c in cands(code) {
+                assert_eq!(
+                    ex.test_path_role(&c),
+                    TestPathRole::Test,
+                    "{c} (candidate of {code}) is a test path"
+                );
+                assert_eq!(
+                    ex.test_base_name(&c).as_deref(),
+                    Some(stem),
+                    "{c} maps back to {code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_code_path_that_is_not_a_plain_repository_path_has_no_candidates() {
+        // [CP2-10-C1] Caspar CP2-10 (security): a path with `..` from a crafted diff must not turn into a candidate
+        // read outside the repository (`src/../etc/foo.py` → `tests/../etc/…`).
+        let reg = LanguageRegistry::new();
+        for p in [
+            "src/../etc/foo.py",
+            "../foo.py",
+            "/abs/foo.py",
+            "src/./foo.py",
+            "src\\foo.py",
+            concat!("src/", "/foo.py"),
+        ] {
+            // `concat!` builds the double slash: a literal double slash reads as a comment to the plan checker.
+            assert!(
+                reg.get(p)
+                    .expect("known")
+                    .candidate_test_paths(p)
+                    .is_empty(),
+                "{p}"
+            );
+        }
+    }
+
+    /// (path, source, expected test-unit names in order, expected names that assert).
+    const UNIT_ROWS: &[(&str, &str, &[&str], &[&str])] = &[
+        ("a.rs", "fn parse() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn parses() { assert_eq!(super::parse(), ()); }\n    #[test]\n    fn smoke() { super::parse(); }\n}\n",
+            &["parses", "smoke"], &["parses"]),
+        ("t.py", "def helper():\n    pass\n\ndef test_pay():\n    assert pay(1) == 2\n\nclass TestPay:\n    def test_zero(self):\n        self.assertEqual(pay(0), 0)\n",
+            &["test_pay", "test_zero"], &["test_pay", "test_zero"]),
+        ("a_test.go", "func TestPay(t *testing.T) {\n    if Pay(1) != 2 { t.Error(\"x\") }\n}\nfunc helper() {}\n",
+            &["TestPay"], &["TestPay"]),
+        ("FooTest.java", "class FooTest {\n  @Test\n  void pays() { assertEquals(2, Foo.pay(1)); }\n  void helper() {}\n}\n",
+            &["pays"], &["pays"]),
+        // [CP2-5-C4] REQ-T16 a: a bare `it(`/`test(` outside any `describe`. If the brace extractor does not yield a
+        // top-level call block as a unit, the dry run measures it and the decision goes to the user, as with RD2-U1.
+        // [RD6-U1] Measured (sixth dry run): with each call on ONE line, as below, the extractor yields a single
+        // `TopLevel` fallback unit `lines 1-2` and no `it`/`test` unit, so no T1 Green can pass this row; with the
+        // same calls spread over several lines it yields `it` (Function, lines 1-3) and `test` (Function, lines 4-6).
+        // [CP2-5-C13] Decided by the user (RD6-U1 = B, U19): T1 changes the JS/TS brace extractor so the one-line
+        // form is a unit too; the row stays as written and is now satisfiable.
+        ("bar.test.ts", "it('pays', () => { expect(pay(1)).toBe(2); });\ntest('zero', () => { pay(0); });\n",
+            &["it", "test"], &["it"]),
+        ("foo.test.ts", "describe('pay', () => {\n  it('pays', () => { expect(pay(1)).toBe(2); });\n});\n",
+            &["describe"], &["describe"]), // [RD2-D1] decision A: the brace extractor names the block
+        ("main.cc", "#include \"my_lib.h\"\nTEST_CASE(\"factorial\", \"[f]\") {\n  REQUIRE(factorial(0) == 1);\n}\n",
+            &["TEST_CASE"], &["TEST_CASE"]), // [RD2-D1] decision A
+    ];
+
+    /// [RD2-D1] The units the association looks at: each top-level unit, or its `split_block` pieces
+    /// when it is a block (a Rust `mod tests`, a Python or Java test class).
+    fn units_one_level_down(ex: &ExtractorKind, src: &str, path: &str) -> Vec<SemanticUnit> {
+        let mut out = Vec::new();
+        for unit in ex.extract_units(src, path, ChangedLines::All) {
+            let pieces = ex.split_block(&unit);
+            if pieces.is_empty() {
+                out.push(unit);
+            } else {
+                out.extend(pieces);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_units_and_assertions_are_recognized_per_language() {
+        let reg = LanguageRegistry::new();
+        for (path, src, units, asserting) in UNIT_ROWS {
+            let ex = reg.get(path).expect("known");
+            let all = units_one_level_down(ex, src, path); // [RD2-D1]
+            let tests: Vec<&SemanticUnit> = all.iter().filter(|u| ex.is_test_unit(u)).collect();
+            let names: Vec<&str> = tests.iter().map(|u| u.name.as_str()).collect();
+            assert_eq!(&names, units, "test units of {path}");
+            let with: Vec<&str> = tests
+                .iter()
+                .filter(|u| ex.has_assertion(&u.content))
+                .map(|u| u.name.as_str())
+                .collect();
+            assert_eq!(&with, asserting, "asserting units of {path}");
+        }
+    }
+
+    #[test]
+    fn test_detection_is_the_same_with_crlf_line_endings() {
+        // Review Focus 2.
+        let reg = LanguageRegistry::new();
+        for (path, src, units, asserting) in UNIT_ROWS {
+            let crlf = src.replace('\n', "\r\n");
+            let ex = reg.get(path).expect("known");
+            let all = units_one_level_down(ex, &crlf, path); // [RD2-D1]
+            let tests: Vec<&SemanticUnit> = all.iter().filter(|u| ex.is_test_unit(u)).collect();
+            assert_eq!(tests.len(), units.len(), "{path} with CRLF");
+            assert_eq!(
+                tests
+                    .iter()
+                    .filter(|u| ex.has_assertion(&u.content))
+                    .count(),
+                asserting.len(),
+                "{path} assertions with CRLF"
+            );
+        }
+    }
+
+    #[test]
+    fn imported_modules_name_repository_modules_only() {
+        let reg = LanguageRegistry::new();
+        let im = |p: &str, t: &str| reg.get(p).expect("known").imported_modules(t);
+        assert_eq!(
+            im("t.py", "from pkg.audit import check\nimport os\n"),
+            vec!["pkg/audit".to_string()]
+        );
+        assert_eq!(
+            im("main.cc", "#include \"my_lib.h\"\n#include <vector>\n"),
+            vec!["my_lib".to_string()]
+        );
+        assert!(im("t.py", "import os\nimport json\n").is_empty()); // stdlib never associates (REQ-T02c)
+                                                                    // [CP2-9-C2] The table is CPython's `sys.stdlib_module_names`, not a hand-picked few.
+        assert!(im(
+            "t.py",
+            "import typing\nimport collections.abc\nfrom dataclasses import field\n"
+        )
+        .is_empty());
+        // [CP2-9-C1] A relative Python import keeps its relativity; it never becomes a bare module name.
+        assert_eq!(
+            im("t.py", "from .audit import check\n"),
+            vec!["./audit".to_string()]
+        );
+        assert_eq!(
+            im("t.py", "from ..pkg.audit import check\n"),
+            vec!["../pkg/audit".to_string()]
+        );
+        assert_eq!(
+            im("t.py", "from . import audit\n"),
+            vec!["./audit".to_string()]
+        );
+        // [CP2-12-C8] Rust: a nested group gives each leaf module; an alias names the module it renames.
+        assert_eq!(
+            im(
+                "tests/a.rs",
+                "use crate::{audit::{check, fix}, pay};\nuse crate::ring as r;\n"
+            ),
+            vec![
+                "audit/check".to_string(),
+                "audit/fix".to_string(),
+                "pay".to_string(),
+                "ring".to_string()
+            ]
+        );
+        // [CP2-1-C2] The other import forms REQ-T02b names: Rust `use`/`mod`, Java `import`, JS/TS `import`.
+        assert_eq!(
+            im(
+                "tests/a.rs",
+                "use crate::audit::check;\nmod helpers;\nuse std::fmt;\nuse super::parse;\n"
+            ),
+            vec!["audit/check".to_string(), "helpers".to_string()]
+        );
+        assert_eq!(
+            im(
+                "FooTest.java",
+                "import com.acme.Luhn;\nimport java.util.List;\n"
+            ),
+            vec!["com/acme/Luhn".to_string()]
+        );
+        assert_eq!(
+            im(
+                "foo.test.ts",
+                "import { pay } from \"./pay\";\nimport fs from \"fs\";\n"
+            ),
+            vec!["pay".to_string()]
+        );
+        // [CP2-5-C3] Python's plain import form (REQ-T02b confirms a compound prefix with it too).
+        assert_eq!(
+            im("t.py", "import pkg.audit\n"),
+            vec!["pkg/audit".to_string()]
+        );
+        // A group `use` names each module of the group, in text order.
+        assert_eq!(
+            im("tests/a.rs", "use crate::{audit, pay};\n"),
+            vec!["audit".to_string(), "pay".to_string()]
+        );
+        // An import in a comment or a string is no import; a bare JS/TS specifier is a package ([CP2-4-C10]).
+        assert!(im("main.cc", "/* #include \"my_lib.h\" */\n").is_empty());
+        assert!(im("t.py", "s = \"import pkg.audit\"\n").is_empty());
+        assert!(im("foo.test.ts", "import pay from 'pay';\n").is_empty());
+        // CRLF gives the same modules (Review Focus 2): no module name keeps a trailing carriage return.
+        assert_eq!(
+            im("t.py", "from pkg.audit import check\r\nimport pkg.pay\r\n"),
+            vec!["pkg/audit".to_string(), "pkg/pay".to_string()]
+        );
+        assert_eq!(
+            im("main.cc", "#include \"my_lib.h\"\r\n"),
+            vec!["my_lib".to_string()]
+        );
+    }
+
+    #[test]
+    fn an_assertion_mark_in_a_comment_does_not_count() {
+        // REQ-T16 b: an assertion is code, not a mention.
+        let reg = LanguageRegistry::new();
+        let py = reg.get("t.py").expect("python");
+        assert!(!py.has_assertion("def test_x():\n    # assert pay(1) == 2\n    pay(1)\n"));
+        let rs = reg.get("a.rs").expect("rust");
+        assert!(!rs.has_assertion("fn t() {\n    // assert_eq!(a, b);\n    a();\n}\n"));
+        assert!(rs.has_assertion("fn t() {\n    assert_eq!(a(), 1);\n}\n"));
+        // [CP2-2-C15] The rule is language-generic (REQ-T16 b): one row per remaining language, with its own
+        // comment forms (`//` and `/* */`) and its own assertion mark.
+        for (path, commented, real) in [
+            // A line comment's fixture is a multi-line literal: same text, and the comment ends at a real newline.
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {
+        // t.Error(\"x\")
+        A()
+    }
+    ",
+                "func TestA(t *testing.T) {\n    if A() != 1 { t.Error(\"x\") }\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    /* assertEquals(1, f()); */\n    f();\n}\n",
+                "@Test\nvoid a() {\n    assertEquals(1, f());\n}\n",
+            ),
+            (
+                "foo.test.ts",
+                "it('a', () => {
+      // expect(f()).toBe(1);
+      f();
+    });
+    ",
+                "it('a', () => {\n  expect(f()).toBe(1);\n});\n",
+            ),
+            (
+                "main.cc",
+                "TEST_CASE(\"a\") {\n  /* REQUIRE(f() == 1); */\n  f();\n}\n",
+                "TEST_CASE(\"a\") {\n  REQUIRE(f() == 1);\n}\n",
+            ),
+        ] {
+            let ex = reg.get(path).expect("known");
+            assert!(
+                !ex.has_assertion(commented),
+                "{path}: a commented-out mark is no assertion"
+            );
+            assert!(
+                ex.has_assertion(real),
+                "{path}: a mark in code is an assertion"
+            );
+        }
+    }
+
+    #[test]
+    fn every_declared_assertion_mark_counts() {
+        // [CP2-3-C4] REQ-T16 b names these marks and none had a row, so a typo in Green's tables passed in silence.
+        let reg = LanguageRegistry::new();
+        for (path, text) in [
+            ("a.rs", "#[test]\n#[should_panic]\nfn t() {\n    a();\n}\n"),
+            ("a.rs", "#[test]\nfn t() {\n    assert!(a());\n}\n"), // [CP2-6-C3] plain `assert!`
+            (
+                "test_a.py",
+                "def test_a():\n    with pytest.raises(ValueError):\n        a()\n",
+            ),
+            (
+                "test_a.py",
+                "def test_a(self):\n    self.assertEqual(a(), 1)\n",
+            ),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    if A() != 1 { t.Fatal(\"x\") }\n}\n",
+            ),
+            (
+                "FooTest.java",
+                "@Test\nvoid a() {\n    assertThrows(E.class, () -> f());\n}\n",
+            ),
+            ("main.cc", "TEST_CASE(\"a\") {\n  CHECK(f() == 1);\n}\n"),
+            ("main.cc", "TEST(A, B) {\n  EXPECT_EQ(f(), 1);\n}\n"),
+        ] {
+            assert!(
+                reg.get(path).expect("known").has_assertion(text),
+                "{path}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_assertion_mark_matches_at_an_identifier_boundary() {
+        // [CP2-6-C12] Melchior CP2-6: the matching rule was unpinned. Plain substring matching makes Go's
+        // `fmt.Errorf(` an assertion (it holds `t.Error`), and paren-exact marks miss `t.Errorf(`/`t.Fatalf(`.
+        let reg = LanguageRegistry::new();
+        for (path, text, asserts) in [
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    if A() != 1 { t.Errorf(\"x %d\", 1) }\n}\n",
+                true,
+            ),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    if A() != 1 { t.Fatalf(\"x %d\", 1) }\n}\n",
+                true,
+            ),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n    err := fmt.Errorf(\"x\")\n    A(err)\n}\n",
+                false,
+            ),
+            (
+                "main.cc",
+                "TEST_CASE(\"a\") {\n  CHECK_FALSE(f());\n}\n",
+                true,
+            ),
+            // [CP2-13-C2] Caspar CP2-13: the `*testing.T` parameter may have any name.
+            (
+                "a_test.go",
+                "func TestA(tt *testing.T) {\n    if A() != 1 { tt.Errorf(\"x\") }\n}\n",
+                true,
+            ),
+            (
+                "a_test.go",
+                "func TestA(tt *testing.T) {\n    t := report()\n    t.Error(\"x\")\n}\n",
+                false,
+            ),
+            // [CP2-14-C4] No `*testing.T` signature in the text: the receiver falls back to `t`.
+            ("a_test.go", "if A() != 1 { t.Error(\"x\") }\n", true),
+            ("main.cc", "TEST_CASE(\"a\") {\n  RECHECK(f());\n}\n", false),
+            (
+                "test_a.py",
+                "def test_a():\n    assertion = a()\n    print(assertion)\n",
+                false,
+            ),
+            ("test_a.py", "def test_a():\n    assert(a() == 1)\n", true),
+        ] {
+            assert_eq!(
+                reg.get(path).expect("known").has_assertion(text),
+                asserts,
+                "{path}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_or_module_skip_mark_covers_its_tests() {
+        // [CP2-7-C4] Caspar CP2-7, U22 (user, 2026-11-29): a test inside a disabled Java class or a skipped Python
+        // module carries no mark of its own, so REQ-T16d left it `Tested`.
+        let reg = LanguageRegistry::new();
+        // [CP2-8-C3] Ranges once per file; a unit is covered when its first line falls in one.
+        let covered = |scopes: Vec<(u32, u32)>, line: u32| {
+            scopes.iter().any(|&(a, b)| a <= line && line <= b)
+        };
+        let java = reg.get("PayTest.java").expect("java");
+        for (text, line, skipped) in [
+            ("@Disabled\nclass PayTest {\n    @Test\n    void pays() {\n        assertEquals(2, pay(1));\n    }\n}\n", 4, true),
+            ("class PayTest {\n    @Test\n    void pays() {\n        assertEquals(2, pay(1));\n    }\n}\n", 3, false),
+            // JUnit 4 `@Ignore` on an outer class covers a nested class's test.
+            ("@Ignore\nclass Outer {\n    class Inner {\n        @Test\n        void a() { assertEquals(1, f()); }\n    }\n}\n", 5, true),
+            // A mark in a comment does not count.
+            ("// @Disabled\nclass PayTest {\n    @Test\n    void pays() { assertEquals(2, pay(1)); }\n}\n", 4, false),
+            // A class that ended before the test does not cover it.
+            ("@Disabled\nclass Old {\n}\nclass PayTest {\n    @Test\n    void pays() { assertEquals(2, pay(1)); }\n}\n", 6, false),
+        ] {
+            assert_eq!(covered(java.skipped_scopes(text), line), skipped, "java line {line}: {text}");
+            // [CP2-13-C5] Review Focus 2: CRLF gives the same ranges.
+            assert_eq!(covered(java.skipped_scopes(&text.replace('\n', "\r\n")), line), skipped, "java CRLF {line}");
+        }
+        let py = reg.get("test_pay.py").expect("python");
+        for (text, line, skipped) in [
+            ("import pytest\npytestmark = pytest.mark.skip(reason=\"slow\")\n\ndef test_pay():\n    assert pay(1) == 2\n", 4, true),
+            ("import pytest\npytestmark = [pytest.mark.slow, pytest.mark.skipif(True, reason=\"x\")]\n\ndef test_pay():\n    assert pay(1) == 2\n", 4, true),
+            ("import pytest\npytestmark = pytest.mark.slow\n\ndef test_pay():\n    assert pay(1) == 2\n", 4, false),
+            ("import pytest\npytestmark = pytest.mark.xfail\n\ndef test_pay():\n    assert pay(1) == 2\n", 4, false),
+            // [CP2-12-C7] Only a TOP-LEVEL `pytestmark` covers the file; a local variable of that name does not.
+            ("import pytest\n\ndef helper():\n    pytestmark = pytest.mark.skip\n    return pytestmark\n\ndef test_pay():\n    assert pay(1) == 2\n", 7, false),
+            // [CP2-11-C4] U23: a skip decorator on a Python class covers its methods, and only them.
+            ("import pytest\n@pytest.mark.skip(reason=\"slow\")\nclass TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n\ndef test_other():\n    assert pay(0) == 1\n", 4, true),
+            ("import pytest\n@pytest.mark.skip(reason=\"slow\")\nclass TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n\ndef test_other():\n    assert pay(0) == 1\n", 7, false),
+            ("import unittest\n@unittest.skipIf(True, \"x\")\nclass TestPay(unittest.TestCase):\n    def test_pay(self):\n        self.assertEqual(pay(1), 2)\n", 4, true),
+            ("X = \"pytestmark = pytest.mark.skip\"\n\ndef test_pay():\n    assert pay(1) == 2\n", 3, false),
+        ] {
+            assert_eq!(covered(py.skipped_scopes(text), line), skipped, "python line {line}: {text}");
+            assert_eq!(covered(py.skipped_scopes(&text.replace('\n', "\r\n")), line), skipped, "python CRLF {line}");
+        }
+        assert!(reg
+            .get("a.rs")
+            .expect("rust")
+            .skipped_scopes("#[test]\nfn t() { assert!(true); }\n")
+            .is_empty());
+    }
+
+    #[test]
+    fn an_unsplit_test_container_is_a_test_unit() {
+        // [CP2-8-C1] Melchior CP2-8: T4's `changed_units` drops test units with `is_test_unit`, and every row so far asked
+        // it about functions or `describe`/`TEST_CASE` blocks. A Green that marked only functions let a whole `mod tests`
+        // count as code and gave it a false «no hay».
+        let reg = LanguageRegistry::new();
+        for (path, src, name, is_test) in [
+            ("src/a.rs", "pub fn parse() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn p() { super::parse(); assert!(true); }\n}\n", "tests", true),
+            ("src/a.rs", "pub fn parse() {}\nmod helpers {\n    pub fn h() {}\n}\n", "helpers", false),
+            ("tests/test_pay.py", "class TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n", "TestPay", true),
+            ("src/pay.py", "class Pay:\n    def pay(self):\n        return 1\n", "Pay", false),
+            ("src/test/java/a/FooTest.java", "class FooTest {\n    @Test\n    void a() { assertEquals(1, f()); }\n}\n", "FooTest", true),
+            ("src/main/java/a/Foo.java", "class Foo {\n    int f() { return 1; }\n}\n", "Foo", false),
+            // [CP2-9-C3] Direct members only: a production class holding a nested test class is not a test unit.
+            ("src/main/java/a/Outer.java", "class Outer {\n    static class InnerTest {\n        @Test\n        void a() { assertEquals(1, f()); }\n    }\n}\n", "Outer", false),
+        ] {
+            let ex = reg.get(path).expect("known");
+            let units = ex.extract_units(src, path, ChangedLines::All);
+            let unit = units.iter().find(|u| u.name == name).expect("fixture: the container is one unit");
+            assert_eq!(ex.is_test_unit(unit), is_test, "{path}: {name}");
+        }
+    }
+
+    #[test]
+    fn the_typescript_and_cpp_test_blocks_are_not_split_today() {
+        // [CP2-2-C16] Precondition of the `foo.test.ts` and `main.cc` rows of UNIT_ROWS under RD2-U1 (option A): they
+        // expect the block names `describe`/`TEST_CASE`, which only survive `units_one_level_down` if `split_block`
+        // returns no pieces for those blocks. T1 does not touch `extract_units` nor `split_block`, so this pins
+        // today's behavior the rows rely on: if it is red, the two rows cannot go Green inside T1's scope.
+        // [RD4-D1] (re-applies RD3-D1, absent from this text) Only the blocks the row names: `main.cc` also yields the
+        // `declarations` group of its `#include`, which `split_block` returns as one piece of itself (measured).
+        let reg = LanguageRegistry::new();
+        for (path, src, names, _) in UNIT_ROWS
+            .iter()
+            .filter(|r| r.0 == "foo.test.ts" || r.0 == "main.cc")
+        {
+            let ex = reg.get(path).expect("known");
+            let blocks: Vec<SemanticUnit> = ex
+                .extract_units(src, path, ChangedLines::All)
+                .into_iter()
+                .filter(|u| names.contains(&u.name.as_str()))
+                .collect();
+            assert_eq!(blocks.len(), names.len(), "{path}: the named blocks exist");
+            for unit in blocks {
+                assert!(
+                    ex.split_block(&unit).is_empty(),
+                    "{path}: `{}` is split today",
+                    unit.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_line_js_test_call_is_a_unit_like_its_multi_line_form() {
+        // [CP2-5-C13] RD6-U1 = B (user, 2026-11-29, U19): `it('x', () => { … });` written on one line came out as a
+        // TopLevel filler, so a JS/TS test file of one-liners had no test unit and its code a false «no hay». The
+        // one-line call is now a Function unit named after the call, as the same call on several lines already is.
+        let reg = LanguageRegistry::new();
+        let one =
+            "it('pays', () => { expect(pay(1)).toBe(2); });\ntest('zero', () => { pay(0); });\n";
+        let multi = "it('pays', () => {\n  expect(pay(1)).toBe(2);\n});\ntest('zero', () => {\n  pay(0);\n});\n";
+        for path in ["bar.test.ts", "bar.test.js"] {
+            let ex = reg.get(path).expect("known");
+            let names = |src: &str| -> Vec<String> {
+                ex.extract_units(src, path, ChangedLines::All)
+                    .into_iter()
+                    .map(|u| u.name)
+                    .collect()
+            };
+            assert_eq!(
+                names(multi),
+                vec!["it".to_string(), "test".to_string()],
+                "{path}: fixture, today's multi-line form"
+            );
+            assert_eq!(
+                names(one),
+                names(multi),
+                "{path}: the one-line form gives the same units"
+            );
+            // [CP2-5-C14] RD7-U1: with or without the trailing `;`; a `function` block counts as an arrow one does.
+            // [RD8-D1] The fixtures use `\n` escapes like every other string of the test (they had raw line
+            // breaks inside the literals).
+            let no_semicolons = "it('pays', () => { expect(pay(1)).toBe(2) })\ntest('zero', function () { pay(0) })\n";
+            assert_eq!(
+                names(no_semicolons),
+                names(multi),
+                "{path}: no trailing semicolons"
+            );
+            // RD7-U2: an object literal is no block, so the call stays what it is today.
+            assert!(
+                !names("foo({ a: 1 });\n").contains(&"foo".to_string()),
+                "{path}: an object literal is no unit"
+            );
+            // [CP2-6-C18] Melchior CP2-6: the async arrow, the dominant form of real JS/TS tests.
+            let async_one = "it('later', async () => { await pay(2); });\n";
+            let async_multi = "it('later', async () => {\n  await pay(2);\n});\n";
+            assert_eq!(
+                names(async_one),
+                names(async_multi),
+                "{path}: an async arrow block counts"
+            );
+            assert_eq!(
+                names(async_one),
+                vec!["it".to_string()],
+                "{path}: one unit named after the call"
+            );
+            // [CP2-9-C4] Melchior CP2-9: only the OUTERMOST call of the line is a unit; a call nested on the same line
+            // is part of it.
+            assert_eq!(
+                names("describe('a', () => { it('b', () => { pay(1); }); });\n"),
+                vec!["describe".to_string()],
+                "{path}: outermost call only"
+            );
+            // [CP2-10-C8] Declared limit: two sibling one-line calls on ONE line give one unit, named after the first
+            // (the rule is per line); standard formatting puts one statement per line.
+            assert_eq!(
+                names("it('a', () => { f(); }); it('b', () => { g(); });\n"),
+                vec!["it".to_string()],
+                "{path}: one unit per line"
+            );
+            // [CP2-11-C9] U24 (user, 2026-11-30): an arrow with an expression body, no braces, is a function too.
+            assert_eq!(
+                names("it('pays', () => expect(pay(1)).toBe(2));\n"),
+                vec!["it".to_string()],
+                "{path}: expression-body arrow"
+            );
+            assert_eq!(
+                names("test('later', async () => expect(await pay(2)).toBe(3))\n"),
+                vec!["test".to_string()],
+                "{path}: async expression body, no semicolon"
+            );
+        }
+    }
+
+    #[test]
+    fn a_js_skip_form_call_is_a_test_unit_and_a_skipped_one() {
+        // [CP2-12-C10] Melchior CP2-12: the skip table has `it.skip(`, `xit(`, `describe.skip(`…, but nothing made those
+        // calls test units, so the marks could never fire. Multi-line and one-line forms.
+        let reg = LanguageRegistry::new();
+        for path in ["bar.test.ts", "bar.test.js"] {
+            let ex = reg.get(path).expect("known");
+            for src in [
+                "it.skip('a', () => {\n  expect(pay(1)).toBe(2);\n});\n",
+                "xit('a', () => { expect(pay(1)).toBe(2); });\n",
+                "describe.skip('d', () => {\n  f();\n});\n",
+                "test.skip('t', () => expect(pay(1)).toBe(2));\n",
+            ] {
+                let units = ex.extract_units(src, path, ChangedLines::All);
+                let unit = units.first().expect("fixture: one unit");
+                assert!(ex.is_test_unit(unit), "{path}: a test unit: {src}");
+                assert!(ex.is_skipped_test(&unit.content), "{path}: marked: {src}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_jest_each_form_is_a_test_unit() {
+        // [CP2-13-C4] Caspar CP2-13: `it.each`/`test.each`/`describe.each` are common and were in no table, so a file of
+        // parameterized tests had no test unit and its code a false «no hay».
+        let reg = LanguageRegistry::new();
+        for path in ["bar.test.ts", "bar.test.js"] {
+            let ex = reg.get(path).expect("known");
+            for src in [
+                "it.each([[1, 2]])('pays %i', (a, b) => {\n  expect(pay(a)).toBe(b);\n});\n",
+                "test.each([[1, 2]])('pays %i', (a, b) => expect(pay(a)).toBe(b));\n",
+            ] {
+                let units = ex.extract_units(src, path, ChangedLines::All);
+                let unit = units.first().expect("fixture: one unit");
+                assert!(ex.is_test_unit(unit), "{path}: {src}");
+                assert!(ex.has_assertion(&unit.content), "{path}: {src}");
+            }
+        }
+    }
+
+    /// [CP2-2-C22] T-S44 / REQ-T16d, one row per mark and language: (path, unit text with the attribute or
+    /// decorator lines above it, skipped?). Includes the mark in a comment or a string (does not count), `xfail`
+    /// (runs, so not a skip), a conditional mark (counts) and the Catch2 tag (a string that does count).
+    const SKIP_ROWS: &[(&str, &str, bool)] = &[
+        ("a.rs", "#[test]\n#[ignore]\nfn slow() { assert!(true); }\n", true),
+        // [CP2-13-C3] Caspar CP2-13: the reasoned form (Rust 1.61+); the mark is `#[ignore` followed by `]`, `=` or a
+        // space, never a longer name.
+        ("a.rs", "#[test]\n#[ignore = \"slow\"]\nfn slow() { assert!(true); }\n", true),
+        ("a.rs", "#[test]\n#[ignored_by_ci]\nfn fast() { assert!(true); }\n", false),
+        ("a.rs", "#[test]\nfn fast() { assert!(true); }\n", false),
+        // [CP2-6-C5] `#[should_panic]` is an assertion mark (REQ-T16 b), never a skip: the test runs.
+        ("a.rs", "#[test]\n#[should_panic]\nfn panics() { boom(); }\n", false),
+        ("a.rs", "#[test]\nfn s() { let m = \"#[ignore]\"; assert!(!m.is_empty()); }\n", false), // string
+        // [CP2-4-C12] Strings that span lines or are raw: a mark inside them does not count either.
+        // [RD5-D2] The raw string holds a `"` before the mark: with `r#"#[ignore]"#` a reader that lexes it as a plain
+        // `"…"` string hid the mark too, so the row passed without raw-string support (measured, fifth dry run).
+        ("a.rs", "#[test]\nfn r() {\n    let m = r#\"a\" #[ignore]\"#;\n    assert!(!m.is_empty());\n}\n", false),
+        // [CP2-6-C17] Caspar CP2-6: nested forms of the code-only lexer, a raw string with two hashes that holds `"#`
+        // and a template literal nested inside `${}`. A lexer gap here is reported to the user, never a weaker row.
+        ("a.rs", "#[test]\nfn r() {\n    let m = r##\"a\"# #[ignore]\"##;\n    assert!(!m.is_empty());\n}\n", false),
+        ("foo.test.ts", "it('a', () => {\n  const s = `${`it.skip(`}`;\n  expect(s).toBe('it.skip(');\n});\n", false),
+        ("t.py", "def test_a():\n    m = \"\"\"\n@pytest.mark.skip\n\"\"\"\n    assert m\n", false),
+        ("foo.test.ts", "it('a', () => {\n  const m = `\nxit(\n`;\n  expect(m).toBeTruthy();\n});\n", false),
+        ("t.py", "@pytest.mark.skip\ndef test_a():\n    assert a() == 1\n", true),
+        ("t.py", "@pytest.mark.skipif(sys.platform == \"win32\", reason=\"x\")\ndef test_a():\n    assert a() == 1\n", true),
+        ("t.py", "@unittest.skip(\"x\")\ndef test_a(self):\n    self.assertEqual(a(), 1)\n", true),
+        ("t.py", "@unittest.skipIf(True, \"x\")\ndef test_a(self):\n    self.assertEqual(a(), 1)\n", true),
+        ("t.py", "@unittest.skipUnless(False, \"x\")\ndef test_a(self):\n    self.assertEqual(a(), 1)\n", true),
+        ("t.py", "@pytest.mark.xfail\ndef test_a():\n    assert a() == 1\n", false), // expected to fail: it runs
+        ("t.py", "# @pytest.mark.skip\ndef test_a():\n    assert a() == 1\n", false), // comment
+        ("t.py", "def test_a():\n    s = \"@pytest.mark.skip\"\n    assert s\n", false), // string
+        ("a_test.go", "func TestA(t *testing.T) {\n    if testing.Short() { t.Skip(\"slow\") }\n    if A() != 1 { t.Error(\"x\") }\n}\n", true), // conditional
+        ("a_test.go", "func TestA(t *testing.T) {\n    t.SkipNow()\n}\n", true),
+        ("a_test.go", "func TestA(t *testing.T) {\n    t.Skipf(\"no %s\", \"db\")\n}\n", true),
+        ("a_test.go", "func TestA(t *testing.T) {\n    if A() != 1 { t.Error(\"t.Skip(\") }\n}\n", false), // string
+        // [CP2-14-C4] Melchior CP2-14: the skip marks follow the `*testing.T` parameter name, like the assertions.
+        ("a_test.go", "func TestA(tt *testing.T) {\n    tt.Skip(\"slow\")\n}\n", true),
+        ("a_test.go", "func TestA(tt *testing.T) {\n    t := fake()\n    t.Skip(\"x\")\n}\n", false),
+        ("a_test.go", "if testing.Short() { t.Skip(\"slow\") }\n", true), // no signature: falls back to `t`
+        ("FooTest.java", "@Disabled\n@Test\nvoid a() { assertEquals(1, f()); }\n", true),
+        ("FooTest.java", "@Ignore\n@Test\nvoid a() { assertEquals(1, f()); }\n", true),
+        ("FooTest.java", "/* @Disabled */\n@Test\nvoid a() { assertEquals(1, f()); }\n", false), // comment
+        ("foo.test.ts", "it.skip('a', () => { expect(f()).toBe(1); });\n", true),
+        ("foo.test.ts", "test.skip('a', () => { expect(f()).toBe(1); });\n", true),
+        ("foo.test.ts", "describe.skip('a', () => { it('b', () => { expect(f()).toBe(1); }); });\n", true),
+        ("foo.test.ts", "xit('a', () => { expect(f()).toBe(1); });\n", true),
+        ("foo.test.ts", "xtest('a', () => { expect(f()).toBe(1); });\n", true),
+        ("foo.test.ts", "xdescribe('a', () => { it('b', () => { expect(f()).toBe(1); }); });\n", true),
+        ("foo.test.ts", "it('a', () => { expect('it.skip(').toBe('it.skip('); });\n", false), // string
+        // [CP2-14-C1] Melchior CP2-14: a live describe with a skipped inner it is not skipped (header-only rule).
+        ("foo.test.ts", "describe('a', () => {\n  it.skip('b', () => { expect(f()).toBe(1); });\n  it('c', () => { expect(f()).toBe(2); });\n});\n", false),
+        ("foo.test.ts", "describe('a', () => { xit('b', () => { expect(f()).toBe(1); }); });\n", false),
+        ("main.cc", "TEST_CASE(\"a\", \"[.]\") {\n  REQUIRE(f() == 1);\n}\n", true), // the Catch2 tag is a string
+        ("main.cc", "TEST_CASE(\"a\", \"[!hide]\") {\n  REQUIRE(f() == 1);\n}\n", true),
+        ("main.cc", "TEST(Suite, DISABLED_a) {\n  EXPECT_EQ(f(), 1);\n}\n", true),
+        ("main.cc", "TEST_CASE(\"a\", \"[f]\") {\n  REQUIRE(f() == 1);\n}\n", false),
+        // [CP2-12-C6] Caspar CP2-12: the tag in a body string is no mark.
+        ("main.cc", "TEST_CASE(\"a\", \"[f]\") {\n  const char* tag = \"[.]\";\n  REQUIRE(f(tag) == 1);\n}\n", false),
+        ("main.cc", "/* DISABLED_a */\nTEST(Suite, a) {\n  EXPECT_EQ(f(), 1);\n}\n", false), // comment
+    ];
+
+    #[test]
+    fn skip_and_disable_marks_are_recognized_per_language() {
+        // [CP2-2-C22] REQ-T16d, T-S44 (the T-S35 row of each language). Fails in Red by the `todo!()` stub.
+        let reg = LanguageRegistry::new();
+        for (path, text, skipped) in SKIP_ROWS {
+            let ex = reg.get(path).expect("known");
+            assert_eq!(ex.is_skipped_test(text), *skipped, "{path}: {text:?}");
+            // CRLF gives the same answer (Review Focus 2).
+            assert_eq!(
+                ex.is_skipped_test(&text.replace('\n', "\r\n")),
+                *skipped,
+                "{path} with CRLF"
+            );
+        }
+    }
 
     #[test]
     fn lines_in_range_returns_exactly_the_changed_lines_inside_the_range() {
