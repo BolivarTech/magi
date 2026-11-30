@@ -317,28 +317,43 @@ const PYTHON_STDLIB_MODULES: &[&str] = &[
     "zoneinfo",
 ];
 
-/// Rust assertion marks (REQ-T16 b): `assert!`, `assert_eq!` and the `#[should_panic]` attribute.
-const RUST_ASSERTION_MARKS: &[&str] = &["assert!", "assert_eq!", "#[should_panic"];
+/// Rust assertion marks (REQ-T16 b, an open list of families): the standard library's `assert!`, `assert_eq!`,
+/// `assert_ne!` and their `debug_` forms, and the `#[should_panic]` attribute.
+const RUST_ASSERTION_MARKS: &[&str] = &[
+    "assert!",
+    "assert_eq!",
+    "assert_ne!",
+    "debug_assert!",
+    "debug_assert_eq!",
+    "debug_assert_ne!",
+    "#[should_panic",
+];
 
 /// The Python assertion keyword (REQ-T16 b): a keyword mark, so an identifier character may not follow it.
 const PYTHON_ASSERTION_KEYWORD: &str = "assert";
 
-/// Python assertion marks besides the keyword (REQ-T16 b): `pytest.raises` and unittest's `self.assert*`.
-const PYTHON_ASSERTION_MARKS: &[&str] = &["self.assert", "pytest.raises"];
+/// Python assertion marks besides the keyword (REQ-T16 b): pytest's `pytest.raises` and `pytest.fail`, and
+/// unittest's `self.assert*` (the prefix covers every `assertX`).
+const PYTHON_ASSERTION_MARKS: &[&str] = &["self.assert", "pytest.raises", "pytest.fail"];
 
 /// Go assertion marks (REQ-T16 b), methods of the `*testing.T` receiver: `t.Error` (covers `t.Errorf`) and
 /// `t.Fatal` (covers `t.Fatalf`).
 const GO_ASSERTION_RECEIVER_MARKS: &[&str] = &["Error", "Fatal"];
 
-/// Java assertion marks (REQ-T16 b): JUnit's `assertEquals` and `assertThrows`.
-const JAVA_ASSERTION_MARKS: &[&str] = &["assertEquals", "assertThrows"];
+/// Go assertion marks of testify, the de facto standard assertion library (REQ-T16 b): `assert.*` and `require.*`.
+const GO_TESTIFY_ASSERTION_MARKS: &[&str] = &["assert.", "require."];
 
-/// JavaScript / TypeScript assertion marks (REQ-T16 b): Jest's and Vitest's `expect(`.
-const JS_ASSERTION_MARKS: &[&str] = &["expect("];
+/// Java assertion marks (REQ-T16 b): the JUnit / AssertJ family by its `assert` prefix (`assertEquals`,
+/// `assertTrue`, `assertNotNull`, `assertThrows`, `assertThat`…) and JUnit's `fail(`.
+const JAVA_ASSERTION_MARKS: &[&str] = &["assert", "fail("];
+
+/// JavaScript / TypeScript assertion marks (REQ-T16 b): Jest's and Vitest's `expect(` and `expect.*`
+/// (`expect.assertions`), and `node:assert`'s `assert(` and `assert.*`.
+const JS_ASSERTION_MARKS: &[&str] = &["expect(", "expect.", "assert(", "assert."];
 
 /// C / C++ assertion marks (REQ-T16 b): Catch2's `REQUIRE`/`CHECK` (and their `_FALSE`/`_THROWS` forms) and
-/// GoogleTest's `EXPECT_*`.
-const CPP_ASSERTION_MARKS: &[&str] = &["REQUIRE", "CHECK", "EXPECT_"];
+/// GoogleTest's `EXPECT_*` and `ASSERT_*`.
+const CPP_ASSERTION_MARKS: &[&str] = &["REQUIRE", "CHECK", "EXPECT_", "ASSERT_"];
 
 /// Callees that identify a JavaScript / TypeScript test unit.
 const JS_TEST_CALLEES: &[&str] = &[
@@ -356,8 +371,9 @@ const JS_TEST_CALLEES: &[&str] = &[
     "describe.each",
 ];
 
-/// Callees that identify a C / C++ test unit (REQ-T16 a): Catch2's `TEST_CASE` and GoogleTest's `TEST`/`TEST_F`.
-const CPP_TEST_CALLEES: &[&str] = &["TEST_CASE", "TEST", "TEST_F"];
+/// Callees that identify a C / C++ test unit (REQ-T16 a): Catch2's `TEST_CASE` and `SCENARIO` and GoogleTest's
+/// `TEST`/`TEST_F`.
+const CPP_TEST_CALLEES: &[&str] = &["TEST_CASE", "SCENARIO", "TEST", "TEST_F"];
 
 /// JavaScript / TypeScript callees whose whole header is skipped.
 const JS_SKIP_CALLEES: &[&str] = &[
@@ -1075,7 +1091,7 @@ fn go_has_assertion(view: &str) -> bool {
             }
         }
     }
-    false
+    has_any_mark(view, GO_TESTIFY_ASSERTION_MARKS, false)
 }
 
 /// Returns every `*testing.T` receiver name found in `view`, defaulting to `t`.
