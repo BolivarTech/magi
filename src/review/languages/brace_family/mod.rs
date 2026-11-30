@@ -34,8 +34,10 @@ use std::cell::Cell;
 use super::scanner::{
     find_closing_brace, find_closing_brace_within, CodeScanner, LexicalRules, ScannedLine,
 };
+use super::test_conventions::TestLanguage;
 use super::{
-    gap_units, split_into_members, ChangedLines, LanguageExtractor, Member, SemanticUnit, UnitKind,
+    gap_units, split_into_members, ChangedLines, LanguageExtractor, Member, SemanticUnit,
+    TestPathRole, UnitKind,
 };
 
 mod detect;
@@ -114,6 +116,13 @@ pub struct BraceFamilyExtractor {
     /// braces before its body's ([`BraceFamilyExtractor::past_member_initializers`]): C++. In
     /// TypeScript the brace after `): Foo` is the body's, so the rule is no other language's.
     member_initializers: bool,
+    /// Whether a top-level call written on one line whose argument is a function
+    /// (`it('x', () => { a(); });`, `test('y', () => expect(b()).toBe(1))`) is a function unit
+    /// named after the call, as the same call spread over several lines already is through
+    /// `signature_functions` ([`BraceFamilyExtractor::one_line_call_name`]): JavaScript and
+    /// TypeScript (U19, U24). The rule is general, not test-specific: `app.get('/', (r) => { … });`
+    /// on one line is a unit `get` too.
+    one_line_calls: bool,
 }
 
 impl LanguageExtractor for BraceFamilyExtractor {
@@ -294,6 +303,55 @@ impl LanguageExtractor for BraceFamilyExtractor {
         )
         .unwrap_or_default();
         split_into_members(unit, members)
+    }
+
+    fn test_path_role(&self, path: &str) -> TestPathRole {
+        self.test_language()
+            .map_or(TestPathRole::Code, |l| l.test_path_role(path))
+    }
+
+    fn test_base_name(&self, test_path: &str) -> Option<String> {
+        self.test_language()?.test_base_name(test_path)
+    }
+
+    fn candidate_test_paths(&self, code_path: &str) -> Vec<String> {
+        self.test_language()
+            .map(|l| l.candidate_test_paths(code_path))
+            .unwrap_or_default()
+    }
+
+    fn is_test_unit(&self, unit: &SemanticUnit) -> bool {
+        self.test_language().is_some_and(|l| l.is_test_unit(unit))
+    }
+
+    fn has_assertion(&self, text: &str) -> bool {
+        self.test_language().is_some_and(|l| l.has_assertion(text))
+    }
+
+    fn imported_modules(&self, text: &str) -> Vec<String> {
+        self.test_language()
+            .map(|l| l.imported_modules(text))
+            .unwrap_or_default()
+    }
+
+    fn is_skipped_test(&self, text: &str) -> bool {
+        self.test_language()
+            .is_some_and(|l| l.is_skipped_test(text))
+    }
+
+    fn skipped_scopes(&self, file_text: &str) -> Vec<(u32, u32)> {
+        self.test_language()
+            .map(|l| l.skipped_scopes(file_text))
+            .unwrap_or_default()
+    }
+}
+
+impl BraceFamilyExtractor {
+    /// The test convention of this extractor's language ([`TestLanguage::from_language_id`]):
+    /// every built-in brace-family language has one; a language without one keeps the trait's
+    /// "no convention" answers. O(1).
+    fn test_language(&self) -> Option<TestLanguage> {
+        TestLanguage::from_language_id(&self.language)
     }
 }
 
@@ -705,6 +763,7 @@ impl BraceFamilyExtractor {
             operator_overloads: false,
             optional_members: false,
             member_initializers: false,
+            one_line_calls: false,
         }
     }
 
@@ -741,6 +800,7 @@ impl BraceFamilyExtractor {
             operator_overloads: false,
             optional_members: false,
             member_initializers: false,
+            one_line_calls: false,
         }
     }
 
@@ -807,6 +867,7 @@ impl BraceFamilyExtractor {
             operator_overloads: false,
             optional_members: false,
             member_initializers: false,
+            one_line_calls: false,
         }
     }
 
@@ -845,6 +906,7 @@ impl BraceFamilyExtractor {
             operator_overloads: false,
             optional_members: false,
             member_initializers: false,
+            one_line_calls: false,
         }
     }
 
@@ -892,6 +954,9 @@ impl BraceFamilyExtractor {
             operator_overloads: false,
             optional_members: false,
             member_initializers: false,
+            // U19 (user, 2026-11-29): `it('x', () => { … });` on one line fell into a gap unit,
+            // so a test file of one-liners had no test unit.
+            one_line_calls: true,
         }
     }
 

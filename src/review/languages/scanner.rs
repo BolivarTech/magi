@@ -477,6 +477,13 @@ pub struct CodeScanner {
     /// `#` right after its close on a later line still opens a directive (`/* a` then
     /// `b */ #ifdef X`).
     comment_at_line_head: bool,
+    /// Whether [`CodeScanner::scan_line`] records, in [`Self::code_mask`], which characters of
+    /// the line are code ([`code_only_view`]). Off for the extractors' scans, so they pay no cost.
+    record_code: bool,
+    /// For each character of the last line scanned with [`Self::record_code`] on, whether it is
+    /// code: `false` for a comment (its delimiters included) and for the text and closing
+    /// delimiter of a string, character, template or regex literal.
+    code_mask: Vec<bool>,
 }
 
 impl CodeScanner {
@@ -499,6 +506,8 @@ impl CodeScanner {
             untracked_conditionals: 0,
             regex_at_line_start: true,
             comment_at_line_head: false,
+            record_code: false,
+            code_mask: Vec::new(),
         }
     }
 
@@ -607,7 +616,21 @@ impl CodeScanner {
             }
         }
 
+        // With `record_code`, each step of the loop (the characters one pass consumes) is marked
+        // code when it started in code and ended in code or in a literal it opened; a step that
+        // opened a comment, read a whole Python string or closed a template expression is not.
+        if self.record_code {
+            self.code_mask.clear();
+            self.code_mask.resize(len, false);
+        }
+        let mut step: Option<(usize, bool)> = None;
+        let mut blank_step = false;
         while i < len {
+            if self.record_code {
+                self.mark_step(step, i, blank_step);
+                step = Some((i, self.state == LexicalState::Code));
+                blank_step = false;
+            }
             match &self.state {
                 LexicalState::Code => {
                     entered_code |= self.templates.is_empty();
@@ -678,6 +701,7 @@ impl CodeScanner {
                     if self.rules.raw_strings == RawStringSyntax::PythonStrings {
                         if let Some(end) = self.python.open(&chars, i) {
                             last_code = Some(STRING_MARK);
+                            blank_step = true;
                             if self.python.is_open() {
                                 self.state = LexicalState::PythonString;
                             }
@@ -822,6 +846,7 @@ impl CodeScanner {
                             Some(0) => {
                                 self.templates.pop();
                                 last_code = Some(STRING_MARK);
+                                blank_step = true;
                                 self.state = LexicalState::TemplateLiteral;
                             }
                             Some(_) => {
@@ -1008,6 +1033,11 @@ impl CodeScanner {
         // MAGI FIX (B2a 4): in C and C++ a backslash before the newline splices the next line
         // into the comment (translation phase 2), so `// note \` hides the next line's braces.
         // Trailing blanks after the backslash are tolerated, as for a continued directive.
+        // The last step is marked before the end-of-line resets below, which return a line
+        // comment to code.
+        if self.record_code {
+            self.mark_step(step, len, blank_step);
+        }
         if self.state == LexicalState::PythonString {
             self.python.end_line();
             if !self.python.is_open() {
@@ -1079,6 +1109,28 @@ impl CodeScanner {
         self.depth
     }
 
+    /// Marks the characters a step of [`Self::scan_line`] consumed, from its start to `end`
+    /// (clamped to the line), in [`Self::code_mask`]: code when the step started in code, was not
+    /// flagged `blank`, and did not leave the scanner in a comment or a Python string. O(k) for
+    /// the k characters of the step.
+    fn mark_step(&mut self, step: Option<(usize, bool)>, end: usize, blank: bool) {
+        let Some((from, started_in_code)) = step else {
+            return;
+        };
+        let code = started_in_code
+            && !blank
+            && !matches!(
+                self.state,
+                LexicalState::BlockComment { .. }
+                    | LexicalState::LineComment
+                    | LexicalState::PythonString
+            );
+        let end = end.min(self.code_mask.len());
+        if let Some(slots) = self.code_mask.get_mut(from.min(end)..end) {
+            slots.fill(code);
+        }
+    }
+
     /// Check if `char_at(chars, i)` starts a Rust raw string (`r"`, `r#"`, `br"`, `br#"`, and
     /// the `r` of `cr"`). Returns the hash count if it does.
     ///
@@ -1128,6 +1180,52 @@ impl CodeScanner {
             None
         }
     }
+}
+
+/// The code-only view of `text` under `rules`: the same text, byte for byte the same length,
+/// with every byte of a comment (its delimiters included) and of the text and closing delimiter
+/// of a string, character, template or regex literal replaced by an ASCII space. Line breaks are
+/// kept, so byte offsets and line numbers match `text`. The opening delimiter of a literal (`"`,
+/// `'`, a backtick, `r#"`, `R"(`, a regex's `/`) stays, so a caller can find a literal in the view
+/// and read its text from `text` at the same offset; a Python string is blanked whole, prefix and
+/// quotes included. The code of a template expression (`${...}`) stays code.
+///
+/// The one lexical reading of comments and strings per language: it runs [`CodeScanner`], the
+/// reader the extractors already use, so a mark in a comment or a string is never code here
+/// either. O(n) in the text.
+///
+/// # Arguments
+///
+/// * `rules` - The language's lexical rules.
+/// * `text` - The text, LF or CRLF.
+///
+/// # Returns
+///
+/// The view, `text.len()` bytes long.
+pub(crate) fn code_only_view(rules: LexicalRules, text: &str) -> String {
+    let mut scanner = CodeScanner::new(rules);
+    scanner.record_code = true;
+    let mut view = String::with_capacity(text.len());
+    for (index, segment) in text.split_inclusive('\n').enumerate() {
+        // The line as `str::lines` gives it: without its `\n`, and without a `\r` before it.
+        let (body, ending) = match segment.strip_suffix('\n') {
+            Some(rest) => match rest.strip_suffix('\r') {
+                Some(body) => (body, "\r\n"),
+                None => (rest, "\n"),
+            },
+            None => (segment, ""),
+        };
+        scanner.scan_line(u32::try_from(index + 1).unwrap_or(u32::MAX), body);
+        for (k, c) in body.chars().enumerate() {
+            if scanner.code_mask.get(k).copied().unwrap_or(false) {
+                view.push(c);
+            } else {
+                view.extend(std::iter::repeat_n(' ', c.len_utf8()));
+            }
+        }
+        view.push_str(ending);
+    }
+    view
 }
 
 /// The most characters a Rust char literal spans, both quotes included: the opening quote, the

@@ -29,8 +29,10 @@
 
 use super::python_strings::PythonStrings;
 use super::scanner::{CodeScanner, LexicalRules};
+use super::test_conventions::TestLanguage;
 use super::{
-    gap_units, split_into_members, ChangedLines, LanguageExtractor, Member, SemanticUnit, UnitKind,
+    gap_units, split_into_members, ChangedLines, LanguageExtractor, Member, SemanticUnit,
+    TestPathRole, UnitKind,
 };
 
 /// Indentation-based Python code extractor.
@@ -155,6 +157,38 @@ impl LanguageExtractor for PythonExtractor {
         definition_members(&lines, &continued, class_idx + 1)
             .map(|members| split_into_members(unit, members))
             .unwrap_or_default()
+    }
+
+    fn test_path_role(&self, path: &str) -> TestPathRole {
+        TestLanguage::Python.test_path_role(path)
+    }
+
+    fn test_base_name(&self, test_path: &str) -> Option<String> {
+        TestLanguage::Python.test_base_name(test_path)
+    }
+
+    fn candidate_test_paths(&self, code_path: &str) -> Vec<String> {
+        TestLanguage::Python.candidate_test_paths(code_path)
+    }
+
+    fn is_test_unit(&self, unit: &SemanticUnit) -> bool {
+        TestLanguage::Python.is_test_unit(unit)
+    }
+
+    fn has_assertion(&self, text: &str) -> bool {
+        TestLanguage::Python.has_assertion(text)
+    }
+
+    fn imported_modules(&self, text: &str) -> Vec<String> {
+        TestLanguage::Python.imported_modules(text)
+    }
+
+    fn is_skipped_test(&self, text: &str) -> bool {
+        TestLanguage::Python.is_skipped_test(text)
+    }
+
+    fn skipped_scopes(&self, file_text: &str) -> Vec<(u32, u32)> {
+        TestLanguage::Python.skipped_scopes(file_text)
     }
 }
 

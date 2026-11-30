@@ -7,6 +7,21 @@
 //! doc-comment recovery around each construct.
 
 use super::*;
+use crate::review::languages::scanner::{code_only_view, is_js_word_char};
+
+/// The JavaScript keyword that opens a function expression, read in a one-line call's arguments
+/// ([`BraceFamilyExtractor::one_line_call_name`]).
+const FUNCTION_KEYWORD: &str = "function";
+
+/// Whether `text` holds `word` as a whole word: no JavaScript identifier character right before
+/// or right after it. O(n) in the text.
+fn holds_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text.get(..at).and_then(|b| b.chars().next_back());
+        let after = text.get(at + word.len()..).and_then(|a| a.chars().next());
+        !before.is_some_and(is_js_word_char) && !after.is_some_and(is_js_word_char)
+    })
+}
 
 /// What a C or C++ declaration line never opens with: a closing brace, a `)` (it closes a list
 /// wrapped from a line above: `);`, `) const;`, `),`), a preprocessor `#` or a comment.
@@ -181,6 +196,20 @@ impl BraceFamilyExtractor {
                 });
                 // Skip past this construct
                 i = (end as usize).max(i + 1);
+                continue;
+            }
+            // U19, U24 (user, 2026-11-29/30): a top-level call written on one line whose argument
+            // is a function (`it('x', () => { a(); });`) fell into a gap unit, though the same call
+            // over several lines is a function through its signature.
+            if let Some(name) = self.one_line_call_name(lines, scanned, i, members) {
+                let start = self.scan_back_for_docs(lines, scanned, i, floor);
+                constructs.push(Construct {
+                    kind: UnitKind::Function,
+                    name,
+                    start_line: line_number(start)?,
+                    end_line: line_num,
+                });
+                i += 1;
                 continue;
             }
             let prototypes = members && self.member_prototypes();
@@ -881,6 +910,82 @@ impl BraceFamilyExtractor {
         self.construct_keyword(trimmed).is_some()
             || self.is_declaration(trimmed, scanned.get(j))
             || self.line_signature(line, scanned, j, members).is_some()
+            || self
+                .one_line_call_name(lines, scanned, j, members)
+                .is_some()
+    }
+
+    /// The name of the one-line call on line `j` (0-based), for extractors with `one_line_calls`
+    /// (JavaScript, TypeScript; U19, U24): a top-level line (depth 0 before it, not a block's
+    /// body, not starting inside a literal) that opens with a callee (an identifier, dotted or
+    /// not: `it`, `it.skip`, `app.get`) and its `(`, that leaves no brace, parenthesis or bracket
+    /// open nor closes one opened above, and whose arguments hold a function in code: an arrow
+    /// `=>` (block or expression body) or the `function` keyword. An object literal
+    /// (`foo({ a: 1 });`) holds none, so it stays what it was. The trailing `;` is optional.
+    ///
+    /// Named as the same call written over several lines is ([`Self::signature_name`]), so
+    /// `it.skip(` gives `skip`; when that reads no name, the callee's last segment. Only the
+    /// outermost call of the line is a unit, and two calls on one line give one unit named after
+    /// the first, declared (the rule is per line). A function or `{` inside a string or a comment
+    /// does not count: the arguments are read on the lexer's code-only view
+    /// ([`code_only_view`]). The forms over several lines with an expression body (`=>` ending a
+    /// line) stay as before, declared. O(n) in the line.
+    ///
+    /// # Arguments
+    ///
+    /// * `lines` - The text's lines.
+    /// * `scanned` - The scanner's record of each line.
+    /// * `j` - The 0-based line.
+    /// * `members` - Whether the lines are a block's body: the rule is for top-level lines only.
+    ///
+    /// # Returns
+    ///
+    /// The unit's name, or `None` when the line is no such call.
+    pub(super) fn one_line_call_name(
+        &self,
+        lines: &[&str],
+        scanned: &[ScannedLine],
+        j: usize,
+        members: bool,
+    ) -> Option<String> {
+        if !self.one_line_calls || members {
+            return None;
+        }
+        let record = scanned.get(j)?;
+        let depth_before = i64::from(record.depth_after) - i64::from(record.brace_delta);
+        if record.starts_in_literal
+            || depth_before != 0
+            || record.brace_delta != 0
+            || record.min_delta < 0
+            || record.group_delta != 0
+        {
+            return None;
+        }
+        let line = lines.get(j)?;
+        let trimmed = line.trim_start();
+        let callee_len = trimmed
+            .find(|c: char| !(is_js_word_char(c) || c == '.'))
+            .unwrap_or(trimmed.len());
+        let callee = trimmed.get(..callee_len)?;
+        if callee.is_empty()
+            || callee.starts_with('.')
+            || callee.starts_with(|c: char| c.is_ascii_digit())
+            || !trimmed.get(callee_len..)?.trim_start().starts_with('(')
+        {
+            return None;
+        }
+        let view = code_only_view(self.lexical_rules.clone(), line);
+        let arguments = view.get(view.find('(')?..)?;
+        if !(arguments.contains("=>") || holds_word(arguments, FUNCTION_KEYWORD)) {
+            return None;
+        }
+        self.signature_name(line, Some(record), true).or_else(|| {
+            callee
+                .rsplit('.')
+                .next()
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+        })
     }
 
     /// The function name of the signature on line `j` (0-based), as the main scan reads it:

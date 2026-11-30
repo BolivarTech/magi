@@ -28,6 +28,7 @@ pub mod brace_family;
 pub mod python;
 pub(crate) mod python_strings;
 pub mod scanner;
+mod test_conventions;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -170,17 +171,19 @@ pub trait LanguageExtractor {
     /// directory, or any file under a `support/` or `fixtures/` directory inside one; nothing else (a
     /// `tests/helpers.py` is Test, and without test units it associates nothing, REQ-T16 a). Default Code.
     fn test_path_role(&self, _path: &str) -> TestPathRole {
-        todo!()
+        TestPathRole::Code
     }
+    /// The name of the code module a test file is about, its test mark stripped (REQ-T02): `tests/foo.rs` and
+    /// `test_foo.py` give `foo`. `None` for a path whose role is not [`TestPathRole::Test`]. Default `None`.
     fn test_base_name(&self, _test_path: &str) -> Option<String> {
-        todo!()
+        None
     }
     /// [CP2-10-C1] REQ-T15, security: only a PLAIN repository path has candidates: relative, `/`-separated, with no
     /// empty, `.` or `..` component and no `\`; any other `code_path` gives none, and every candidate built is a
     /// plain path too (the source still refuses symlinks and paths outside the workspace, Review Focus 1). Default
     /// empty.
     fn candidate_test_paths(&self, _code_path: &str) -> Vec<String> {
-        todo!()
+        Vec::new()
     }
     /// [CP2-10-C7] REQ-T16 a, by language: Rust `#[test]` functions; Python `def test_*` and `class Test*`; Go
     /// `func Test*`; Java methods carrying `@Test`; JS/TS `it`/`test`/`describe` blocks (the call is the unit,
@@ -195,7 +198,7 @@ pub trait LanguageExtractor {
     /// class holding a nested test class is not); a plain `mod`/`class` is not. T4's
     /// `changed_units` relies on it to keep a test container out of the code units. Default false.
     fn is_test_unit(&self, _unit: &SemanticUnit) -> bool {
-        todo!()
+        false
     }
     /// [CP2-6-C12] Matching rule, shared by `is_skipped_test`: a mark matches in the code-only view where the
     /// [CP2-12-C5] (a mark is stored AS WRITTEN, receiver included: `t.Error`, `self.assert`, `pytest.raises`;
@@ -211,12 +214,12 @@ pub trait LanguageExtractor {
     /// [CP2-11-C1] REQ-T16 b, per language: the assertion marks of its named table, matched by the rule above on
     /// the code-only view; it receives the same `mark_text` as `is_skipped_test` ([CP2-3-C4]). Default false.
     fn has_assertion(&self, _text: &str) -> bool {
-        todo!()
+        false
     }
     /// [CP2-7-C8] The module paths `text` imports, AS WRITTEN (separators normalized, [CP2-1-C2]), never resolved
     /// to files: resolving them against the range and the candidate paths is T3's, one rule. Default empty.
     fn imported_modules(&self, _text: &str) -> Vec<String> {
-        todo!()
+        Vec::new()
     }
     /// [CP2-2-C22] REQ-T16d: whether a test unit carries its language's skip or disable mark. `text` is the
     /// unit's text preceded by the attribute or decorator lines directly above it (T3 builds it, so the answer
@@ -239,7 +242,7 @@ pub trait LanguageExtractor {
     /// decorator lines directly above its first line; when the extractor already includes them the text may
     /// repeat them, which a yes/no mark ignores.
     fn is_skipped_test(&self, _text: &str) -> bool {
-        todo!()
+        false
     }
     /// [CP2-7-C4] REQ-T16d (U22, user 2026-11-29): the line ranges (1-based, inclusive) of `file_text` that a skip or
     /// disable mark of an ENCLOSING scope covers; a test unit is covered when its first line falls in one.
@@ -253,7 +256,7 @@ pub trait LanguageExtractor {
     /// comment or a string does not count; same matching rule as the assertion marks ([CP2-6-C12]). Every other
     /// language has no scope mark here. Default empty.
     fn skipped_scopes(&self, _file_text: &str) -> Vec<(u32, u32)> {
-        todo!()
+        Vec::new()
     }
 }
 
@@ -513,29 +516,60 @@ impl LanguageExtractor for ExtractorKind {
         }
     }
 
-    fn test_path_role(&self, _path: &str) -> TestPathRole {
-        todo!()
+    fn test_path_role(&self, path: &str) -> TestPathRole {
+        match self {
+            Self::BraceFamily(e) => e.test_path_role(path),
+            Self::Python(e) => e.test_path_role(path),
+        }
     }
-    fn test_base_name(&self, _test_path: &str) -> Option<String> {
-        todo!()
+
+    fn test_base_name(&self, test_path: &str) -> Option<String> {
+        match self {
+            Self::BraceFamily(e) => e.test_base_name(test_path),
+            Self::Python(e) => e.test_base_name(test_path),
+        }
     }
-    fn candidate_test_paths(&self, _code_path: &str) -> Vec<String> {
-        todo!()
+
+    fn candidate_test_paths(&self, code_path: &str) -> Vec<String> {
+        match self {
+            Self::BraceFamily(e) => e.candidate_test_paths(code_path),
+            Self::Python(e) => e.candidate_test_paths(code_path),
+        }
     }
-    fn is_test_unit(&self, _unit: &SemanticUnit) -> bool {
-        todo!()
+
+    fn is_test_unit(&self, unit: &SemanticUnit) -> bool {
+        match self {
+            Self::BraceFamily(e) => e.is_test_unit(unit),
+            Self::Python(e) => e.is_test_unit(unit),
+        }
     }
-    fn has_assertion(&self, _text: &str) -> bool {
-        todo!()
+
+    fn has_assertion(&self, text: &str) -> bool {
+        match self {
+            Self::BraceFamily(e) => e.has_assertion(text),
+            Self::Python(e) => e.has_assertion(text),
+        }
     }
-    fn imported_modules(&self, _text: &str) -> Vec<String> {
-        todo!()
+
+    fn imported_modules(&self, text: &str) -> Vec<String> {
+        match self {
+            Self::BraceFamily(e) => e.imported_modules(text),
+            Self::Python(e) => e.imported_modules(text),
+        }
     }
-    fn is_skipped_test(&self, _text: &str) -> bool {
-        todo!()
+
+    fn is_skipped_test(&self, text: &str) -> bool {
+        match self {
+            Self::BraceFamily(e) => e.is_skipped_test(text),
+            Self::Python(e) => e.is_skipped_test(text),
+        }
     }
-    fn skipped_scopes(&self, _file_text: &str) -> Vec<(u32, u32)> {
-        todo!()
+
+    fn skipped_scopes(&self, file_text: &str) -> Vec<(u32, u32)> {
+        match self {
+            Self::BraceFamily(e) => e.skipped_scopes(file_text),
+            Self::Python(e) => e.skipped_scopes(file_text),
+        }
     }
 }
 
