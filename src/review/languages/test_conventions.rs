@@ -357,8 +357,13 @@ const JAVA_ASSERTION_CLASSES: &[&str] = &["Assert.", "Assertions."];
 const JS_ASSERTION_MARKS: &[&str] = &["expect(", "expect.", "assert(", "assert."];
 
 /// C / C++ assertion marks (REQ-T16 b): Catch2's `REQUIRE`/`CHECK` (and their `_FALSE`/`_THROWS` forms) and
-/// GoogleTest's `EXPECT_*` and `ASSERT_*`.
+/// GoogleTest's `EXPECT_*` and `ASSERT_*`. A mark names a family of macros: what follows it must continue the
+/// family (`_`, or anything after a mark that already ends in `_`) or end the word (`CHECK(`), so `CHECKSUM(`
+/// and `REQUIREMENTS(` are no assertions ([`cpp_mark_matches`]).
 const CPP_ASSERTION_MARKS: &[&str] = &["REQUIRE", "CHECK", "EXPECT_", "ASSERT_"];
+
+/// The character that continues a C / C++ assertion family after its mark (`CHECK_FALSE`, `REQUIRE_THROWS_AS`).
+const CPP_FAMILY_SEPARATOR: char = '_';
 
 /// Callees that open a JavaScript / TypeScript test unit (REQ-T16 a): Jest's, Vitest's and Mocha's `it`, `test`
 /// and `describe`, their skip forms ([`JS_SKIP_CALLEES`]) and their parameterized `.each` forms.
@@ -453,7 +458,9 @@ const PYTHON_TEST_DIRS: &[&str] = &[PYTHON_TEST_DIR];
 /// subdirectory.
 const PYTHON_CANDIDATE_TEST_DIRS: &[&str] = &[PYTHON_TEST_DIR, "tests/unit"];
 
-/// The exact name of a pytest test function (REQ-T16 a), besides the [`PYTHON_TEST_FUNCTION_PREFIX`] names.
+/// The exact name of a pytest test function (REQ-T16 a), besides the [`PYTHON_TEST_FUNCTION_PREFIX`] names. The
+/// contract names `def test_*`; `def test()` is accepted too, deliberately, because pytest's default
+/// `python_functions = "test"` collects it as a test.
 const PYTHON_TEST_FUNCTION_NAME: &str = "test";
 
 /// The prefix of a pytest / unittest test function or method name (REQ-T16 a): `def test_*`.
@@ -643,9 +650,9 @@ const PYTHON_NAME_MARKS: &[NameMark] = &[TEST_PREFIX, TEST_SUFFIX];
 /// Go's file-name mark (REQ-T02).
 const GO_NAME_MARKS: &[NameMark] = &[TEST_SUFFIX];
 
-/// Java's class-name marks, in the order a test name is stripped (REQ-T02). Stripping does not re-check the
-/// uppercase rule of [`JAVA_TEST_PREFIX`]: a path that is a test by its directory alone (`src/test/Testimony.java`)
-/// still loses a leading `Test`.
+/// Java's class-name marks, in the order a test name is stripped (REQ-T02). The [`JAVA_TEST_PREFIX`] mark counts
+/// only when an uppercase letter follows it, when classifying and when stripping alike: a file that is a test by
+/// its directory alone (`src/test/Testimony.java`) keeps its whole name as its base name.
 const JAVA_NAME_MARKS: &[NameMark] = &[
     JAVA_UNDERSCORE_TEST_SUFFIX,
     JAVA_TEST_SUFFIX,
@@ -778,11 +785,7 @@ impl TestLanguage {
                     .find_map(|mark| name.strip_suffix(mark))
                     .unwrap_or(name)
             }
-            _ => self
-                .name_marks()
-                .iter()
-                .find_map(|mark| mark.strip(parts.stem))
-                .unwrap_or(parts.stem),
+            _ => self.strip_name_mark(parts.stem).unwrap_or(parts.stem),
         };
         if base.is_empty() {
             None
@@ -933,7 +936,9 @@ impl TestLanguage {
             TestLanguage::JavaScript | TestLanguage::TypeScript => {
                 has_any_mark(&view, JS_ASSERTION_MARKS, false)
             }
-            TestLanguage::C | TestLanguage::Cpp => has_any_mark(&view, CPP_ASSERTION_MARKS, false),
+            TestLanguage::C | TestLanguage::Cpp => CPP_ASSERTION_MARKS
+                .iter()
+                .any(|mark| cpp_mark_matches(&view, mark)),
         }
     }
 
@@ -1075,23 +1080,30 @@ impl TestLanguage {
         self.has_name_mark(file)
     }
 
-    /// Whether the file name carries this language's test-name mark (REQ-T01). A Java `Test` prefix counts only
-    /// when an uppercase letter follows it (`TestLuhn`, not `Testimony`). O(n) in the name.
+    /// Whether the file name carries this language's test-name mark (REQ-T01). O(n) in the name.
     fn has_name_mark(self, file: &str) -> bool {
         let Some(parts) = split_path(file) else {
             return false;
         };
         match self {
             TestLanguage::JavaScript | TestLanguage::TypeScript => holds_js_name_mark(file),
-            TestLanguage::Java => JAVA_NAME_MARKS.iter().any(|mark| {
-                mark.strip(parts.stem)
-                    .is_some_and(|rest| mark.is_suffix() || starts_with_uppercase(rest))
-            }),
-            _ => self
-                .name_marks()
-                .iter()
-                .any(|mark| mark.strip(parts.stem).is_some()),
+            _ => self.strip_name_mark(parts.stem).is_some(),
         }
+    }
+
+    /// The module name `stem` carries under the first of this language's [`Self::name_marks`] it holds. A Java
+    /// `Test` prefix counts only when an uppercase letter follows it (`TestLuhn` gives `Luhn`, `Testimony` holds no
+    /// mark), so classification and stripping follow one rule.
+    ///
+    /// # Returns
+    ///
+    /// The stripped name, or `None` when `stem` carries no mark. O(m·k) for k marks of length m.
+    fn strip_name_mark(self, stem: &str) -> Option<&str> {
+        self.name_marks().iter().find_map(|mark| {
+            mark.strip(stem).filter(|rest| {
+                self != TestLanguage::Java || mark.is_suffix() || starts_with_uppercase(rest)
+            })
+        })
     }
 }
 
@@ -1370,6 +1382,25 @@ fn js_is_test_unit(view: &str) -> bool {
 fn cpp_is_test_unit(view: &str) -> bool {
     read_callee(view).is_some_and(|callee| {
         CATCH2_TEST_CALLEES.contains(&callee) || GTEST_TEST_CALLEES.contains(&callee)
+    })
+}
+
+/// Whether the C / C++ assertion `mark` occurs in `view` as a macro of its family: at the left boundary of
+/// [`mark_matches`], and followed by [`CPP_FAMILY_SEPARATOR`], by a non-identifier character or by nothing, unless
+/// the mark itself ends with the separator (`EXPECT_` is followed by `EQ`). O(n) in the view.
+fn cpp_mark_matches(view: &str, mark: &str) -> bool {
+    if mark.is_empty() {
+        return false;
+    }
+    let open_family = mark.ends_with(CPP_FAMILY_SEPARATOR);
+    view.match_indices(mark).any(|(idx, _)| {
+        let after = idx.saturating_add(mark.len());
+        before_boundary(view, idx)
+            && (open_family
+                || is_word_boundary_after(view, after)
+                || view
+                    .get(after..)
+                    .is_some_and(|rest| rest.starts_with(CPP_FAMILY_SEPARATOR)))
     })
 }
 
