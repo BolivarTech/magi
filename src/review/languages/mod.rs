@@ -2543,4 +2543,46 @@ void a() {
             }
         }
     }
+
+    #[test]
+    fn a_java_test_by_directory_without_a_name_mark_keeps_its_whole_name() {
+        // REQ-T02: `Test` is a mark only when an uppercase letter follows it, so a file that is a test by its
+        // directory alone keeps its whole name as its base name; `TestLuhn` still gives `Luhn`.
+        let reg = LanguageRegistry::new();
+        let java = reg.get("Foo.java").expect("java");
+        for (path, base) in [
+            ("src/test/Testimony.java", Some("Testimony")),
+            ("src/test/java/a/Testimony.java", Some("Testimony")),
+            ("src/test/TestLuhn.java", Some("Luhn")),
+            ("src/test/LuhnTest.java", Some("Luhn")),
+        ] {
+            assert_eq!(java.test_base_name(path).as_deref(), base, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_cpp_assertion_mark_is_not_the_start_of_another_word() {
+        // REQ-T16 b: `CHECK` and `REQUIRE` cover their own family (`CHECK_FALSE(`, `REQUIRE_THROWS(`), never another
+        // uppercase word that starts with them (`CHECKSUM(`, `REQUIREMENTS(`).
+        let reg = LanguageRegistry::new();
+        for path in ["main.cc", "main.c"] {
+            let ex = reg.get(path).expect("known");
+            for (body, asserts) in [
+                ("CHECKSUM(buf);", false),
+                ("REQUIREMENTS(spec);", false),
+                ("CHECKED(x);", false),
+                ("CHECK(f() == 1);", true),
+                ("CHECK (f() == 1);", true),
+                ("CHECK_FALSE(f());", true),
+                ("REQUIRE(f() == 1);", true),
+                ("REQUIRE_THROWS(f());", true),
+                ("REQUIRE_THROWS_AS(f(), E);", true),
+                ("EXPECT_EQ(f(), 1);", true),
+                ("ASSERT_TRUE(f());", true),
+            ] {
+                let text = format!("TEST_CASE(\"a\") {{\n  {body}\n}}\n");
+                assert_eq!(ex.has_assertion(&text), asserts, "{path}: {body}");
+            }
+        }
+    }
 }
