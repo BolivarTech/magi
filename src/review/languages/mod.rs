@@ -2417,4 +2417,38 @@ void a() {
             assert_eq!(java.has_assertion(text), asserts, "{text}");
         }
     }
+
+    #[test]
+    fn a_one_line_dotted_test_call_is_a_function_unit_not_filler() {
+        // U19: a one-line call whose callee carries a dot (`it.skip`, `test.skip`) is a Function unit like its
+        // multi-line form, never the TopLevel filler; the skip tests read the callee from the content, which the
+        // filler also holds, so only the unit kind tells the two apart.
+        let reg = LanguageRegistry::new();
+        let multi = "it.skip('a', () => {
+  expect(pay(1)).toBe(2);
+});
+";
+        for path in ["bar.test.ts", "bar.test.js"] {
+            let ex = reg.get(path).expect("known");
+            let kinds = |src: &str| -> Vec<UnitKind> {
+                ex.extract_units(src, path, ChangedLines::All)
+                    .into_iter()
+                    .map(|u| u.kind)
+                    .collect()
+            };
+            assert_eq!(
+                kinds(multi),
+                vec![UnitKind::Function],
+                "{path}: fixture, the multi-line form"
+            );
+            for src in [
+                "test.skip('t', () => expect(pay(1)).toBe(2));
+",
+                "it.skip('a', () => { expect(pay(1)).toBe(2); });
+",
+            ] {
+                assert_eq!(kinds(src), kinds(multi), "{path}: {src}");
+            }
+        }
+    }
 }
