@@ -353,6 +353,12 @@ impl BraceFamilyExtractor {
     fn test_language(&self) -> Option<TestLanguage> {
         TestLanguage::from_language_id(&self.language)
     }
+
+    /// The lexical rules this extractor scans its language with, for a code-only view of a text
+    /// that agrees with the extractor's own reading. O(1).
+    pub(crate) fn lexical_rules(&self) -> &LexicalRules {
+        &self.lexical_rules
+    }
 }
 
 /// The members found in a block's body, `open` being the 0-based line of the block's opening

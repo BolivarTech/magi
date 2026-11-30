@@ -7,11 +7,25 @@
 //! Built once per review, before the planner runs. Deterministic: no model, embedder or network is
 //! involved (REQ-T05). Anything the search cannot resolve leaves the unit
 //! [`UnitTestState::Undetermined`], never [`UnitTestState::Untested`] (REQ-T14c).
+//!
+//! Everything the search builds lives in vectors created once per review and freed together when
+//! [`TestAssociation::associate`] returns (DD3): files, test units and relations refer to each
+//! other by index, never by a reference into a vector that still grows.
 
-use super::index::LexicalIndex;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::batching::{hunk_ranges, is_hunk_header};
+use super::context::file_extension;
+use super::filter::content_verdict;
+use super::index::{definition_units, LexicalIndex};
 use super::input::ReviewFile;
-use super::languages::{LanguageRegistry, SemanticUnit};
-use super::source::ContentSource;
+use super::languages::{
+    ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry, SemanticUnit, TestPathRole,
+    UnitKind,
+};
+use super::rag::MAX_CALLERS_PER_NAME;
+use super::source::{ContentSource, Face};
+use super::window::estimate_tokens;
 
 /// The search outcome for one changed unit (REQ-T14c, T16b, T16d).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,34 +63,149 @@ pub struct AssociatedTest {
     pub label: String,
     /// First and last line of the test unit.
     pub lines: (u32, u32),
-    /// The side the test was read from (the side of the unit it is associated with).
+    /// The side the test was read from (the side of the unit it is associated with): a test read
+    /// with `read_old` is fetched, deduplicated and delivered on the old side, never mixed with a
+    /// new-side test of the same path and lines.
     pub old_side: bool,
     /// Whether the test is in the range (reviewed as code) or not.
     pub changed: bool,
-    /// `"test:"` followed by the shape of `review_rag::companion_key`, distinct between sides.
+    /// `"test:"` followed by the shape of `review_rag::companion_key` (length-prefixed file, `old:`
+    /// marker for the old side, `first-last`): a namespace distinct from unit keys, and distinct
+    /// between the two sides of one path and range.
     pub companion_key: String,
 }
 
-/// The association of every changed unit of a review with its tests (DD3: built once, freed together).
+/// The association of every changed unit of a review with its tests (DD3: built once, freed
+/// together).
 pub struct TestAssociation {
-    _private: (),
+    /// The units `associate` was given, in that order.
+    units: Vec<UnitKey>,
+    /// Each unit's position in `units`.
+    lookup: BTreeMap<UnitKey, usize>,
+    /// By unit position, its associated tests in the order of REQ-T10b.
+    tests: Vec<Vec<AssociatedTest>>,
+    /// By unit position, its state.
+    states: Vec<UnitTestState>,
+    /// By range file, its changed test units `(first, last, anchor unit)`, sorted by line.
+    anchors: BTreeMap<String, Vec<(u32, u32, Option<usize>)>>,
 }
 
-/// Maximum associated tests delivered per unit as context (REQ-T10). Starting point, not a measurement.
+/// Maximum associated tests delivered per unit as context (REQ-T10). Starting point, not a
+/// measurement.
 pub const MAX_TESTS_PER_UNIT: usize = 3;
 
-/// REQ-T15 (c): candidate-path reads per review. Starting point, not a measurement.
-pub const MAX_CANDIDATE_READS: usize = 512;
+/// REQ-T15 (c): candidate-path reads per review; every `read`/`read_old` call on a candidate path
+/// counts, whether the file exists or not. Starting point, not a measurement: a review of hundreds
+/// of files with a few candidates each. Reaching it leaves the units later in `changed_units`
+/// order Undetermined (no line, no test context): about 100 to 170 code files, by language,
+/// already pass it (three to five candidate paths each). Declared, not reported to the user (no
+/// new telemetry).
+const MAX_CANDIDATE_READS: usize = 512;
 
-/// Relations (test unit, code unit) stored per review. Starting point, not a measurement.
-pub const MAX_ASSOCIATIONS: usize = 16_384;
+/// Relations (test unit, code unit) `associate` stores per review. Relations are not bounded by
+/// the candidate bytes alone (one test unit can call several units, and a hostile range can
+/// multiply them), so this caps the memory of the association. Reaching it ends the search: every
+/// unit not yet resolved is Undetermined (REQ-T15 d), and one already Tested keeps that state with
+/// the tests stored so far. Declared limit: one heavily tested unit can take most of the budget
+/// and leave units later in `changed_units` order Undetermined; that is the safe side (silence,
+/// never a false "no test"). Starting point, not a measurement (~16 k relations of a few hundred
+/// bytes each: a few MiB).
+const MAX_ASSOCIATIONS: usize = 16_384;
 
-/// REQ-T15 (c): bytes returned by candidate reads per review, cumulative. Starting point.
-pub const MAX_CANDIDATE_BYTES: usize = 4 * 1024 * 1024;
+/// REQ-T15 (c): bytes returned by candidate reads per review, cumulative. Starting point, not a
+/// measurement.
+const MAX_CANDIDATE_BYTES: usize = 4 * 1024 * 1024;
+
+/// The prefix of a test's companion key, a namespace apart from the keys of containing units.
+const TEST_KEY_PREFIX: &str = "test:";
+
+/// The marker of an old-side companion key, as in `review_rag::companion_key`.
+const OLD_SIDE_KEY_MARKER: &str = "old:";
+
+/// The openers of an attribute or decorator line read by [`MarkRuns`]: Rust `#[`, and `@` for
+/// Python decorators and Java or TypeScript annotations.
+const MARK_LINE_OPENERS: [&str; 2] = ["#[", "@"];
+
+/// The extensions of a C or C++ header: a header and an implementation with the same base name
+/// are one module, never an ambiguity.
+const HEADER_EXTENSIONS: [&str; 4] = ["h", "hh", "hpp", "hxx"];
+
+/// Language ids that share modules across extensions, mapped to one group: a C++ test includes a
+/// C header, a TypeScript test imports a JavaScript module.
+const LANGUAGE_GROUPS: [(&str, &str); 4] = [
+    ("c", "c"),
+    ("cpp", "c"),
+    ("javascript", "js"),
+    ("typescript", "js"),
+];
+
+/// The prefix of a relative import, resolved against the test's folder only.
+const RELATIVE_CURRENT: &str = "./";
+
+/// The prefix of a relative import one folder up.
+const RELATIVE_PARENT: &str = "../";
 
 impl TestAssociation {
     /// Associates the changed units with their tests. Never fails (REQ-T07): anything it cannot
     /// resolve leaves the unit [`UnitTestState::Undetermined`].
+    ///
+    /// Four routes, summed without duplicates:
+    ///
+    /// * **Pairs of range files** (REQ-T02, T02b, T02c, T03): a test file pairs with a code file by
+    ///   its exact base name ([`LanguageExtractor::test_base_name`]), by an import or include that
+    ///   resolves to it (a relative import against the test's folder only; any other by suffix,
+    ///   cutting segments from the right), or by being the same file. Within a pair each test unit
+    ///   associates only with the units it calls (an identifier followed by `(`, read on the
+    ///   code-only view); the common-name cut does not apply, since the name resolves in one file.
+    ///   The one exception is a test unit of the code file itself that calls none of its code
+    ///   units: it associates with the whole file (T-S33). A base name or a module that resolves to
+    ///   two files pairs with neither and leaves both files' units Undetermined; a C or C++ header
+    ///   and its implementation with the same base name are one module. A compound prefix
+    ///   (`test_audit_fidelity` → `audit`) only ever pairs when the test imports that module, which
+    ///   the import route already pairs, so it adds nothing of its own.
+    /// * **Reference** (REQ-T04): a test unit of a range file that calls a changed unit, found
+    ///   through the lexical index. A name is common, and then associates nothing by reference and
+    ///   leaves its unit Undetermined (never Untested, T-S25), when more than
+    ///   [`MAX_CALLERS_PER_NAME`] units name it outside test files and test units (D1); the count
+    ///   is read from the index once per distinct name and memorized.
+    /// * **Candidate paths** (REQ-T15, D2): the conventional test paths of each unit's code file
+    ///   ([`LanguageExtractor::candidate_test_paths`]), in `changed_units` order and then path
+    ///   order, each `(path, side)` read at most once per review, from the unit's side (`read` or
+    ///   `read_old`) with no fallback to the other side. A candidate that is a range file is no
+    ///   candidate: it is skipped before reading and associated as a range file. A candidate pairs
+    ///   only with its code file (the index covers range files only). A path `readable` refuses, a
+    ///   read that fails (`Err` of any kind: a directory, a refused link, `TooLarge`), bytes the
+    ///   filter's content verdict leaves out, or a path shared by two code files of the range that
+    ///   exists (`Ok(Some)`) leave the unit Undetermined; `Ok(None)` is a complete answer ("does not
+    ///   exist on that side"), so a shared path that does not exist is no ambiguity. Every
+    ///   implementation of [`ContentSource`] must keep that contract.
+    /// * **Caps** (REQ-T15 c/d): at most `MAX_CANDIDATE_READS` candidate reads and
+    ///   `MAX_CANDIDATE_BYTES` candidate bytes per review (the read that would pass the byte cap
+    ///   is discarded whole), and at most `MAX_ASSOCIATIONS` relations. Past a cap nothing more
+    ///   is read or stored, and every unit not yet Tested is Undetermined. The memory peak of the
+    ///   reads is `MAX_CANDIDATE_BYTES` plus one file under the source's per-file cap.
+    ///
+    /// A range file is identified by [`ReviewFile::path`], its new path; a rename's old path is
+    /// never used. Every candidate read and not associated (left out, over a cap, or holding no
+    /// test of its pair) is released from the source on its side once the search ends, by a guard
+    /// that also runs on unwinding; a candidate that associates stays held for delivery.
+    ///
+    /// Complexity: O(u·c + t + B) for u changed units, c candidate paths per code file (a constant
+    /// of the language), t index occurrences of the changed names, and B the bytes of the range
+    /// files and candidates read; at most `MAX_CANDIDATE_READS` path reads per review (PM-S-6).
+    ///
+    /// # Arguments
+    ///
+    /// * `files` - The files of the range, after the filter.
+    /// * `changed_units` - The changed units, in range order.
+    /// * `index` - The lexical index of the range files.
+    /// * `source` - The review's content source.
+    /// * `registry` - The language extractors.
+    /// * `readable` - The filter's path rules for a candidate path (REQ-T15 b).
+    ///
+    /// # Returns
+    ///
+    /// The association; a unit's state and tests through [`Self::state`] and [`Self::tests_of`].
     pub fn associate(
         files: &[ReviewFile],
         changed_units: &[UnitKey],
@@ -85,44 +214,1122 @@ impl TestAssociation {
         registry: &LanguageRegistry,
         readable: &dyn Fn(&str) -> bool,
     ) -> Self {
-        let _ = (files, changed_units, index, source, registry, readable);
-        todo!()
+        let mut search = Search::new(changed_units, index, source, registry, readable);
+        search.load_range(files);
+        search.resolve_names();
+        search.pair_range();
+        search.by_reference();
+        search.by_candidates();
+        search.finish()
     }
 
     /// An association that knows no unit: every state is `Undetermined`.
     pub fn empty() -> Self {
-        todo!()
+        Self {
+            units: Vec::new(),
+            lookup: BTreeMap::new(),
+            tests: Vec::new(),
+            states: Vec::new(),
+            anchors: BTreeMap::new(),
+        }
     }
 
-    /// The `changed_units` `associate` was given, in that order.
+    /// The `changed_units` `associate` was given, in that order (empty for [`Self::empty`]).
     pub fn changed_units(&self) -> &[UnitKey] {
-        todo!()
+        &self.units
     }
 
-    /// The state of a unit; a unit `associate` was not given is `Undetermined`.
+    /// The state of a unit. A unit `associate` was not given (every unit, for [`Self::empty`]) is
+    /// Undetermined, never Untested. O(log u).
     pub fn state(&self, unit: &UnitKey) -> UnitTestState {
-        let _ = unit;
-        todo!()
+        self.lookup
+            .get(unit)
+            .and_then(|&i| self.states.get(i))
+            .copied()
+            .unwrap_or(UnitTestState::Undetermined)
     }
 
-    /// Every associated test of a unit, uncapped, in the order of REQ-T10b.
+    /// Every associated test of a unit, uncapped by the delivery caps, in the order of REQ-T10b:
+    /// changed first, then unchanged; within each group the smaller token cost first; at equal
+    /// cost, range order (the test file's place among the range files, then its first line; an
+    /// unchanged test read at a candidate path goes after every range file, in read order). When
+    /// `MAX_ASSOCIATIONS` ended the search the list holds the tests stored so far. Empty for a
+    /// unit `associate` was not given. O(log u).
     pub fn tests_of(&self, unit: &UnitKey) -> &[AssociatedTest] {
-        let _ = unit;
-        todo!()
+        self.lookup
+            .get(unit)
+            .and_then(|&i| self.tests.get(i))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
-    /// The first associated unit, in range order, of the changed test unit a range intersects.
+    /// The first associated unit, in range order, of the changed test unit a planned range
+    /// intersects (REQ-T06).
+    ///
+    /// `test_lines` is a query, not a key: the new-side range of a planned item (a hunk, a whole
+    /// file or a unit of a split file). It resolves through the changed test units of `test_file`
+    /// (range files only, new side) whose lines intersect it: the first in line order that has an
+    /// anchor gives the answer. A range that intersects no test unit, a file with no changed test
+    /// unit, or a range with no new-side lines (`first > last`, a pure deletion) gives `None`.
+    /// O(log t + k) for t changed test units of the file and k of them intersected.
     pub fn anchor_of(&self, test_file: &str, test_lines: (u32, u32)) -> Option<&UnitKey> {
-        let _ = (test_file, test_lines);
-        todo!()
+        let (first, last) = test_lines;
+        if first > last {
+            return None;
+        }
+        let tests = self.anchors.get(test_file)?;
+        let from = tests.partition_point(|&(_, end, _)| end < first);
+        tests
+            .iter()
+            .skip(from)
+            .take_while(|&&(start, _, _)| start <= last)
+            .find_map(|&(_, _, anchor)| anchor)
+            .and_then(|i| self.units.get(i))
     }
 }
 
-/// The text a skip mark and an assertion are read from: the unit text preceded by the contiguous
-/// attribute or decorator lines right above it.
-pub fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
-    let _ = (file_text, unit);
-    todo!()
+/// For each line of a file, the first line of the attribute or decorator run right above it.
+///
+/// A run is a sequence of contiguous lines that open with one of [`MARK_LINE_OPENERS`] (on the
+/// code-only view, after leading spaces), crossing blank lines and lines that are only comment;
+/// any other line ends it. Computed once per file, O(F); each lookup is O(1).
+struct MarkRuns {
+    /// By line − 1, the first line of the run above it, or the line itself when there is none.
+    first: Vec<u32>,
+}
+
+impl MarkRuns {
+    /// The runs of a file, from its code-only view. O(bytes of `view`).
+    fn new(view: &str) -> Self {
+        let mut first = Vec::new();
+        let mut run: Option<u32> = None;
+        for (idx, line) in view.split('\n').enumerate() {
+            let number = u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX);
+            first.push(run.unwrap_or(number));
+            let code = line.trim();
+            if MARK_LINE_OPENERS.iter().any(|o| code.starts_with(o)) {
+                run.get_or_insert(number);
+            } else if !code.is_empty() {
+                run = None;
+            }
+        }
+        Self { first }
+    }
+
+    /// The text a skip mark and an assertion are read from: `unit`'s text preceded by the run of
+    /// attribute or decorator lines right above its first line. O(length of the result).
+    fn text(&self, file_text: &str, line_starts: &[usize], unit: &SemanticUnit) -> String {
+        let start = unit.start_line;
+        let first = self
+            .first
+            .get(start.saturating_sub(1) as usize)
+            .copied()
+            .unwrap_or(start);
+        let byte = |line: u32| line_starts.get(line.saturating_sub(1) as usize).copied();
+        let prefix = match (byte(first), byte(start)) {
+            (Some(a), Some(b)) if a < b => file_text.get(a..b).unwrap_or(""),
+            _ => "",
+        };
+        let mut text = String::with_capacity(prefix.len().saturating_add(unit.content.len()));
+        text.push_str(prefix);
+        text.push_str(&unit.content);
+        text
+    }
+}
+
+/// The byte offset where each line of `text` starts, plus `text.len()` as a sentinel. O(bytes).
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(at, _)| at.saturating_add(1)));
+    if starts.last() != Some(&text.len()) {
+        starts.push(text.len());
+    }
+    starts
+}
+
+/// The text a skip mark and an assertion are read from: `unit`'s text preceded by the attribute
+/// or decorator lines right above it ([`MarkRuns`]), the file read with the extractor of
+/// `unit.file` (raw when it has none). Builds the runs of the whole file: for one unit only.
+#[cfg(test)]
+fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
+    let view = LanguageRegistry::new()
+        .get(&unit.file)
+        .map_or_else(|| file_text.to_string(), |e| e.code_only_view(file_text));
+    MarkRuns::new(&view).text(file_text, &line_starts(file_text), unit)
+}
+
+/// Whether `view` calls `name`: the whole identifier, not preceded by an identifier character,
+/// immediately followed by `(` (also `.name(`). O(bytes of `view`).
+fn calls(view: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    view.match_indices(name).any(|(at, _)| {
+        let before = view.get(..at).and_then(|s| s.chars().next_back());
+        let after = view
+            .get(at.saturating_add(name.len())..)
+            .and_then(|s| s.chars().next());
+        !before.is_some_and(ident) && after == Some('(')
+    })
+}
+
+/// The companion key of a test: [`TEST_KEY_PREFIX`] and the shape of `review_rag::companion_key`.
+fn companion_key(file: &str, old_side: bool, (first, last): (u32, u32)) -> String {
+    let side = if old_side { OLD_SIDE_KEY_MARKER } else { "" };
+    format!(
+        "{TEST_KEY_PREFIX}{}:{file}:{side}{first}-{last}",
+        file.len()
+    )
+}
+
+/// The module group of a language id ([`LANGUAGE_GROUPS`]), the id itself otherwise.
+fn language_group(id: &str) -> &str {
+    LANGUAGE_GROUPS
+        .iter()
+        .find(|(lang, _)| *lang == id)
+        .map_or(id, |(_, group)| group)
+}
+
+/// Whether `path` is a C or C++ header.
+fn is_header(path: &str) -> bool {
+    file_extension(path)
+        .is_some_and(|ext| HEADER_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// `path` without its last extension: `src/pkg/audit.py` gives `src/pkg/audit`.
+fn module_key(path: &str) -> &str {
+    match file_extension(path) {
+        Some(ext) => path
+            .get(..path.len().saturating_sub(ext.len().saturating_add(1)))
+            .unwrap_or(path),
+        None => path,
+    }
+}
+
+/// The last `/`-segment of a module key.
+fn last_segment(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
+}
+
+/// Joins a relative import to the folder of `test_path`, resolving `.` and `..`; `None` when it
+/// climbs above the root.
+fn resolve_relative(test_path: &str, module: &str) -> Option<String> {
+    let mut parts: Vec<&str> = test_path.split('/').collect();
+    parts.pop();
+    for segment in module.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// A test unit of a loaded file, with what its state needs.
+struct TestUnit {
+    /// Its label.
+    label: String,
+    /// Its first and last line.
+    lines: (u32, u32),
+    /// The token cost of its text (REQ-T10b).
+    cost: usize,
+    /// Whether its mark text holds an assertion (REQ-T16 b).
+    assertion: bool,
+    /// Whether it is marked skipped, by itself or by an enclosing scope (REQ-T16d).
+    skipped: bool,
+    /// Whether a hunk of the range touches it (every unit, for a file reviewed whole).
+    changed: bool,
+}
+
+/// A named top-level unit of a range file, for the common-name count.
+struct Span {
+    /// Its first and last line.
+    lines: (u32, u32),
+    /// Its name.
+    name: String,
+    /// Whether it is a test unit.
+    test: bool,
+}
+
+/// A file whose test units may associate: a range file (new side) or a candidate read.
+struct TestFile {
+    /// Its path.
+    path: String,
+    /// Its code-only view.
+    view: String,
+    /// Byte offsets of its lines ([`line_starts`]).
+    starts: Vec<usize>,
+    /// Its test units, sorted by line.
+    tests: Vec<TestUnit>,
+    /// The side it was read from.
+    old_side: bool,
+    /// Whether it is a range file.
+    changed: bool,
+}
+
+impl TestFile {
+    /// Loads `text`: its code-only view, its test units with their marks, and its named top-level
+    /// units. O(bytes of `text`).
+    ///
+    /// # Arguments
+    ///
+    /// * `extractor` - The file's extractor.
+    /// * `path` - The file's path.
+    /// * `text` - Its content.
+    /// * `hunks` - The new-side ranges the range changes, `None` for a file reviewed whole.
+    /// * `old_side` - The side it was read from.
+    /// * `changed` - Whether it is a range file.
+    /// * `with_tests` - Whether its test units count (not for test infrastructure).
+    fn load(
+        extractor: &ExtractorKind,
+        path: &str,
+        text: &str,
+        hunks: Option<&[(u32, u32)]>,
+        (old_side, changed, with_tests): (bool, bool, bool),
+    ) -> (Self, Vec<Span>) {
+        let units = extractor.extract_units(text, path, ChangedLines::All);
+        let view = extractor.code_only_view(text);
+        let starts = line_starts(text);
+        let runs = MarkRuns::new(&view);
+        let mut scopes: Option<Vec<(u32, u32)>> = None;
+        let mut tests = Vec::new();
+        let mut spans = Vec::new();
+        for unit in &units {
+            let test = extractor.is_test_unit(unit);
+            if unit.kind != UnitKind::TopLevel {
+                spans.push(Span {
+                    lines: (unit.start_line, unit.end_line),
+                    name: unit.name.clone(),
+                    test,
+                });
+            }
+            if !(test && with_tests) {
+                continue;
+            }
+            let lines = (unit.start_line, unit.end_line);
+            let mark = runs.text(text, &starts, unit);
+            let scoped = scopes
+                .get_or_insert_with(|| extractor.skipped_scopes(text))
+                .iter()
+                .any(|&(a, b)| (a..=b).contains(&lines.0));
+            tests.push(TestUnit {
+                label: unit.name.clone(),
+                lines,
+                cost: estimate_tokens(&unit.content),
+                assertion: extractor.has_assertion(&mark),
+                skipped: scoped || extractor.is_skipped_test(&mark),
+                changed: hunks
+                    .is_none_or(|hs| hs.iter().any(|&(a, b)| a <= lines.1 && lines.0 <= b)),
+            });
+        }
+        let file = Self {
+            path: path.to_string(),
+            view,
+            starts,
+            tests,
+            old_side,
+            changed,
+        };
+        (file, spans)
+    }
+
+    /// The code-only view of one of its test units.
+    fn view_of(&self, test: &TestUnit) -> &str {
+        let byte = |line: u32, next: bool| {
+            let at = if next { line } else { line.saturating_sub(1) };
+            self.starts.get(at as usize).copied()
+        };
+        match (byte(test.lines.0, false), byte(test.lines.1, true)) {
+            (Some(a), Some(b)) if a <= b => self.view.get(a..b).unwrap_or(""),
+            _ => "",
+        }
+    }
+
+    /// The position of the test unit that holds `line`, if any. O(log t).
+    fn test_at(&self, line: u32) -> Option<usize> {
+        let at = self.tests.partition_point(|t| t.lines.1 < line);
+        self.tests.get(at).filter(|t| t.lines.0 <= line).map(|_| at)
+    }
+}
+
+/// A range file of the review.
+struct RangeFile<'r> {
+    /// Its path (the new path of a rename).
+    path: String,
+    /// Its extractor, if its language has one.
+    extractor: Option<&'r ExtractorKind>,
+    /// Its role by its language's test convention.
+    role: TestPathRole,
+    /// Its new side, loaded; `None` when it has none (deleted) or no extractor.
+    file: Option<TestFile>,
+    /// Its named top-level units, sorted by line.
+    spans: Vec<Span>,
+    /// The modules its text imports (test files only).
+    imports: Vec<String>,
+    /// Its new-side text, kept until the unit names are resolved.
+    text: Option<String>,
+}
+
+/// What a candidate read gave, per `(path, side)`.
+#[derive(Clone, Copy)]
+enum Candidate {
+    /// The path does not exist on that side: a complete answer.
+    Absent,
+    /// The search through this path could not complete.
+    Incomplete,
+    /// Loaded and paired with its code file.
+    Loaded,
+}
+
+/// Releases, when dropped, every candidate read and not kept (also on unwinding), so nothing the
+/// search left out stays held against the source's total.
+struct ReleaseGuard<'s> {
+    /// The review's source.
+    source: &'s dyn ContentSource,
+    /// The candidates read, with whether a test of theirs was associated.
+    read: Vec<(Face, String, bool)>,
+}
+
+impl Drop for ReleaseGuard<'_> {
+    fn drop(&mut self) {
+        for (face, path, kept) in &self.read {
+            if !kept {
+                self.source.release(*face, path);
+            }
+        }
+    }
+}
+
+/// One stored relation of a unit with a test.
+struct Found {
+    /// The test.
+    test: AssociatedTest,
+    /// Its token cost.
+    cost: usize,
+    /// Its file's place: range files first, then candidates in read order.
+    origin: usize,
+    /// Whether it has an assertion.
+    assertion: bool,
+    /// Whether it is marked skipped.
+    skipped: bool,
+}
+
+/// The search of one review: the region every index points into (DD3).
+struct Search<'a> {
+    units: &'a [UnitKey],
+    index: &'a LexicalIndex,
+    source: &'a dyn ContentSource,
+    registry: &'a LanguageRegistry,
+    readable: &'a dyn Fn(&str) -> bool,
+    /// The range files, deduplicated, in range order.
+    range: Vec<RangeFile<'a>>,
+    /// Each range file's position.
+    range_pos: BTreeMap<String, usize>,
+    /// The candidate files loaded, in read order.
+    candidates: Vec<TestFile>,
+    /// What each `(path, side)` read gave.
+    memo: BTreeMap<(String, bool), Candidate>,
+    /// By unit, its name, when it resolves.
+    names: Vec<Option<String>>,
+    /// By unit, whether its search could not complete.
+    incomplete: Vec<bool>,
+    /// By unit, its relations.
+    found: Vec<Vec<Found>>,
+    /// Relations stored, by `(unit, origin, test position)`.
+    seen: BTreeSet<(usize, usize, usize)>,
+    /// The first unit each range test unit associates with, by `(range position, test position)`.
+    anchors: BTreeMap<(usize, usize), usize>,
+    /// The memorized common-name verdicts.
+    common: BTreeMap<String, bool>,
+    /// Whether [`MAX_ASSOCIATIONS`] ended the search.
+    full: bool,
+    /// Whether everything after this point is incomplete (a failed range read, an incomplete index).
+    all_incomplete: bool,
+    /// Candidate reads and bytes so far.
+    reads: usize,
+    bytes: usize,
+    /// Whether a read cap stopped candidate reading.
+    stopped: bool,
+    /// The candidates to release.
+    guard: ReleaseGuard<'a>,
+}
+
+impl<'a> Search<'a> {
+    fn new(
+        units: &'a [UnitKey],
+        index: &'a LexicalIndex,
+        source: &'a dyn ContentSource,
+        registry: &'a LanguageRegistry,
+        readable: &'a dyn Fn(&str) -> bool,
+    ) -> Self {
+        Self {
+            units,
+            index,
+            source,
+            registry,
+            readable,
+            range: Vec::new(),
+            range_pos: BTreeMap::new(),
+            candidates: Vec::new(),
+            memo: BTreeMap::new(),
+            names: vec![None; units.len()],
+            incomplete: vec![false; units.len()],
+            found: units.iter().map(|_| Vec::new()).collect(),
+            seen: BTreeSet::new(),
+            anchors: BTreeMap::new(),
+            common: BTreeMap::new(),
+            full: false,
+            all_incomplete: !index.callers_complete(),
+            reads: 0,
+            bytes: 0,
+            stopped: false,
+            guard: ReleaseGuard {
+                source,
+                read: Vec::new(),
+            },
+        }
+    }
+
+    /// Reads and loads each range file once, by its new path. A range file that cannot be read
+    /// makes the whole search incomplete.
+    fn load_range(&mut self, files: &[ReviewFile]) {
+        for review_file in files {
+            let path = review_file.path.as_str();
+            if self.range_pos.contains_key(path) {
+                continue;
+            }
+            let extractor = self.registry.get(path);
+            let role = extractor.map_or(TestPathRole::Code, |e| e.test_path_role(path));
+            let text = match self.source.read(path) {
+                Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                    Ok(text) => Some(text),
+                    Err(_) => {
+                        self.all_incomplete = true;
+                        None
+                    }
+                },
+                Ok(None) => None,
+                Err(_) => {
+                    self.all_incomplete = true;
+                    None
+                }
+            };
+            let hunks = review_file.diff.as_deref().map(new_side_hunks);
+            let (file, spans, imports) = match (extractor, text.as_deref()) {
+                (Some(e), Some(t)) => {
+                    let with_tests = role != TestPathRole::Infrastructure;
+                    let (file, spans) =
+                        TestFile::load(e, path, t, hunks.as_deref(), (false, true, with_tests));
+                    let imports = if role == TestPathRole::Test {
+                        e.imported_modules(t)
+                    } else {
+                        Vec::new()
+                    };
+                    (Some(file), spans, imports)
+                }
+                _ => (None, Vec::new(), Vec::new()),
+            };
+            self.range_pos.insert(path.to_string(), self.range.len());
+            self.range.push(RangeFile {
+                path: path.to_string(),
+                extractor,
+                role,
+                file,
+                spans,
+                imports,
+                text,
+            });
+        }
+    }
+
+    /// Resolves each unit's name: the narrowest named unit of its file, on its side, that holds
+    /// its first line. A unit with no name cannot be searched by call: it is incomplete.
+    fn resolve_names(&mut self) {
+        let mut defs: BTreeMap<(&str, bool), Vec<SemanticUnit>> = BTreeMap::new();
+        for (i, unit) in self.units.iter().enumerate() {
+            let file = unit.file.as_str();
+            let Some(extractor) = self.registry.get(file) else {
+                continue;
+            };
+            let (source, range, range_pos) = (self.source, &self.range, &self.range_pos);
+            defs.entry((file, unit.old_side)).or_insert_with(|| {
+                if unit.old_side {
+                    source
+                        .read_old(file)
+                        .ok()
+                        .flatten()
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .map_or_else(Vec::new, |t| definition_units(extractor, file, &t))
+                } else {
+                    range_pos
+                        .get(file)
+                        .and_then(|&p| range.get(p))
+                        .and_then(|r| r.text.as_deref())
+                        .map_or_else(Vec::new, |t| definition_units(extractor, file, t))
+                }
+            });
+            let line = unit.lines.0;
+            let name = defs.get(&(file, unit.old_side)).and_then(|units| {
+                units
+                    .iter()
+                    .filter(|u| (u.start_line..=u.end_line).contains(&line))
+                    .min_by_key(|u| u.end_line.saturating_sub(u.start_line))
+                    .map(|u| u.name.clone())
+            });
+            if let Some(slot) = self.names.get_mut(i) {
+                *slot = name;
+            }
+        }
+        for (name, flag) in self.names.iter().zip(self.incomplete.iter_mut()) {
+            if name.is_none() {
+                *flag = true;
+            }
+        }
+        for range_file in &mut self.range {
+            range_file.text = None;
+        }
+    }
+
+    /// The units of `file` on `old_side` whose name resolved, with their names.
+    fn units_of(&self, file: &str, old_side: bool) -> Vec<(usize, String)> {
+        self.units
+            .iter()
+            .zip(&self.names)
+            .enumerate()
+            .filter(|(_, (u, _))| u.file == file && u.old_side == old_side)
+            .filter_map(|(i, (_, n))| n.clone().map(|n| (i, n)))
+            .collect()
+    }
+
+    /// Marks every unit of the range file at `pos` incomplete (an ambiguous pair).
+    fn mark_file(&mut self, pos: usize) {
+        let Some(path) = self.range.get(pos).map(|r| r.path.clone()) else {
+            return;
+        };
+        for (unit, flag) in self.units.iter().zip(self.incomplete.iter_mut()) {
+            if unit.file == path {
+                *flag = true;
+            }
+        }
+    }
+
+    /// Stores the relation of unit `unit` with test `t` of `file` (at `origin`); `false` once
+    /// [`MAX_ASSOCIATIONS`] is reached.
+    fn add(&mut self, unit: usize, origin: usize, t: usize) -> bool {
+        if self.full {
+            return false;
+        }
+        if self.seen.contains(&(unit, origin, t)) {
+            return true;
+        }
+        if self.seen.len() >= MAX_ASSOCIATIONS {
+            self.full = true;
+            return false;
+        }
+        let file = match origin.checked_sub(self.range.len()) {
+            None => self.range.get(origin).and_then(|r| r.file.as_ref()),
+            Some(c) => self.candidates.get(c),
+        };
+        let Some(file) = file else {
+            return true;
+        };
+        let Some(test) = file.tests.get(t) else {
+            return true;
+        };
+        let found = Found {
+            test: AssociatedTest {
+                file: file.path.clone(),
+                label: test.label.clone(),
+                lines: test.lines,
+                old_side: file.old_side,
+                changed: file.changed,
+                companion_key: companion_key(&file.path, file.old_side, test.lines),
+            },
+            cost: test.cost,
+            origin,
+            assertion: test.assertion,
+            skipped: test.skipped,
+        };
+        let anchor = file.changed && test.changed;
+        if let Some(list) = self.found.get_mut(unit) {
+            list.push(found);
+        }
+        self.seen.insert((unit, origin, t));
+        if anchor {
+            let slot = self.anchors.entry((origin, t)).or_insert(unit);
+            *slot = (*slot).min(unit);
+        }
+        true
+    }
+
+    /// Associates the test units of `file` (at `origin`) with the units of `code` on `old_side`
+    /// that they call; with `whole_file`, a test unit that calls none of `code`'s named units
+    /// associates with all of them (REQ-T03). `false` once the relation cap is reached.
+    fn pair(&mut self, origin: usize, code: &str, old_side: bool, whole_file: bool) -> bool {
+        let units = self.units_of(code, old_side);
+        if units.is_empty() {
+            return true;
+        }
+        let file_names: Vec<String> = if whole_file {
+            self.range_pos
+                .get(code)
+                .and_then(|&p| self.range.get(p))
+                .map(|r| {
+                    r.spans
+                        .iter()
+                        .filter(|s| !s.test)
+                        .map(|s| s.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let calls_by_test: Vec<Vec<usize>> = {
+            let file = match origin.checked_sub(self.range.len()) {
+                None => self.range.get(origin).and_then(|r| r.file.as_ref()),
+                Some(c) => self.candidates.get(c),
+            };
+            let Some(file) = file else {
+                return true;
+            };
+            file.tests
+                .iter()
+                .map(|test| {
+                    let view = file.view_of(test);
+                    let called: Vec<usize> = units
+                        .iter()
+                        .filter(|(_, name)| calls(view, name))
+                        .map(|(i, _)| *i)
+                        .collect();
+                    if called.is_empty() && whole_file && !file_names.iter().any(|n| calls(view, n))
+                    {
+                        units.iter().map(|(i, _)| *i).collect()
+                    } else {
+                        called
+                    }
+                })
+                .collect()
+        };
+        for (t, called) in calls_by_test.into_iter().enumerate() {
+            for unit in called {
+                if !self.add(unit, origin, t) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// The range positions whose module key matches `module` (exactly, or as a `/`-suffix with
+    /// `exact` false), among the code files of `group`.
+    fn modules(&self, module: &str, group: &str, exact: bool) -> Vec<usize> {
+        let tail = last_segment(module);
+        self.range
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.role == TestPathRole::Code)
+            .filter(|(_, r)| {
+                r.extractor
+                    .is_some_and(|e| language_group(e.language_id()) == group)
+            })
+            .filter(|(_, r)| {
+                let key = module_key(&r.path);
+                last_segment(key) == tail
+                    && (key == module
+                        || (!exact
+                            && key.len() > module.len()
+                            && key.ends_with(module)
+                            && key
+                                .get(..key.len().saturating_sub(module.len()))
+                                .is_some_and(|head| head.ends_with('/'))))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Pairs the test file at `test` with the code files of `matches`, or, when they are two
+    /// modules (two files of the same role: two headers or two implementations), with none,
+    /// leaving their units incomplete. `false` once the relation cap is reached.
+    fn pair_module(&mut self, test: usize, matches: &[usize]) -> bool {
+        let headers = matches
+            .iter()
+            .filter(|&&m| self.range.get(m).is_some_and(|r| is_header(&r.path)))
+            .count();
+        if headers > 1 || matches.len().saturating_sub(headers) > 1 {
+            for &m in matches {
+                self.mark_file(m);
+            }
+            return true;
+        }
+        for &m in matches {
+            if m == test {
+                continue;
+            }
+            let Some(code) = self.range.get(m).map(|r| r.path.clone()) else {
+                continue;
+            };
+            if !self.pair(test, &code, false, false) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Pairs the range files: each with itself, each test file with its code file by base name
+    /// and by the modules it imports (REQ-T02, T02b, T02c, T03).
+    fn pair_range(&mut self) {
+        for pos in 0..self.range.len() {
+            let Some(range_file) = self.range.get(pos) else {
+                continue;
+            };
+            let Some(extractor) = range_file.extractor else {
+                continue;
+            };
+            if range_file.file.is_none() || range_file.role == TestPathRole::Infrastructure {
+                continue;
+            }
+            let path = range_file.path.clone();
+            let role = range_file.role;
+            let imports = range_file.imports.clone();
+            if !self.pair(pos, &path, false, true) {
+                return;
+            }
+            if role != TestPathRole::Test {
+                continue;
+            }
+            let group = language_group(extractor.language_id()).to_string();
+            if let Some(base) = extractor.test_base_name(&path) {
+                let matches = self.by_stem(&base, &group);
+                if !self.pair_module(pos, &matches) {
+                    return;
+                }
+            }
+            for module in &imports {
+                let matches = if module.starts_with(RELATIVE_CURRENT)
+                    || module.starts_with(RELATIVE_PARENT)
+                {
+                    resolve_relative(&path, module)
+                        .map(|key| self.modules(&key, &group, true))
+                        .unwrap_or_default()
+                } else {
+                    self.by_suffix(module, &group)
+                };
+                if !self.pair_module(pos, &matches) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The code files whose base name is `stem`.
+    fn by_stem(&self, stem: &str, group: &str) -> Vec<usize> {
+        self.range
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.role == TestPathRole::Code)
+            .filter(|(_, r)| {
+                r.extractor
+                    .is_some_and(|e| language_group(e.language_id()) == group)
+            })
+            .filter(|(_, r)| last_segment(module_key(&r.path)) == stem)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The code files a non-relative module resolves to: as a `/`-suffix of their module key,
+    /// cutting segments from the right until one matches.
+    fn by_suffix(&self, module: &str, group: &str) -> Vec<usize> {
+        let mut candidate = module;
+        loop {
+            let matches = self.modules(candidate, group, false);
+            if !matches.is_empty() {
+                return matches;
+            }
+            match candidate.rsplit_once('/') {
+                Some((head, _)) if !head.is_empty() => candidate = head,
+                _ => return Vec::new(),
+            }
+        }
+    }
+
+    /// Whether `name` is common: more than [`MAX_CALLERS_PER_NAME`] units name it outside test
+    /// files and test units, its definitions and same-named units aside (D1). Memorized per name;
+    /// O(occurrences of `name` · log s).
+    fn is_common(&mut self, name: &str) -> bool {
+        if let Some(&known) = self.common.get(name) {
+            return known;
+        }
+        let defined = self.index.definitions(name);
+        let mut callers: BTreeSet<(usize, u32)> = BTreeSet::new();
+        for (file, line) in self.index.occurrences(name) {
+            if defined
+                .iter()
+                .any(|(f, a, b)| f == file && (*a..=*b).contains(&line))
+            {
+                continue;
+            }
+            let Some(range_file) = self.range_pos.get(file).and_then(|&p| self.range.get(p)) else {
+                continue;
+            };
+            if range_file.role == TestPathRole::Test {
+                continue;
+            }
+            let at = range_file.spans.partition_point(|s| s.lines.1 < line);
+            let Some(span) = range_file.spans.get(at).filter(|s| s.lines.0 <= line) else {
+                continue;
+            };
+            if span.test || span.name == name {
+                continue;
+            }
+            let pos = self.range_pos.get(file).copied().unwrap_or(0);
+            callers.insert((pos, span.lines.0));
+            if callers.len() > MAX_CALLERS_PER_NAME {
+                break;
+            }
+        }
+        let common = callers.len() > MAX_CALLERS_PER_NAME;
+        self.common.insert(name.to_string(), common);
+        common
+    }
+
+    /// Associates by reference (REQ-T04): each new-side unit whose name is not common with the
+    /// range test units that call it.
+    fn by_reference(&mut self) {
+        for unit in 0..self.units.len() {
+            let Some(key) = self.units.get(unit) else {
+                continue;
+            };
+            if key.old_side {
+                continue;
+            }
+            let Some(name) = self.names.get(unit).cloned().flatten() else {
+                continue;
+            };
+            if self.is_common(&name) {
+                if let Some(flag) = self.incomplete.get_mut(unit) {
+                    *flag = true;
+                }
+                continue;
+            }
+            let places: Vec<(usize, usize)> = self
+                .index
+                .occurrences(&name)
+                .filter_map(|(file, line)| {
+                    let pos = *self.range_pos.get(file)?;
+                    let range_file = self.range.get(pos)?;
+                    if range_file.role == TestPathRole::Infrastructure {
+                        return None;
+                    }
+                    let tests = range_file.file.as_ref()?;
+                    let t = tests.test_at(line)?;
+                    let test = tests.tests.get(t)?;
+                    calls(tests.view_of(test), &name).then_some((pos, t))
+                })
+                .collect();
+            for (pos, t) in places {
+                if !self.add(unit, pos, t) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Reads the candidate paths of every unit, in `changed_units` order (REQ-T15, D2).
+    fn by_candidates(&mut self) {
+        let shared = self.shared_candidates();
+        for unit in 0..self.units.len() {
+            let Some(key) = self.units.get(unit) else {
+                continue;
+            };
+            let (file, old_side) = (key.file.clone(), key.old_side);
+            let paths = self
+                .registry
+                .get(&file)
+                .map(|e| e.candidate_test_paths(&file))
+                .unwrap_or_default();
+            if paths.is_empty() {
+                self.set_incomplete(unit);
+            }
+            for path in paths {
+                if self.range_pos.contains_key(&path) {
+                    continue;
+                }
+                let outcome = match self.memo.get(&(path.clone(), old_side)) {
+                    Some(&known) => known,
+                    None => {
+                        let ambiguous = shared.get(&path).is_some_and(|s| s.len() > 1);
+                        let outcome = self.read_candidate(&path, &file, old_side, ambiguous);
+                        self.memo.insert((path.clone(), old_side), outcome);
+                        outcome
+                    }
+                };
+                if matches!(outcome, Candidate::Incomplete) {
+                    self.set_incomplete(unit);
+                }
+                if self.full {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Marks unit `unit` incomplete.
+    fn set_incomplete(&mut self, unit: usize) {
+        if let Some(flag) = self.incomplete.get_mut(unit) {
+            *flag = true;
+        }
+    }
+
+    /// The candidate paths of the range's code files, with the files that produce each.
+    fn shared_candidates(&self) -> BTreeMap<String, BTreeSet<usize>> {
+        let mut shared: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (pos, range_file) in self.range.iter().enumerate() {
+            if range_file.role != TestPathRole::Code {
+                continue;
+            }
+            let Some(extractor) = range_file.extractor else {
+                continue;
+            };
+            for path in extractor.candidate_test_paths(&range_file.path) {
+                shared.entry(path).or_default().insert(pos);
+            }
+        }
+        shared
+    }
+
+    /// Reads one candidate path for the code file `code` on `old_side`, applying the filter's
+    /// path rules and content verdict, the caps, and the shared-path ambiguity; a loaded
+    /// candidate is paired with `code` at once.
+    fn read_candidate(
+        &mut self,
+        path: &str,
+        code: &str,
+        old_side: bool,
+        ambiguous: bool,
+    ) -> Candidate {
+        if self.stopped {
+            return Candidate::Incomplete;
+        }
+        if !(self.readable)(path) {
+            return Candidate::Incomplete;
+        }
+        if self.reads >= MAX_CANDIDATE_READS {
+            self.stopped = true;
+            return Candidate::Incomplete;
+        }
+        self.reads = self.reads.saturating_add(1);
+        let (face, read) = if old_side {
+            (Face::Old, self.source.read_old(path))
+        } else {
+            (Face::New, self.source.read(path))
+        };
+        let bytes = match read {
+            Err(_) => return Candidate::Incomplete,
+            Ok(None) => return Candidate::Absent,
+            Ok(Some(bytes)) => bytes,
+        };
+        let slot = self.guard.read.len();
+        self.guard.read.push((face, path.to_string(), false));
+        let total = self.bytes.saturating_add(bytes.len());
+        if total > MAX_CANDIDATE_BYTES {
+            self.stopped = true;
+            return Candidate::Incomplete;
+        }
+        self.bytes = total;
+        if ambiguous || content_verdict(path, [Some(&bytes), None]).is_some() {
+            return Candidate::Incomplete;
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Candidate::Incomplete;
+        };
+        let Some(extractor) = self.registry.get(path) else {
+            return Candidate::Loaded;
+        };
+        let (file, _) = TestFile::load(extractor, path, &text, None, (old_side, false, true));
+        drop(text);
+        let origin = self.range.len().saturating_add(self.candidates.len());
+        self.candidates.push(file);
+        let before = self.seen.len();
+        self.pair(origin, code, old_side, false);
+        if self.seen.len() > before {
+            if let Some(entry) = self.guard.read.get_mut(slot) {
+                entry.2 = true;
+            }
+        }
+        Candidate::Loaded
+    }
+
+    /// The association: each unit's tests sorted by REQ-T10b and its state.
+    fn finish(mut self) -> TestAssociation {
+        let mut lookup = BTreeMap::new();
+        let mut tests = Vec::with_capacity(self.units.len());
+        let mut states = Vec::with_capacity(self.units.len());
+        let found = std::mem::take(&mut self.found);
+        for (i, (mut list, incomplete)) in found.into_iter().zip(&self.incomplete).enumerate() {
+            list.sort_by_key(|f| (!f.test.changed, f.cost, f.origin, f.test.lines.0));
+            let incomplete = *incomplete || self.full || self.all_incomplete;
+            let state = if list.iter().any(|f| f.assertion && !f.skipped) {
+                UnitTestState::Tested
+            } else if incomplete {
+                UnitTestState::Undetermined
+            } else if list.iter().any(|f| !f.skipped) {
+                UnitTestState::NoAssertion
+            } else if !list.is_empty() {
+                UnitTestState::AllSkipped
+            } else {
+                UnitTestState::Untested
+            };
+            if let Some(unit) = self.units.get(i) {
+                lookup.entry(unit.clone()).or_insert(i);
+            }
+            tests.push(list.into_iter().map(|f| f.test).collect());
+            states.push(state);
+        }
+        let mut anchors: BTreeMap<String, Vec<(u32, u32, Option<usize>)>> = BTreeMap::new();
+        for (pos, range_file) in self.range.iter().enumerate() {
+            let Some(file) = range_file.file.as_ref() else {
+                continue;
+            };
+            let changed: Vec<(u32, u32, Option<usize>)> = file
+                .tests
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.changed)
+                .map(|(t, test)| {
+                    (
+                        test.lines.0,
+                        test.lines.1,
+                        self.anchors.get(&(pos, t)).copied(),
+                    )
+                })
+                .collect();
+            if !changed.is_empty() {
+                anchors.insert(range_file.path.clone(), changed);
+            }
+        }
+        TestAssociation {
+            units: self.units.to_vec(),
+            lookup,
+            tests,
+            states,
+            anchors,
+        }
+    }
+}
+
+/// The new-side ranges of a diff's hunks; an empty new side (a pure deletion) is left out.
+fn new_side_hunks(diff: &str) -> Vec<(u32, u32)> {
+    diff.lines()
+        .filter(|l| is_hunk_header(l))
+        .filter_map(hunk_ranges)
+        .map(|(_, new)| new)
+        .filter(|(first, last)| first <= last)
+        .collect()
 }
 
 #[cfg(test)]

@@ -665,6 +665,28 @@ impl LanguageExtractor for ExtractorKind {
     }
 }
 
+impl ExtractorKind {
+    /// The code-only view of `text` under this extractor's lexical rules
+    /// ([`scanner::code_only_view`]): same length in bytes and same line breaks, with every
+    /// comment and the content of every literal blanked, so a call or a mark inside a comment, a
+    /// string, a docstring or a template is never read as code. O(bytes of `text`).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Any text of this extractor's language.
+    ///
+    /// # Returns
+    ///
+    /// The view.
+    pub(crate) fn code_only_view(&self, text: &str) -> String {
+        let rules = match self {
+            Self::BraceFamily(e) => e.lexical_rules().clone(),
+            Self::Python(_) => scanner::LexicalRules::python(),
+        };
+        scanner::code_only_view(rules, text)
+    }
+}
+
 /// Registry of language extractors, keyed by file extension.
 ///
 /// # Examples

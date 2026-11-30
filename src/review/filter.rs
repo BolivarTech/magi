@@ -187,7 +187,7 @@ fn is_zero(n: &usize) -> bool {
 }
 
 /// What classifying one file decided.
-enum Verdict {
+pub(crate) enum Verdict {
     /// Reviewed, as [`Kept`] says.
     Keep(Kept),
     /// Left out, with its cause.
@@ -195,7 +195,7 @@ enum Verdict {
 }
 
 /// How a kept file is reviewed.
-struct Kept {
+pub(crate) struct Kept {
     /// The diff it is reviewed through (`None`: reviewed whole), which replaces the file's own:
     /// rebuilt from the masked sides when a secret was masked, or built from the old side for a
     /// deleted text file whose diff git printed as binary.
@@ -701,7 +701,7 @@ fn kept_verdict(
 // MAGI FIX (S6 loop 7): the whole side, not git's first 8 000 bytes: a text prefix hid a
 // binary payload, which is valid UTF-8 (NUL is a code point). One pass over bytes already
 // read and capped (MAX_REVIEW_FILE_BYTES), so the cost stays O(file).
-fn content_verdict(path: &str, sides: [Option<&[u8]>; 2]) -> Option<Verdict> {
+pub(crate) fn content_verdict(path: &str, sides: [Option<&[u8]>; 2]) -> Option<Verdict> {
     if sides.iter().flatten().any(|side| side.contains(&0)) {
         return Some(Verdict::Skip(SkipCause::Binary));
     }
