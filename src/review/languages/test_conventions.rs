@@ -347,6 +347,11 @@ const GO_TESTIFY_ASSERTION_MARKS: &[&str] = &["assert.", "require."];
 /// `assertTrue`, `assertNotNull`, `assertThrows`, `assertThat`…) and JUnit's `fail(`.
 const JAVA_ASSERTION_MARKS: &[&str] = &["assert", "fail("];
 
+/// The JUnit classes whose static assertions may be called through them (REQ-T16 b): JUnit 4's `Assert.` and JUnit
+/// 5's `Assertions.`, also package-qualified (`org.junit.Assert.assertEquals`). A `.assert*` of any other receiver
+/// is no assertion.
+const JAVA_ASSERTION_CLASSES: &[&str] = &["Assert.", "Assertions."];
+
 /// JavaScript / TypeScript assertion marks (REQ-T16 b): Jest's and Vitest's `expect(` and `expect.*`
 /// (`expect.assertions`), and `node:assert`'s `assert(` and `assert.*`.
 const JS_ASSERTION_MARKS: &[&str] = &["expect(", "expect.", "assert(", "assert."];
@@ -1080,6 +1085,20 @@ fn python_has_assertion(view: &str) -> bool {
 /// Java assertion detection.
 fn java_has_assertion(view: &str) -> bool {
     has_any_mark(view, JAVA_ASSERTION_MARKS, false)
+        || JAVA_ASSERTION_CLASSES.iter().any(|class| {
+            view.match_indices(class).any(|(idx, _)| {
+                // The class may be qualified by its package (`org.junit.Assert.`), so only an identifier character
+                // before it rules it out (`MyAssert.`).
+                let free = view
+                    .get(..idx)
+                    .and_then(|s| s.chars().next_back())
+                    .is_none_or(|c| !is_ident_char(c));
+                let call = view.get(idx.saturating_add(class.len())..).unwrap_or("");
+                free && JAVA_ASSERTION_MARKS
+                    .iter()
+                    .any(|mark| call.starts_with(mark))
+            })
+        })
 }
 
 /// Go assertion detection.
