@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::batching::{hunk_ranges, is_hunk_header};
 use super::context::file_extension;
 use super::filter::content_verdict;
-use super::index::{definition_units, LexicalIndex};
+use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
 use super::input::ReviewFile;
 use super::languages::{
     ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry, SemanticUnit, TestPathRole,
@@ -139,6 +139,9 @@ const LANGUAGE_GROUPS: [(&str, &str); 4] = [
     ("typescript", "js"),
 ];
 
+/// The opener of a Rust turbofish (`parse::<u32>(`), skipped before the call's `(`.
+const TURBOFISH_OPENER: &str = "::<";
+
 /// The prefix of a relative import, resolved against the test's folder only.
 const RELATIVE_CURRENT: &str = "./";
 
@@ -190,9 +193,12 @@ impl TestAssociation {
     /// test of its pair) is released from the source on its side once the search ends, by a guard
     /// that also runs on unwinding; a candidate that associates stays held for delivery.
     ///
-    /// Complexity: O(u·c + t + B) for u changed units, c candidate paths per code file (a constant
-    /// of the language), t index occurrences of the changed names, and B the bytes of the range
-    /// files and candidates read; at most `MAX_CANDIDATE_READS` path reads per review (PM-S-6).
+    /// Complexity: O(B·d + u·c·log + t·d·log + I·s·log f) for B the bytes of the range files and
+    /// candidates read (extraction and code-only views, blocks split to d levels), u changed units,
+    /// c candidate paths per code file (a constant of the language), t index occurrences of the
+    /// changed names (counted in the narrowest unit, d levels down), and I imports of s segments
+    /// each, resolved through a module index of the f range code files built once per review; at
+    /// most `MAX_CANDIDATE_READS` path reads per review (PM-S-6).
     ///
     /// # Arguments
     ///
@@ -359,7 +365,9 @@ fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
 }
 
 /// Whether `view` calls `name`: the whole identifier, not preceded by an identifier character,
-/// immediately followed by `(` (also `.name(`). O(bytes of `view`).
+/// immediately followed by `(` (also `.name(`), or by a turbofish and then `(` (`name::<T>(`).
+/// Declared limits: a Java explicit type argument (`Pay.<T>pay(`) and a space before `(` are not
+/// read as calls. O(bytes of `view`).
 fn calls(view: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -367,11 +375,31 @@ fn calls(view: &str, name: &str) -> bool {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     view.match_indices(name).any(|(at, _)| {
         let before = view.get(..at).and_then(|s| s.chars().next_back());
-        let after = view
-            .get(at.saturating_add(name.len())..)
-            .and_then(|s| s.chars().next());
-        !before.is_some_and(ident) && after == Some('(')
+        let rest = view.get(at.saturating_add(name.len())..).unwrap_or("");
+        !before.is_some_and(ident) && skip_turbofish(rest).starts_with('(')
     })
+}
+
+/// `rest` past a leading turbofish (`::<…>`, nested angle brackets balanced), or `rest` itself
+/// when it opens with none. O(length of the turbofish).
+fn skip_turbofish(rest: &str) -> &str {
+    let Some(args) = rest.strip_prefix(TURBOFISH_OPENER) else {
+        return rest;
+    };
+    let mut depth = 1usize;
+    for (at, c) in args.char_indices() {
+        match c {
+            '<' => depth = depth.saturating_add(1),
+            '>' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return args.get(at.saturating_add(1)..).unwrap_or("");
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
 }
 
 /// The companion key of a test: [`TEST_KEY_PREFIX`] and the shape of `review_rag::companion_key`.
@@ -451,8 +479,82 @@ struct Span {
     lines: (u32, u32),
     /// Its name.
     name: String,
-    /// Whether it is a test unit.
+    /// Whether it is a test unit or lies inside one.
     test: bool,
+    /// Its pieces, when it is a block ([`is_block`]): sorted, covering its lines once.
+    pieces: Vec<Span>,
+}
+
+impl Span {
+    /// The span of `unit` and, for a block, of its pieces down to [`MAX_DEFINITION_DEPTH`] levels,
+    /// as `rag::FileUnits::at` splits them. O(bytes of `unit` · depth).
+    fn build(extractor: &ExtractorKind, unit: &SemanticUnit, in_test: bool, depth: usize) -> Self {
+        let test = in_test || extractor.is_test_unit(unit);
+        let pieces = if is_block(unit.kind) && depth < MAX_DEFINITION_DEPTH {
+            extractor
+                .split_block(unit)
+                .iter()
+                .map(|piece| Self::build(extractor, piece, test, depth.saturating_add(1)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            lines: (unit.start_line, unit.end_line),
+            name: unit.name.clone(),
+            test,
+            pieces,
+        }
+    }
+
+    /// The narrowest span of `spans` (sorted, disjoint) around `line`: the piece that holds it, again
+    /// while that piece is strictly smaller, as `rag::FileUnits::at` does. O(depth · log s).
+    fn narrowest(spans: &[Span], line: u32) -> Option<&Span> {
+        fn around(list: &[Span], line: u32) -> Option<&Span> {
+            let at = list.partition_point(|s| s.lines.1 < line);
+            list.get(at).filter(|s| s.lines.0 <= line)
+        }
+        let mut span = around(spans, line)?;
+        while let Some(piece) = around(&span.pieces, line) {
+            let width = |s: &Span| s.lines.1.saturating_sub(s.lines.0);
+            if width(piece) >= width(span) {
+                break;
+            }
+            span = piece;
+        }
+        Some(span)
+    }
+}
+
+/// Whether units of `kind` are blocks an extractor splits ([`LanguageExtractor::split_block`]).
+fn is_block(kind: UnitKind) -> bool {
+    matches!(
+        kind,
+        UnitKind::Impl | UnitKind::Class | UnitKind::Trait | UnitKind::Module
+    )
+}
+
+/// The test units `unit` stands for: a test container (a `mod tests`, a `class Test*`, a Java test
+/// class) is split into its test members, down to [`MAX_DEFINITION_DEPTH`] levels, so each member's
+/// marks, assertions and calls are its own (REQ-T16d: one skipped member never skips the others); a
+/// container with no test member found, or any other test unit, stands for itself. A block's header
+/// pieces are never members. O(bytes of `unit` · depth).
+fn test_members(extractor: &ExtractorKind, unit: &SemanticUnit, depth: usize) -> Vec<SemanticUnit> {
+    if !is_block(unit.kind) || depth >= MAX_DEFINITION_DEPTH {
+        return vec![unit.clone()];
+    }
+    let members: Vec<SemanticUnit> = extractor
+        .split_block(unit)
+        .iter()
+        .filter(|p| p.kind != unit.kind || p.name != unit.name)
+        .filter(|p| extractor.is_test_unit(p))
+        .flat_map(|p| test_members(extractor, p, depth.saturating_add(1)))
+        .collect();
+    if members.is_empty() {
+        vec![unit.clone()]
+    } else {
+        members
+    }
 }
 
 /// A file whose test units may associate: a range file (new side) or a candidate read.
@@ -472,8 +574,9 @@ struct TestFile {
 }
 
 impl TestFile {
-    /// Loads `text`: its code-only view, its test units with their marks, and its named top-level
-    /// units. O(bytes of `text`).
+    /// Loads `text`: its code-only view, its test units (test containers split into their test
+    /// members, [`test_members`]) with their marks, and its named units for the common-name count.
+    /// O(bytes of `text` · depth).
     ///
     /// # Arguments
     ///
@@ -499,32 +602,29 @@ impl TestFile {
         let mut tests = Vec::new();
         let mut spans = Vec::new();
         for unit in &units {
-            let test = extractor.is_test_unit(unit);
-            if unit.kind != UnitKind::TopLevel {
-                spans.push(Span {
-                    lines: (unit.start_line, unit.end_line),
-                    name: unit.name.clone(),
-                    test,
-                });
+            if unit.kind != UnitKind::TopLevel && changed {
+                spans.push(Span::build(extractor, unit, false, 0));
             }
-            if !(test && with_tests) {
+            if !(with_tests && extractor.is_test_unit(unit)) {
                 continue;
             }
-            let lines = (unit.start_line, unit.end_line);
-            let mark = runs.text(text, &starts, unit);
-            let scoped = scopes
-                .get_or_insert_with(|| extractor.skipped_scopes(text))
-                .iter()
-                .any(|&(a, b)| (a..=b).contains(&lines.0));
-            tests.push(TestUnit {
-                label: unit.name.clone(),
-                lines,
-                cost: estimate_tokens(&unit.content),
-                assertion: extractor.has_assertion(&mark),
-                skipped: scoped || extractor.is_skipped_test(&mark),
-                changed: hunks
-                    .is_none_or(|hs| hs.iter().any(|&(a, b)| a <= lines.1 && lines.0 <= b)),
-            });
+            for member in test_members(extractor, unit, 0) {
+                let lines = (member.start_line, member.end_line);
+                let mark = runs.text(text, &starts, &member);
+                let scoped = scopes
+                    .get_or_insert_with(|| extractor.skipped_scopes(text))
+                    .iter()
+                    .any(|&(a, b)| (a..=b).contains(&lines.0));
+                tests.push(TestUnit {
+                    label: member.name.clone(),
+                    lines,
+                    cost: estimate_tokens(&member.content),
+                    assertion: extractor.has_assertion(&mark),
+                    skipped: scoped || extractor.is_skipped_test(&mark),
+                    changed: hunks
+                        .is_none_or(|hs| hs.iter().any(|&(a, b)| a <= lines.1 && lines.0 <= b)),
+                });
+            }
         }
         let file = Self {
             path: path.to_string(),
@@ -645,6 +745,11 @@ struct Search<'a> {
     anchors: BTreeMap<(usize, usize), usize>,
     /// The memorized common-name verdicts.
     common: BTreeMap<String, bool>,
+    /// The code files of the range by language group and base name (the last segment of their
+    /// path without extension), built once per review: a base name or an import is one lookup.
+    modules: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
+    /// The positions of the units by `(file, old_side)`, built once per review.
+    unit_index: BTreeMap<(String, bool), Vec<usize>>,
     /// Whether [`MAX_ASSOCIATIONS`] ended the search.
     full: bool,
     /// Whether everything after this point is incomplete (a failed range read, an incomplete index).
@@ -682,6 +787,17 @@ impl<'a> Search<'a> {
             seen: BTreeSet::new(),
             anchors: BTreeMap::new(),
             common: BTreeMap::new(),
+            modules: BTreeMap::new(),
+            unit_index: units.iter().enumerate().fold(
+                BTreeMap::new(),
+                |mut index: BTreeMap<(String, bool), Vec<usize>>, (i, u)| {
+                    index
+                        .entry((u.file.clone(), u.old_side))
+                        .or_default()
+                        .push(i);
+                    index
+                },
+            ),
             full: false,
             all_incomplete: !index.callers_complete(),
             reads: 0,
@@ -744,10 +860,26 @@ impl<'a> Search<'a> {
                 text,
             });
         }
+        for (pos, range_file) in self.range.iter().enumerate() {
+            let Some(extractor) = range_file.extractor else {
+                continue;
+            };
+            if range_file.role != TestPathRole::Code {
+                continue;
+            }
+            self.modules
+                .entry(language_group(extractor.language_id()).to_string())
+                .or_default()
+                .entry(last_segment(module_key(&range_file.path)).to_string())
+                .or_default()
+                .push(pos);
+        }
     }
 
     /// Resolves each unit's name: the narrowest named unit of its file, on its side, that holds
-    /// its first line. A unit with no name cannot be searched by call: it is incomplete.
+    /// its first line. A unit with no name cannot be searched by call: it is incomplete. The old
+    /// side read for an old-side unit is released when the search ends, like a candidate it does
+    /// not keep.
     fn resolve_names(&mut self) {
         let mut defs: BTreeMap<(&str, bool), Vec<SemanticUnit>> = BTreeMap::new();
         for (i, unit) in self.units.iter().enumerate() {
@@ -756,12 +888,14 @@ impl<'a> Search<'a> {
                 continue;
             };
             let (source, range, range_pos) = (self.source, &self.range, &self.range_pos);
+            let read = &mut self.guard.read;
             defs.entry((file, unit.old_side)).or_insert_with(|| {
                 if unit.old_side {
-                    source
-                        .read_old(file)
-                        .ok()
-                        .flatten()
+                    let bytes = source.read_old(file).ok().flatten();
+                    if bytes.is_some() {
+                        read.push((Face::Old, file.to_string(), false));
+                    }
+                    bytes
                         .and_then(|b| String::from_utf8(b).ok())
                         .map_or_else(Vec::new, |t| definition_units(extractor, file, &t))
                 } else {
@@ -796,12 +930,11 @@ impl<'a> Search<'a> {
 
     /// The units of `file` on `old_side` whose name resolved, with their names.
     fn units_of(&self, file: &str, old_side: bool) -> Vec<(usize, String)> {
-        self.units
-            .iter()
-            .zip(&self.names)
-            .enumerate()
-            .filter(|(_, (u, _))| u.file == file && u.old_side == old_side)
-            .filter_map(|(i, (_, n))| n.clone().map(|n| (i, n)))
+        self.unit_index
+            .get(&(file.to_string(), old_side))
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| self.names.get(i).cloned().flatten().map(|n| (i, n)))
             .collect()
     }
 
@@ -810,9 +943,16 @@ impl<'a> Search<'a> {
         let Some(path) = self.range.get(pos).map(|r| r.path.clone()) else {
             return;
         };
-        for (unit, flag) in self.units.iter().zip(self.incomplete.iter_mut()) {
-            if unit.file == path {
-                *flag = true;
+        for side in [false, true] {
+            for &unit in self
+                .unit_index
+                .get(&(path.clone(), side))
+                .into_iter()
+                .flatten()
+            {
+                if let Some(flag) = self.incomplete.get_mut(unit) {
+                    *flag = true;
+                }
             }
         }
     }
@@ -840,13 +980,22 @@ impl<'a> Search<'a> {
         let Some(test) = file.tests.get(t) else {
             return true;
         };
+        let itself = self.units.get(unit).is_some_and(|k| {
+            k.file == file.path
+                && k.old_side == file.old_side
+                && k.lines.0 <= test.lines.1
+                && test.lines.0 <= k.lines.1
+        });
+        if itself {
+            return true;
+        }
         let found = Found {
             test: AssociatedTest {
                 file: file.path.clone(),
                 label: test.label.clone(),
                 lines: test.lines,
                 old_side: file.old_side,
-                changed: file.changed,
+                changed: file.changed && test.changed,
                 companion_key: companion_key(&file.path, file.old_side, test.lines),
             },
             cost: test.cost,
@@ -926,29 +1075,24 @@ impl<'a> Search<'a> {
     }
 
     /// The range positions whose module key matches `module` (exactly, or as a `/`-suffix with
-    /// `exact` false), among the code files of `group`.
+    /// `exact` false), among the code files of `group`: one lookup in the module index, then a
+    /// check of each file with that base name. O(log f + m) for m files of that base name.
     fn modules(&self, module: &str, group: &str, exact: bool) -> Vec<usize> {
-        let tail = last_segment(module);
-        self.range
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.role == TestPathRole::Code)
-            .filter(|(_, r)| {
-                r.extractor
-                    .is_some_and(|e| language_group(e.language_id()) == group)
-            })
-            .filter(|(_, r)| {
+        self.by_stem(last_segment(module), group)
+            .into_iter()
+            .filter(|&pos| {
+                let Some(r) = self.range.get(pos) else {
+                    return false;
+                };
                 let key = module_key(&r.path);
-                last_segment(key) == tail
-                    && (key == module
-                        || (!exact
-                            && key.len() > module.len()
-                            && key.ends_with(module)
-                            && key
-                                .get(..key.len().saturating_sub(module.len()))
-                                .is_some_and(|head| head.ends_with('/'))))
+                key == module
+                    || (!exact
+                        && key.len() > module.len()
+                        && key.ends_with(module)
+                        && key
+                            .get(..key.len().saturating_sub(module.len()))
+                            .is_some_and(|head| head.ends_with('/')))
             })
-            .map(|(i, _)| i)
             .collect()
     }
 
@@ -1026,23 +1170,17 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The code files whose base name is `stem`.
+    /// The code files of `group` whose base name is `stem`, from the module index. O(log f + m).
     fn by_stem(&self, stem: &str, group: &str) -> Vec<usize> {
-        self.range
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.role == TestPathRole::Code)
-            .filter(|(_, r)| {
-                r.extractor
-                    .is_some_and(|e| language_group(e.language_id()) == group)
-            })
-            .filter(|(_, r)| last_segment(module_key(&r.path)) == stem)
-            .map(|(i, _)| i)
-            .collect()
+        self.modules
+            .get(group)
+            .and_then(|stems| stems.get(stem))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The code files a non-relative module resolves to: as a `/`-suffix of their module key,
-    /// cutting segments from the right until one matches.
+    /// cutting segments from the right until one matches. O(s · (log f + m)) for s segments.
     fn by_suffix(&self, module: &str, group: &str) -> Vec<usize> {
         let mut candidate = module;
         loop {
@@ -1058,14 +1196,15 @@ impl<'a> Search<'a> {
     }
 
     /// Whether `name` is common: more than [`MAX_CALLERS_PER_NAME`] units name it outside test
-    /// files and test units, its definitions and same-named units aside (D1). Memorized per name;
-    /// O(occurrences of `name` · log s).
+    /// files and test units, its definitions and same-named units aside (D1). Each occurrence is
+    /// counted in the narrowest unit around it, as `rag::callers_for` counts callers (a method, not
+    /// its class). Memorized per name; O(occurrences of `name` · depth · log s).
     fn is_common(&mut self, name: &str) -> bool {
         if let Some(&known) = self.common.get(name) {
             return known;
         }
         let defined = self.index.definitions(name);
-        let mut callers: BTreeSet<(usize, u32)> = BTreeSet::new();
+        let mut callers: BTreeSet<(usize, u32, u32)> = BTreeSet::new();
         for (file, line) in self.index.occurrences(name) {
             if defined
                 .iter()
@@ -1079,15 +1218,14 @@ impl<'a> Search<'a> {
             if range_file.role == TestPathRole::Test {
                 continue;
             }
-            let at = range_file.spans.partition_point(|s| s.lines.1 < line);
-            let Some(span) = range_file.spans.get(at).filter(|s| s.lines.0 <= line) else {
+            let Some(span) = Span::narrowest(&range_file.spans, line) else {
                 continue;
             };
             if span.test || span.name == name {
                 continue;
             }
             let pos = self.range_pos.get(file).copied().unwrap_or(0);
-            callers.insert((pos, span.lines.0));
+            callers.insert((pos, span.lines.0, span.lines.1));
             if callers.len() > MAX_CALLERS_PER_NAME {
                 break;
             }
