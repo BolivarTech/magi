@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::batching::{new_side_hunks, BatchItem};
+use super::batching::{new_side_hunks, places_unit, BatchItem};
 use super::context::file_extension;
 use super::filter::content_verdict;
 use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
@@ -94,6 +94,9 @@ pub struct TestAssociation {
     states: Vec<UnitTestState>,
     /// By range file, its changed test units `(first, last, anchor unit)`, sorted by line.
     anchors: BTreeMap<String, Vec<(u32, u32, Option<usize>)>>,
+    /// By unit position, the first line of the unit's item on its side, `None` when it has no item
+    /// (`batching::unit_item_starts`); empty until [`Self::set_item_starts`].
+    item_starts: Vec<Option<u32>>,
 }
 
 /// Maximum associated tests delivered per unit as context (REQ-T10). Starting point, not a
@@ -290,6 +293,7 @@ impl TestAssociation {
             tests: Vec::new(),
             states: Vec::new(),
             anchors: BTreeMap::new(),
+            item_starts: Vec::new(),
         }
     }
 
@@ -298,15 +302,36 @@ impl TestAssociation {
         &self.units
     }
 
-    /// Records where each changed unit's item starts (stub).
+    /// Records where each changed unit's item starts, by position in [`Self::changed_units`]
+    /// (`batching::unit_item_starts`, computed once per review with the plan): what
+    /// [`Self::units_placed_on`] reads. A unit past the end of `starts` has no item.
     pub fn set_item_starts(&mut self, starts: Vec<Option<u32>>) {
-        let _ = starts;
+        self.item_starts = starts;
     }
 
-    /// The changed units `item` is the item of (stub).
+    /// The changed units `item` is the item of, under the unit-to-item rule (`batching::places_unit`
+    /// with the starts of [`Self::set_item_starts`]), in key order. The one answer to "the units of
+    /// this item" that the planner's companions, the pre-check and the delivery all read; a unit with
+    /// no recorded start is no item's. O(log u + k) for k changed units of the item's file.
     pub fn units_placed_on(&self, item: &BatchItem) -> Vec<&UnitKey> {
-        let _ = item;
-        Vec::new()
+        let file = item.file();
+        let from = UnitKey {
+            file: file.to_string(),
+            lines: (0, 0),
+            old_side: false,
+        };
+        self.lookup
+            .range(from..)
+            .take_while(|(unit, _)| unit.file == file)
+            .filter(|(unit, &i)| {
+                self.item_starts
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|start| places_unit(item, unit, start))
+            })
+            .map(|(unit, _)| unit)
+            .collect()
     }
 
     /// The state of a unit. A unit `associate` was not given (every unit, for [`Self::empty`]) is
@@ -1732,6 +1757,7 @@ impl<'a> Search<'a> {
             tests,
             states,
             anchors,
+            item_starts: Vec::new(),
         }
     }
 }

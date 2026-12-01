@@ -25,7 +25,7 @@ use super::index::{identifier_runs, LexicalIndex, MAX_INDEX_IDENTIFIERS, MAX_IND
 use super::input::renamed_from;
 use super::languages::{
     enclosing_unit, ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry, SemanticUnit,
-    UnitKind,
+    TestPathRole, UnitKind,
 };
 use super::secrets::{display_path, holds_key_block, mask_secrets};
 use super::source::ContentSource;
@@ -545,6 +545,8 @@ fn unit_item(kind: ContextKind, unit: SemanticUnit) -> ContextItem {
 struct FileUnits {
     extractor: ExtractorKind,
     units: Vec<SemanticUnit>,
+    /// Whether the file is a test file by its language's convention (REQ-T01).
+    test_file: bool,
 }
 
 impl FileUnits {
@@ -559,6 +561,7 @@ impl FileUnits {
         Self {
             extractor: extractor.clone(),
             units,
+            test_file: extractor.test_path_role(file) == TestPathRole::Test,
         }
     }
 
@@ -569,7 +572,14 @@ impl FileUnits {
     // MAGI FIX (MS3 §6 loop1): a block was cut one level only, so a method of an impl inside a
     // module took the whole impl as its mandatory unit.
     fn at(&self, line: u32) -> Option<SemanticUnit> {
+        self.narrowest(line).map(|(unit, _)| unit)
+    }
+
+    /// [`Self::at`], with whether the unit is a test unit or lies inside one (a helper of a
+    /// `mod tests`), as the common-name count of the test association reads it (D1). O(depth · units).
+    fn narrowest(&self, line: u32) -> Option<(SemanticUnit, bool)> {
         let mut unit = enclosing_unit(&self.units, line)?.clone();
+        let mut in_test = self.extractor.is_test_unit(&unit);
         for _ in 0..MAX_BLOCK_SPLIT_DEPTH {
             if !matches!(
                 unit.kind,
@@ -584,11 +594,12 @@ impl FileUnits {
                         < unit.end_line.saturating_sub(unit.start_line) =>
                 {
                     unit = piece.clone();
+                    in_test |= self.extractor.is_test_unit(&unit);
                 }
                 _ => break,
             }
         }
-        Some(unit)
+        Some((unit, in_test))
     }
 }
 
@@ -795,9 +806,17 @@ pub fn callers_for(
             let Some(Some(units)) = files.get(file) else {
                 continue;
             };
-            let Some(unit) = units.at(line) else {
+            // REQ-T10d, D1: a test is never a caller; it takes no caller slot and reaches the
+            // batch as test context when it is associated.
+            if units.test_file {
+                continue;
+            }
+            let Some((unit, in_test)) = units.narrowest(line) else {
                 continue;
             };
+            if in_test {
+                continue;
+            }
             // MAGI FIX (MS3 §6 loop1): a unit with the name's own name is its definition (a nested
             // method the index does not record) or a homonym, never a caller; it took a slot.
             if unit.name == *name {

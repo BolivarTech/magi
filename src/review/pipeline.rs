@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use super::batching::{
     file_header, new_side_hunks, plan_batches, plan_batches_grouped, prompt_limit_tokens,
-    BatchItem, BodyLine, Companion, HunkChange, HunkLine, HunkLines, ReviewBatch,
+    unit_item_starts, BatchItem, BodyLine, Companion, HunkChange, HunkLine, HunkLines, ReviewBatch,
     LINE_NUMBER_LEGEND,
 };
 use super::clock::{batch_wall_clock_secs, pre_budget};
@@ -1006,7 +1006,7 @@ fn filter_and_plan_with(
             let index = build_index(&filtered.kept, source, registry)?;
             let units = changed_units(&filtered.kept, source, registry)?;
             let readable = |path: &str| path_is_readable(path, is_ignored);
-            let tests = TestAssociation::associate(
+            let mut tests = TestAssociation::associate(
                 &filtered.kept,
                 &units,
                 &index,
@@ -1014,6 +1014,9 @@ fn filter_and_plan_with(
                 registry,
                 &readable,
             );
+            // [CP2-3-C8] Each changed unit's item, decided once: what `companion`, the pre-check and
+            // the delivery read as the units of an item.
+            tests.set_item_starts(unit_item_starts(&filtered.kept, &units, source, registry)?);
             let plan_limit = planner_limit(limit);
             let planned = {
                 let bound = bind(rag, &index, &tests, plan_limit, source);
@@ -1771,25 +1774,23 @@ fn context_egress(item: ContextItem) -> ContextEgress {
 fn pay_for_growth(
     kept: &mut Vec<(ContextItem, Option<&'static str>)>,
     room: usize,
-    promised: &[(String, String)],
+    promised: &[PromisedId],
     summary: &mut ReviewSummary,
 ) -> usize {
-    let _ = promised;
     let mut sent: usize = kept.iter().map(|(item, _)| item_cost(item)).sum();
     while sent > room {
-        let Some((item, _)) = kept
-            .last()
-            .filter(|(item, _)| item.kind != ContextKind::Unit)
+        let Some(at) = kept
+            .iter()
+            .rposition(|(item, _)| !is_promised_kind(item, promised))
         else {
             break;
         };
-        sent = sent.saturating_sub(item_cost(item));
-        if let Some((item, _)) = kept.pop() {
-            summary.trimmed.push(TrimmedItem {
-                kind: item.kind,
-                label: display_path(&item.label),
-            });
-        }
+        let (item, _) = kept.remove(at);
+        sent = sent.saturating_sub(item_cost(&item));
+        summary.trimmed.push(TrimmedItem {
+            kind: item.kind,
+            label: display_path(&item.label),
+        });
     }
     sent.saturating_sub(room)
 }
@@ -1809,21 +1810,41 @@ fn masked_store_item(item: &ContextItem) -> Option<&'static str> {
 
 /// What a batch's source promised ([`RagSource::units_for`]): the units as they may leave the
 /// process, and their sorted identities ([`unit_identity`]).
-type PromisedUnits = (Vec<ContextEgress>, Vec<(String, String)>);
+type PromisedUnits = (Vec<ContextEgress>, Vec<PromisedId>);
+
+/// The identity of a promised item ([`unit_identity`]): its file and label, and for a test its
+/// lines and side, so two tests of one file with one label (a redefinition, or the two sides) are
+/// told apart; `None` for a containing unit, whose `(file, label)` already names it.
+type PromisedId = (String, String, Option<((u32, u32), bool)>);
 
 /// Whether `item` is one of the mandatory items a source promises with [`RagSource::units_for`]: a
 /// containing unit, or a test the source named in its promise (`promised`, the sorted identities of
 /// [`unit_identity`]). An optional test, which the source offers but does not promise, is not.
 /// O(log p).
-fn is_promised_kind(item: &ContextItem, promised: &[(String, String)]) -> bool {
+fn is_promised_kind(item: &ContextItem, promised: &[PromisedId]) -> bool {
     match item.kind {
         ContextKind::Unit => true,
-        ContextKind::Test => promised
-            .binary_search_by(|(file, label)| {
-                (file.as_str(), label.as_str()).cmp(&(item.file.as_str(), item.label.as_str()))
-            })
-            .is_ok(),
+        ContextKind::Test => {
+            let place = test_place(item);
+            promised
+                .binary_search_by(|(file, label, at)| {
+                    (file.as_str(), label.as_str(), *at).cmp(&(
+                        item.file.as_str(),
+                        item.label.as_str(),
+                        place,
+                    ))
+                })
+                .is_ok()
+        }
         _ => false,
+    }
+}
+
+/// The lines and side of a test item, its place in [`PromisedId`]; `None` for any other kind.
+fn test_place(item: &ContextItem) -> Option<((u32, u32), bool)> {
+    match item.kind {
+        ContextKind::Test => Some((item.lines.unwrap_or_default(), item.old_side)),
+        _ => None,
     }
 }
 
@@ -1837,8 +1858,10 @@ fn is_promised_kind(item: &ContextItem, promised: &[(String, String)]) -> bool {
 /// # Returns
 ///
 /// The sorted identities.
-fn unit_identity<'a>(items: impl Iterator<Item = &'a ContextItem>) -> Vec<(String, String)> {
-    let mut ids: Vec<(String, String)> = items.map(|i| (i.file.clone(), i.label.clone())).collect();
+fn unit_identity<'a>(items: impl Iterator<Item = &'a ContextItem>) -> Vec<PromisedId> {
+    let mut ids: Vec<PromisedId> = items
+        .map(|i| (i.file.clone(), i.label.clone(), test_place(i)))
+        .collect();
     ids.sort_unstable();
     ids
 }
@@ -2111,7 +2134,7 @@ async fn prepare_contexts(
                 promised
                     .iter()
                     .filter(|id| brought.binary_search(id).is_err())
-                    .map(|(_, label)| display_path(label)),
+                    .map(|(_, label, _)| display_path(label)),
             );
         }
         if reuse {

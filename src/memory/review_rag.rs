@@ -1009,13 +1009,8 @@ impl<'a> StoreRag<'a> {
             .collect();
         let mut tests: Vec<&'a AssociatedTest> = Vec::new();
         if let Some(selection) = self.tests {
-            'cut: for unit in &units {
-                let key = UnitKey {
-                    file: unit.file.clone(),
-                    lines: unit.lines.unwrap_or_default(),
-                    old_side: unit.old_side,
-                };
-                for test in selection.tests.reserved_tests(&key) {
+            'cut: for key in selection.tests.units_placed_on(item) {
+                for test in selection.tests.reserved_tests(key) {
                     if companions.iter().any(|(k, _)| *k == test.companion_key) {
                         continue;
                     }
@@ -1064,14 +1059,13 @@ impl<'a> StoreRag<'a> {
         let Some(selection) = self.tests else {
             return Ok(context);
         };
-        let keys: Vec<UnitKey> = context
-            .units
+        let mut placed: BTreeSet<&UnitKey> = BTreeSet::new();
+        let keys: Vec<UnitKey> = batch
+            .items
             .iter()
-            .map(|u| UnitKey {
-                file: u.file.clone(),
-                lines: u.lines.unwrap_or_default(),
-                old_side: u.old_side,
-            })
+            .flat_map(|item| selection.tests.units_placed_on(item))
+            .filter(|unit| placed.insert(unit))
+            .cloned()
             .collect();
         let mut by_file: BTreeMap<&str, Vec<&BatchItem>> = BTreeMap::new();
         for item in &batch.items {

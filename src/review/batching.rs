@@ -45,7 +45,9 @@ use crate::review::context::detect_language;
 use crate::review::error::ReviewError;
 use crate::review::hunk::parse_hunks;
 use crate::review::input::ReviewFile;
-use crate::review::languages::{ChangedLines, LanguageExtractor, LanguageRegistry, SemanticUnit};
+use crate::review::languages::{
+    ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry, SemanticUnit, UnitKind,
+};
 use crate::review::secrets::{display_path, find_secret};
 use crate::review::source::ContentSource;
 use crate::review::test_assoc::{TestAssociation, UnitKey};
@@ -174,7 +176,7 @@ pub enum BatchItem {
 
 impl BatchItem {
     /// The file the item belongs to.
-    fn file(&self) -> &str {
+    pub fn file(&self) -> &str {
         match self {
             Self::Hunk { file, .. } | Self::Unit { file, .. } | Self::WholeFile { file, .. } => {
                 file
@@ -992,26 +994,135 @@ pub fn item_reviews(item: &BatchItem, file: &str, old_side: bool, lines: (u32, u
     item.file() == file && item_side_range(item, old_side).is_some_and(|r| intersects(r, lines))
 }
 
-/// The first line, on its side, of each changed unit's item under the unit-to-item rule, computed
-/// before any item exists (stub).
+/// The first line, on its side, of each changed unit's item under the unit-to-item rule
+/// ([`places_unit`]), computed from the review's files before any item is planned, so a source can
+/// tell an item's units while the planner is still building the items. Aligned with `units`.
+///
+/// * A file with a diff is planned into its hunks, in diff order: a unit's item is the first hunk
+///   whose lines on the unit's side intersect it, and its start is that hunk's first line on that
+///   side; `None` when no hunk intersects it (the unit has no item).
+/// * A file reviewed whole is one item or, when it does not fit, its units, a unit too large alone
+///   cut one level down ([`LanguageExtractor::split_block`], blank pieces dropped). The start is the
+///   first line of the unit's first non-blank piece (its own first line when it does not split): the
+///   whole file and the unit start at or before it, a later piece after it. The planner decides
+///   whether a unit splits from its companions, which this rule does not need to know.
+///
+/// O(bytes of the diffs and of the whole files read, plus u · h) for u units and h hunks per file;
+/// each file is read and parsed once (its units are contiguous in `changed_units` order).
+///
+/// # Arguments
+///
+/// * `files` - The files of the review, after the filter.
+/// * `units` - The changed units (`TestAssociation::changed_units`).
+/// * `source` - The review's content source.
+/// * `registry` - The language extractors.
+///
+/// # Returns
+///
+/// Each unit's item start, `None` for a unit with no item.
 ///
 /// # Errors
 ///
-/// A read or diff error of the review's content.
+/// A read error of `source`, or a diff the planner would refuse too (a combined or malformed hunk
+/// header), unchanged.
 pub fn unit_item_starts(
     files: &[ReviewFile],
     units: &[UnitKey],
     source: &dyn ContentSource,
     registry: &LanguageRegistry,
 ) -> Result<Vec<Option<u32>>, ReviewError> {
-    let _ = (files, source, registry);
-    Ok(vec![None; units.len()])
+    let by_path: BTreeMap<&str, &ReviewFile> = files.iter().map(|f| (f.path.as_str(), f)).collect();
+    let mut held: Option<(&str, PlannedFile<'_>)> = None;
+    let mut starts = Vec::with_capacity(units.len());
+    for unit in units {
+        let Some(file) = by_path.get(unit.file.as_str()) else {
+            starts.push(None);
+            continue;
+        };
+        if held.as_ref().is_none_or(|(path, _)| *path != file.path) {
+            held = Some((
+                file.path.as_str(),
+                PlannedFile::load(file, source, registry)?,
+            ));
+        }
+        starts.push(
+            held.as_ref()
+                .and_then(|(_, planned)| planned.start_of(unit)),
+        );
+    }
+    Ok(starts)
 }
 
-/// Whether `item` is the item of `unit` whose item starts at `start` (stub).
+/// What [`unit_item_starts`] needs of one file to place its units.
+enum PlannedFile<'r> {
+    /// A file with a diff: its hunk items, in diff order.
+    Hunks(Vec<BatchItem>),
+    /// A file reviewed whole: its extractor and its units.
+    Whole(&'r ExtractorKind, Vec<SemanticUnit>),
+    /// A file reviewed whole with no extractor or no readable text: no unit to place.
+    Nothing,
+}
+
+impl<'r> PlannedFile<'r> {
+    /// Reads what `file` is planned from. O(bytes of the diff or of the file).
+    ///
+    /// # Errors
+    ///
+    /// As [`unit_item_starts`].
+    fn load(
+        file: &ReviewFile,
+        source: &dyn ContentSource,
+        registry: &'r LanguageRegistry,
+    ) -> Result<Self, ReviewError> {
+        if let Some(diff) = &file.diff {
+            return Ok(Self::Hunks(hunk_items(&file.path, diff)?));
+        }
+        let Some(extractor) = registry.get(&file.path) else {
+            return Ok(Self::Nothing);
+        };
+        let Some(text) = source
+            .read(&file.path)?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            return Ok(Self::Nothing);
+        };
+        let units = extractor.extract_units(&text, &file.path, ChangedLines::All);
+        Ok(Self::Whole(extractor, units))
+    }
+
+    /// The first line, on its side, of `unit`'s item; `None` when no item holds it.
+    fn start_of(&self, unit: &UnitKey) -> Option<u32> {
+        match self {
+            Self::Hunks(items) => items
+                .iter()
+                .find(|item| item_reviews(item, &unit.file, unit.old_side, unit.lines))
+                .and_then(|item| item_side_range(item, unit.old_side))
+                .map(|(first, _)| first),
+            Self::Whole(extractor, units) if !unit.old_side => {
+                let found = units.iter().find(|u| {
+                    u.kind != UnitKind::TopLevel && (u.start_line, u.end_line) == unit.lines
+                })?;
+                let first_piece = extractor
+                    .split_block(found)
+                    .into_iter()
+                    .filter(|piece| !piece.content.trim().is_empty())
+                    .map(|piece| piece.start_line)
+                    .min();
+                Some(first_piece.unwrap_or(found.start_line))
+            }
+            Self::Whole(..) | Self::Nothing => None,
+        }
+    }
+}
+
+/// Whether `item` is the item of `unit` under the unit-to-item rule, given the first line `start`
+/// of that item on the unit's side ([`unit_item_starts`]): the item puts the unit's lines in front
+/// of the mage on its side ([`item_reviews`]) and starts at or before `start`. The items of one file
+/// never overlap and come in line order, so of the items that intersect the unit only its first one
+/// starts there. The planner's own reading of the rule over the planned items is `unit_item`. O(1).
 pub fn places_unit(item: &BatchItem, unit: &UnitKey, start: u32) -> bool {
-    let _ = (item, unit, start);
-    false
+    item_reviews(item, &unit.file, unit.old_side, unit.lines)
+        && item_side_range(item, unit.old_side).is_some_and(|(first, _)| first <= start)
 }
 
 /// The unit-to-item rule: the first item, in item order, on `unit`'s file and side whose lines
