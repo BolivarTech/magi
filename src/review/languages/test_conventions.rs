@@ -1018,6 +1018,14 @@ impl TestLanguage {
         }
     }
 
+    /// The code-only view of `text` under this language's lexical rules: the one view the test
+    /// conventions read marks and assertions on, and the one `test_assoc` reads calls on
+    /// (`ExtractorKind::code_only_view` delegates here), so the two can never read different
+    /// views. O(bytes of `text`).
+    pub(crate) fn code_only_view(self, text: &str) -> String {
+        code_only_view(self.lexical_rules(), text)
+    }
+
     /// The lexical rules of this language's code-only view. O(1).
     fn lexical_rules(self) -> LexicalRules {
         match self {

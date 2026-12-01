@@ -666,10 +666,13 @@ impl LanguageExtractor for ExtractorKind {
 }
 
 impl ExtractorKind {
-    /// The code-only view of `text` under this extractor's lexical rules
-    /// ([`scanner::code_only_view`]): same length in bytes and same line breaks, with every
-    /// comment and the content of every literal blanked, so a call or a mark inside a comment, a
-    /// string, a docstring or a template is never read as code. O(bytes of `text`).
+    /// The code-only view of `text` ([`scanner::code_only_view`]): same length in bytes and same
+    /// line breaks, with every comment and the content of every literal blanked, so a call or a
+    /// mark inside a comment, a string, a docstring or a template is never read as code.
+    ///
+    /// For a language with a test convention the rules come from that convention's table, the same
+    /// view its marks and assertions are read on (one source); a language without one falls back
+    /// to the rules its extractor scans with. O(bytes of `text`).
     ///
     /// # Arguments
     ///
@@ -679,6 +682,10 @@ impl ExtractorKind {
     ///
     /// The view.
     pub(crate) fn code_only_view(&self, text: &str) -> String {
+        if let Some(language) = test_conventions::TestLanguage::from_language_id(self.language_id())
+        {
+            return language.code_only_view(text);
+        }
         let rules = match self {
             Self::BraceFamily(e) => e.lexical_rules().clone(),
             Self::Python(_) => scanner::LexicalRules::python(),
