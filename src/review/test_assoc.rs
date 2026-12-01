@@ -98,6 +98,24 @@ pub struct TestAssociation {
 /// measurement.
 pub const MAX_TESTS_PER_UNIT: usize = 3;
 
+/// Most associated tests one batch carries as context, over all its units (REQ-T10). Starting
+/// point, not a measurement.
+pub const MAX_TESTS_TOTAL: usize = 12;
+
+/// What one batch does with the tests associated to its units (REQ-T10, T10b, T10e, T12), as
+/// [`TestAssociation::select_for_batch`] decides it.
+#[derive(Debug, Default)]
+pub struct BatchTests<'s> {
+    /// The survivors of the [`MAX_TESTS_TOTAL`] cut that the planner reserved: sent and charged,
+    /// never trimmed for space.
+    pub mandatory: Vec<&'s AssociatedTest>,
+    /// The survivors the planner did not reserve: offered to `assemble`, which may trim them for
+    /// space.
+    pub optional: Vec<&'s AssociatedTest>,
+    /// The tests a cap left out, each with the unit it was met under; declared as trimmed.
+    pub left_out: Vec<(&'s UnitKey, &'s AssociatedTest)>,
+}
+
 /// REQ-T15 (c): candidate-path reads per review; every `read`/`read_old` call on a candidate path
 /// counts, whether the file exists or not. Starting point, not a measurement: a review of hundreds
 /// of files with a few candidates each. Reaching it leaves the units later in `changed_units`
@@ -288,6 +306,23 @@ impl TestAssociation {
             .and_then(|&i| self.tests.get(i))
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// The tests `unit` reserves when planning (REQ-T10e).
+    pub fn reserved_tests(&self, unit: &UnitKey) -> Vec<&AssociatedTest> {
+        let _ = unit;
+        todo!("T5 Green")
+    }
+
+    /// The one per-batch selection of tests (REQ-T10, T10b, T12).
+    pub fn select_for_batch<'s>(
+        &'s self,
+        units: &'s [UnitKey],
+        reserved: &BTreeSet<&str>,
+        reviewed_here: &dyn Fn(&AssociatedTest) -> bool,
+    ) -> BatchTests<'s> {
+        let _ = (units, reserved, reviewed_here);
+        todo!("T5 Green")
     }
 
     /// The first associated unit, in range order, of the changed test unit a planned range
@@ -3781,5 +3816,145 @@ mod tests {
             &|_| true,
         );
         assert_eq!(a.state(&unit), UnitTestState::Untested);
+    }
+
+    /// `src/a.py` with `parse` changed, one changed test file (`tests/unit/test_a.py`, anchored to
+    /// `parse`) and one unchanged file at a candidate path (`tests/test_a.py`) holding `unchanged`
+    /// test functions that call `parse`.
+    fn parse_with_tests(unchanged: usize) -> (TestAssociation, Vec<UnitKey>) {
+        let body: String = (0..unchanged)
+            .map(|i| format!("def test_u{i}():\n    assert parse() == 1\n\n"))
+            .collect();
+        let unchanged_file = format!("from a import parse\n\n{body}");
+        associated(
+            &[
+                ("src/a.py", "def parse():\n    return 1\n"),
+                (
+                    "tests/unit/test_a.py",
+                    "from a import parse\n\ndef test_c():\n    assert parse() == 1\n",
+                ),
+                ("tests/test_a.py", unchanged_file.as_str()),
+            ],
+            &[
+                ("src/a.py", "parse", (1, 2)),
+                ("tests/unit/test_a.py", "", (1, 4)),
+            ],
+        )
+    }
+
+    #[test]
+    fn reserved_tests_leave_out_a_changed_test_anchored_to_the_unit() {
+        // REQ-T10e: an anchored changed test travels as code with its unit, so it is no companion.
+        let (a, u) = parse_with_tests(1);
+        assert!(
+            a.tests_of(&u[0]).iter().any(|t| t.changed),
+            "fixture: the changed test is associated"
+        );
+        let reserved = a.reserved_tests(&u[0]);
+        assert_eq!(reserved.len(), 1);
+        assert!(!reserved[0].changed);
+    }
+
+    #[test]
+    fn reserved_tests_stop_at_the_per_unit_window() {
+        // [PM-C9]: the window is the first MAX_TESTS_PER_UNIT of `tests_of`, the changed test included.
+        let (a, u) = parse_with_tests(5);
+        let reserved: Vec<&str> = a
+            .reserved_tests(&u[0])
+            .iter()
+            .map(|t| t.label.as_str())
+            .collect();
+        assert_eq!(reserved.len(), MAX_TESTS_PER_UNIT - 1, "{reserved:?}");
+    }
+
+    #[test]
+    fn the_window_splits_mandatory_optional_and_left_out() {
+        let (a, u) = parse_with_tests(5);
+        let keys: BTreeSet<&str> = a
+            .reserved_tests(&u[0])
+            .iter()
+            .map(|t| t.companion_key.as_str())
+            .collect();
+        let sel = a.select_for_batch(&u[..1], &keys, &|_| false);
+        assert_eq!(sel.mandatory.len(), keys.len());
+        assert_eq!(
+            sel.optional.len(),
+            1,
+            "the anchored changed test is optional"
+        );
+        assert!(sel.optional.iter().all(|t| t.changed));
+        assert_eq!(sel.left_out.len(), 5 + 1 - MAX_TESTS_PER_UNIT);
+        let none = a.select_for_batch(&u[..1], &BTreeSet::new(), &|_| false);
+        assert!(none.mandatory.is_empty());
+        assert_eq!(none.optional.len(), MAX_TESTS_PER_UNIT);
+    }
+
+    #[test]
+    fn a_test_reviewed_here_is_neither_sent_nor_left_out() {
+        // [CP2-6-C10]: reviewed as code in this batch, inside the window or past it.
+        let (a, u) = parse_with_tests(5);
+        let sel = a.select_for_batch(&u[..1], &BTreeSet::new(), &|_| true);
+        assert!(sel.mandatory.is_empty() && sel.optional.is_empty() && sel.left_out.is_empty());
+    }
+
+    #[test]
+    fn a_unit_unknown_to_the_association_selects_nothing() {
+        let (a, _) = parse_with_tests(2);
+        let other = UnitKey {
+            file: "src/zz.py".into(),
+            lines: (1, 2),
+            old_side: false,
+        };
+        assert!(a.reserved_tests(&other).is_empty());
+        let units = [other];
+        let sel = a.select_for_batch(&units, &BTreeSet::new(), &|_| false);
+        assert!(sel.mandatory.is_empty() && sel.optional.is_empty() && sel.left_out.is_empty());
+    }
+
+    #[test]
+    fn the_batch_total_cuts_in_unit_order_and_a_shared_test_counts_once() {
+        // REQ-T10, T10b: five units with three tests each are fifteen candidates; twelve survive,
+        // and the last unit loses its three. One test calls f0 and f1: it is counted once.
+        let mut code: Vec<(String, String)> = Vec::new();
+        let mut tests = String::new();
+        for i in 0..5 {
+            code.push((
+                format!("src/f{i}.py"),
+                format!("def f{i}():\n    return 1\n"),
+            ));
+            tests.push_str(&format!("from f{i} import f{i}\n"));
+        }
+        for i in 0..5 {
+            for j in 0..3 {
+                tests.push_str(&format!("\ndef test_f{i}_{j}():\n    assert f{i}() == 2\n"));
+            }
+        }
+        tests.push_str("\ndef test_shared():\n    assert f0() == f1()\n");
+        let mut rows: Vec<(&str, &str)> =
+            code.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        rows.push(("checks/test_all.py", tests.as_str()));
+        let changed: Vec<(&str, &str, (u32, u32))> = code
+            .iter()
+            .enumerate()
+            .map(|(i, (p, _))| (p.as_str(), ["f0", "f1", "f2", "f3", "f4"][i], (1, 2)))
+            .chain(std::iter::once((
+                "checks/test_all.py",
+                "",
+                (1, u32::try_from(tests.lines().count()).expect("fits")),
+            )))
+            .collect();
+        let (a, u) = associated(&rows, &changed);
+        let units = &u[..5];
+        let keys: BTreeSet<&str> = units
+            .iter()
+            .flat_map(|k| a.tests_of(k))
+            .map(|t| t.companion_key.as_str())
+            .collect();
+        let sel = a.select_for_batch(units, &keys, &|_| false);
+        assert_eq!(sel.mandatory.len(), MAX_TESTS_TOTAL);
+        assert!(sel.left_out.iter().all(|(k, _)| **k == units[4]));
+        let names: BTreeSet<&str> = sel.mandatory.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(names.len(), MAX_TESTS_TOTAL, "no test twice");
+        assert!(!names.iter().any(|n| n.starts_with("test_f4_")));
     }
 }
