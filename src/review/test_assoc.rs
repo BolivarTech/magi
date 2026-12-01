@@ -1210,7 +1210,9 @@ impl<'a> Search<'a> {
 
     /// Pairs the test file at `test` with the code files of `matches`, or, when they are two
     /// modules (two files of the same role: two headers or two implementations), with none,
-    /// leaving their units incomplete. `false` once the relation cap is reached.
+    /// leaving their units incomplete. A code file pairs on both sides: its old-side units are
+    /// those of a file the range deletes (T-S31 a), whose range test is never read as a candidate.
+    /// `false` once the relation cap is reached.
     fn pair_module(&mut self, test: usize, matches: &[usize]) -> bool {
         let headers = matches
             .iter()
@@ -1229,7 +1231,7 @@ impl<'a> Search<'a> {
             let Some(code) = self.range.get(m).map(|r| r.path.clone()) else {
                 continue;
             };
-            if !self.pair(test, &code, false, false) {
+            if !self.pair(test, &code, false, false) || !self.pair(test, &code, true, false) {
                 return false;
             }
         }
