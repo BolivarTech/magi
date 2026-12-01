@@ -40,7 +40,10 @@ pub enum UnitTestState {
     AllSkipped,
     /// The search was complete and found no associated test.
     Untested,
-    /// The search could not complete (a cap, an unreadable candidate, an ambiguous path).
+    /// The search could not complete (a cap, an unreadable candidate, an ambiguous path). A deleted
+    /// (old-side) unit with no associated test is always here, never `Untested`: its search is
+    /// incomplete by construction (the reference route skips the old side, and a test deleted with
+    /// it has no new side to load and is never read as a candidate, being a range file).
     Undetermined,
 }
 
@@ -1530,7 +1533,9 @@ impl<'a> Search<'a> {
         Candidate::Loaded
     }
 
-    /// The association: each unit's tests sorted by REQ-T10b and its state.
+    /// The association: each unit's tests sorted by REQ-T10b and its state. An old-side unit with
+    /// no associated test is `Undetermined`, never `Untested` (see [`UnitTestState::Undetermined`]);
+    /// one with associated tests gets its state as any other unit.
     fn finish(mut self) -> TestAssociation {
         let mut lookup = BTreeMap::new();
         let mut tests = Vec::with_capacity(self.units.len());
@@ -1538,7 +1543,8 @@ impl<'a> Search<'a> {
         let found = std::mem::take(&mut self.found);
         for (i, (mut list, incomplete)) in found.into_iter().zip(&self.incomplete).enumerate() {
             list.sort_by_key(|f| (!f.test.changed, f.cost, f.origin, f.test.lines.0));
-            let incomplete = *incomplete || self.full || self.all_incomplete;
+            let deleted_alone = list.is_empty() && self.units.get(i).is_some_and(|u| u.old_side);
+            let incomplete = *incomplete || self.full || self.all_incomplete || deleted_alone;
             let state = if list.iter().any(|f| f.assertion && !f.skipped) {
                 UnitTestState::Tested
             } else if incomplete {
