@@ -216,9 +216,13 @@ impl TestAssociation {
     ///   and its implementation with the same base name are one module. A compound prefix
     ///   (`test_audit_fidelity` → `audit`) only ever pairs when the test imports that module, which
     ///   the import route already pairs, so it adds nothing of its own.
+    /// * **Names**: a unit answers to the name of the narrowest definition holding its first line; a
+    ///   Rust `impl` block, which is no definition, answers to its type's name and to each of its
+    ///   methods' names, so every route below (a call in a paired test, a reference, the whole-file
+    ///   clause) reaches it through any of them.
     /// * **Reference** (REQ-T04): a test unit of a range file that calls a changed unit, found
-    ///   through the lexical index. A name is common, and then associates nothing by reference and
-    ///   leaves its unit Undetermined (never Untested, T-S25), when more than
+    ///   through the lexical index, one search per name of the unit. A name is common, and then
+    ///   associates nothing by reference and leaves its unit Undetermined (never Untested, T-S25), when more than
     ///   [`MAX_CALLERS_PER_NAME`] units name it outside test files and test units (D1); the count
     ///   is read from the index once per distinct name and memorized.
     /// * **Candidate paths** (REQ-T15, D2): the conventional test paths of each unit's code file
@@ -245,7 +249,8 @@ impl TestAssociation {
     /// unwinding; a candidate that associates stays held for delivery.
     ///
     /// Complexity: O(B·d + k·log k + u·c·log + t·(d + log) + p·log k + I·s·log f) for B the bytes
-    /// of the range files and candidates read (extraction, code-only views, the calls of each test
+    /// of the range files and candidates read (extraction, with one more pass per code file for its
+    /// `impl` blocks, code-only views, the calls of each test
     /// unit computed once in one pass, and each file's units named by line; blocks split to d
     /// levels), k the calls found, u changed units, c candidate paths per code file (a constant of
     /// the language), t index occurrences of the changed names (counted in the narrowest unit, d

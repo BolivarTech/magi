@@ -249,7 +249,7 @@ pub struct StoreRag<'a> {
     /// it could not be read back): the planner, the pre-check and the delivery ask `reserve` for the
     /// same tests again and again, and a test's text is copied to be costed once per review, not
     /// once per question. Freed with the source, at the end of the review.
-    pub test_costs: Mutex<BTreeMap<String, Option<usize>>>,
+    test_costs: Mutex<BTreeMap<String, Option<usize>>>,
 }
 
 /// What a bound source needs to serve the tests of a review: the association built once with the
