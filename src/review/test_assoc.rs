@@ -4124,4 +4124,70 @@ mod tests {
             "a unit with no item"
         );
     }
+
+    // ---- Task 5, fix round 2: a Rust `impl` unit is named by its type and its methods ----
+
+    /// A Rust file: `struct Svc` elsewhere, then `impl Svc` with one method per name (lines 1 to 2 + 3·n), then
+    /// `tail` (a test module, possibly empty).
+    fn rust_impl(methods: &[&str], tail: &str) -> String {
+        let body: String = methods
+            .iter()
+            .map(|m| format!("    pub fn {m}(&self) -> u32 {{\n        1\n    }}\n"))
+            .collect();
+        format!("impl Svc {{\n{body}}}\n{tail}")
+    }
+
+    #[test]
+    fn an_impl_is_associated_through_its_second_method_name() {
+        // [T5 fix2, Concern 1] An `impl` has no definition name of its own; it is named by its type and its methods,
+        // so a test that calls only the second method associates with the impl unit.
+        let code = rust_impl(&["parse", "render"], "");
+        let test = "#[test]\nfn renders() {\n    assert_eq!(svc().render(), 1);\n}\n";
+        let (a, u) = associated(
+            &[("src/svc.rs", &code), ("checks/x.rs", test)],
+            &[("src/svc.rs", "Svc", (1, 8)), ("checks/x.rs", "", (1, 4))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0]).len(), 1);
+    }
+
+    #[test]
+    fn an_impl_is_associated_with_its_own_test_module_calling_a_method() {
+        // [T5 fix2, Concern 1] REQ-T03: the file's `mod tests` calls `.parse()` (not the type): it associates.
+        let tail = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn parses() {\n        let s = Svc;\n        assert_eq!(s.parse(), 1);\n    }\n}\n";
+        let code = rust_impl(&["parse"], tail);
+        let (a, u) = associated(&[("src/svc.rs", &code)], &[("src/svc.rs", "Svc", (1, 5))]);
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn an_impl_is_associated_with_a_test_module_that_names_nothing_of_the_file() {
+        // [T5 fix2, Concern 1] REQ-T03 second clause (T-S33): a test unit of the file that calls none of its named
+        // units associates with all of them, the impl included.
+        let tail = "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(true);\n    }\n}\n";
+        let code = rust_impl(&["parse"], tail);
+        let (a, u) = associated(&[("src/svc.rs", &code)], &[("src/svc.rs", "Svc", (1, 5))]);
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn an_impl_whose_method_name_is_common_is_undetermined_not_untested() {
+        // [T5 fix2, Concern 1] D1 / REQ-T14c: eleven production units call `run`, so the name is cut as common and
+        // the search for the impl is incomplete: never a false "no test".
+        let mut new: Vec<(String, String)> = vec![("src/svc.rs".into(), rust_impl(&["run"], ""))];
+        for i in 0..11 {
+            new.push((
+                format!("src/c{i}.rs"),
+                "fn f(s: &Svc) { s.run(); }\n".into(),
+            ));
+        }
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let mut changed: Vec<(&str, &str, (u32, u32))> = vec![("src/svc.rs", "Svc", (1, 5))];
+        for (p, _) in &refs[1..] {
+            changed.push((*p, "", (1, 1)));
+        }
+        let (a, u) = associated(&refs, &changed);
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+        assert!(a.tests_of(&u[0]).is_empty());
+    }
 }

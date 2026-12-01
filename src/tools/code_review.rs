@@ -6813,6 +6813,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_method_of_a_rust_impl_gets_its_unchanged_test_as_context() {
+        // [T5 review C1, fix2 Concern 1] The `impl` block is the changed unit; a hunk in one of its methods reserves
+        // and sends the unchanged integration test at its candidate path `tests/svc.rs`.
+        let v1 = "pub struct Svc(pub u32);\n\nimpl Svc {\n    pub fn parse(&self) -> u32 {\n        1\n    }\n}\n";
+        let v2 = v1.replace("        1\n", "        2\n");
+        let test =
+            "use demo::svc::Svc;\n\n#[test]\nfn parses() {\n    assert_eq!(Svc(1).parse(), 2);\n}\n";
+        let (_t, ws) = two_commits(
+            &[("src/svc.rs", v1), ("tests/svc.rs", test)],
+            &[("src/svc.rs", Some(&v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(
+            prompts[0]
+                .matches("<<<context kind=test file=tests/svc.rs")
+                .count(),
+            1,
+            "{}",
+            prompts[0]
+        );
+    }
+
+    #[tokio::test]
     async fn a_method_of_a_java_class_gets_its_unchanged_test_as_context() {
         // [T5 review C1] Every Java method lives in a class: the class is the changed unit.
         let v1 = "public class Foo {\n    public int parse() {\n        return 1;\n    }\n}\n";
