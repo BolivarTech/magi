@@ -2742,10 +2742,21 @@ mod tests {
                     old_side: false,
                 }],
             );
-            let bs = plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &a)
-                .unwrap_or_else(|e| {
-                    panic!("k = {k}: grouping must never make planning fail: {e:?}")
-                });
+            // [T4 Red fix] From k = 33 the `// pad` run alone (one unit of 116 tokens plus its 6-token header)
+            // exceeds the limit: no planner can plan it, grouped or not. Such a k is not a failure grouping
+            // made, so it must fail exactly as the ungrouped planner does; every other k must plan.
+            let grouped = plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &a);
+            if let Err(today) = plan_batches_with(&files, &src, &reg, 120, &no_companion) {
+                assert_eq!(
+                    format!("{:?}", grouped.err()),
+                    format!("{:?}", Some(today)),
+                    "k = {k}: grouping fails only where planning already failed"
+                );
+                continue;
+            }
+            let bs = grouped.unwrap_or_else(|e| {
+                panic!("k = {k}: grouping must never make planning fail: {e:?}")
+            });
             // [RD15-D1] Measured (fifteenth dry run): a packer that adds a group item by item does not fail, it splits
             // the group, so `is_ok` alone never reddened. What the check guarantees is the pair it moves stays together:
             // a test moved ahead of `src/m.rs` (its range position is after it) must share the batch of its code. At
