@@ -2632,6 +2632,66 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(shape(&before), shape(&after));
+        // [T4 review I1] Once `plan_batches_with` delegates, the line above compares the grouped planner
+        // with itself; the frozen range order is what pins T-S12.
+        let order: Vec<&str> = after.iter().flat_map(|b| files_of(b)).collect();
+        assert_eq!(order, vec!["src/a.rs", "tests/zzz.rs"], "range order");
+    }
+
+    #[test]
+    fn an_orphan_test_that_precedes_a_paired_code_unit_stays_in_range_order() {
+        // [T4 review I1] T-S12 where a move would show: the orphan precedes the only anchor of the range,
+        // with a filler between, over several batches. Only the paired test moves (behind its code); the
+        // orphan and the filler keep the range order.
+        let filler = "def filler():\n    return 0\n".repeat(20);
+        let src = MapSource::new(
+            &[
+                (
+                    "checks/test_score.py",
+                    "def test_score():\n    assert score() == 1\n",
+                ),
+                ("checks/test_zzz.py", "def test_z():\n    assert 1 == 1\n"),
+                ("lib/w.py", &filler),
+                ("lib/x.py", "def score():\n    return 1\n"),
+            ],
+            &[],
+        );
+        let files = whole(&[
+            "checks/test_score.py",
+            "checks/test_zzz.py",
+            "lib/w.py",
+            "lib/x.py",
+        ]);
+        let reg = LanguageRegistry::new();
+        let unit = UnitKey {
+            file: "lib/x.py".into(),
+            lines: (1, 2),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        assert!(
+            tests.anchor_of("checks/test_zzz.py", (1, 2)).is_none(),
+            "fixture: the test is an orphan"
+        );
+        assert!(
+            tests.anchor_of("checks/test_score.py", (1, 2)).is_some(),
+            "fixture: the range has an anchor"
+        );
+        let after =
+            plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &tests).expect("plans");
+        assert!(after.len() >= 2, "fixture: several batches");
+        let mut order: Vec<&str> = after.iter().flat_map(|b| files_of(b)).collect();
+        order.dedup();
+        assert_eq!(
+            order,
+            vec![
+                "checks/test_zzz.py",
+                "lib/w.py",
+                "lib/x.py",
+                "checks/test_score.py"
+            ],
+            "only the paired test moves"
+        );
     }
 
     #[test]

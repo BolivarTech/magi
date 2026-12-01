@@ -6232,4 +6232,55 @@ mod tests {
             .count();
         assert_eq!(calls, 1, "built once, in `plan`");
     }
+
+    #[tokio::test]
+    async fn a_deleted_function_and_its_changed_test_share_a_batch() {
+        // [T4 review I2] T-S31 (a), planning half: the range deletes src/app.py and changes its test;
+        // the deleted units are changed on the old side, so the test still travels with the deletion.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 30);
+        let code = python_function("parse", n);
+        let test = "from app import parse\n\ndef test_parse():\n    assert parse() is None\n";
+        let mut before: Vec<(String, String)> = vec![
+            ("src/app.py".into(), code),
+            ("tests/unit/test_app.py".into(), test.into()),
+        ];
+        let mut after: Vec<(String, Option<String>)> = vec![
+            ("src/app.py".into(), None),
+            (
+                "tests/unit/test_app.py".into(),
+                Some(test.replace("is None", "is None  # v2")),
+            ),
+        ];
+        for i in 0..4 {
+            let filler = python_function(&format!("filler{i}"), n);
+            before.push((format!("src/m{i}.py"), filler.clone()));
+            after.push((
+                format!("src/m{i}.py"),
+                Some(filler.replacen("= 0", "= 1", 1)),
+            ));
+        }
+        let b: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let a: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_deref()))
+            .collect();
+        let (_t, ws) = two_commits(&b, &a);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            prompts.len() >= 2,
+            "fixture: the range needs several batches"
+        );
+        let with_code = prompts
+            .iter()
+            .find(|p| p.contains("### src/app.py"))
+            .expect("deletion reviewed");
+        assert!(
+            with_code.contains("### tests/unit/test_app.py"),
+            "the test travels with the deleted code"
+        );
+    }
 }

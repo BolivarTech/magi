@@ -9148,4 +9148,72 @@ mod tests {
             summary.skipped
         );
     }
+
+    #[test]
+    fn a_deleted_code_file_gives_its_units_on_the_old_side() {
+        // [T4 review I2] Changed-units rule (c): a file the range deletes has no new side; every unit
+        // of its old text is a changed unit, on the old side (T-S31 a).
+        let files = vec![ReviewFile {
+            path: "src/a.rs".into(),
+            diff: Some("@@ -1,1 +0,0 @@\n-pub fn gone() {}\n".into()),
+        }];
+        let source =
+            crate::review::test_support::MapSource::new(&[], &[("src/a.rs", "pub fn gone() {}\n")]);
+        let units = changed_units(&files, &source, &LanguageRegistry::new()).expect("derives");
+        assert_eq!(
+            units,
+            vec![UnitKey {
+                file: "src/a.rs".into(),
+                lines: (1, 1),
+                old_side: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_renamed_code_file_gives_its_units_under_the_new_path() {
+        // [T4 review I2] Changed-units rule (d): a rename's units live under its new path (REQ-T01).
+        let diff = "diff --git a/old.rs b/src/b.rs\nrename from old.rs\nrename to src/b.rs\n\
+                    @@ -1,1 +1,1 @@\n-pub fn a() {}\n+pub fn b() {}\n";
+        let files = vec![ReviewFile {
+            path: "src/b.rs".into(),
+            diff: Some(diff.into()),
+        }];
+        let source = crate::review::test_support::MapSource::new(
+            &[("src/b.rs", "pub fn b() {}\n")],
+            &[("old.rs", "pub fn a() {}\n")],
+        );
+        let units = changed_units(&files, &source, &LanguageRegistry::new()).expect("derives");
+        assert_eq!(
+            units,
+            vec![UnitKey {
+                file: "src/b.rs".into(),
+                lines: (1, 1),
+                old_side: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_old_side_read_of_a_deleted_file_fails_the_derivation() {
+        // [T4 review I2, CP2-12-C12] An `Err` reading a range file's old side fails the review as it does
+        // today; an empty list is never derived in silence.
+        struct OldFails;
+        impl ContentSource for OldFails {
+            fn read(&self, _: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                Ok(None)
+            }
+            fn read_old(&self, _: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                Err(ReviewError::Io("old side unreadable".into()))
+            }
+        }
+        let files = vec![ReviewFile {
+            path: "src/a.rs".into(),
+            diff: Some("@@ -1,1 +0,0 @@\n-pub fn gone() {}\n".into()),
+        }];
+        match changed_units(&files, &OldFails, &LanguageRegistry::new()) {
+            Err(ReviewError::Io(cause)) => assert_eq!(cause, "old side unreadable"),
+            other => panic!("expected the read error, got {other:?}"),
+        }
+    }
 }

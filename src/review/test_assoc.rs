@@ -3618,4 +3618,52 @@ mod tests {
         );
         assert_eq!(a.state(&u[0]), UnitTestState::AllSkipped, "java");
     }
+
+    #[test]
+    fn a_changed_range_test_of_a_deleted_code_file_associates_and_anchors() {
+        // [T4 review I2] T-S31 (a): src/a.rs is deleted in the range and tests/a.rs, a range file, changes.
+        // The test pairs with the deleted file's old-side unit by base name: the unit is Tested (never a
+        // false "no test") and the changed test is anchored to it, so the planner can group them.
+        let test = "#[test]\nfn g() { a::gone(); assert!(true); }\n";
+        let src = MapSource::new(
+            &[("tests/a.rs", test)],
+            &[("src/a.rs", "pub fn gone() {}\n"), ("tests/a.rs", test)],
+        );
+        let reg = LanguageRegistry::new();
+        let files = vec![
+            ReviewFile {
+                path: "src/a.rs".into(),
+                diff: Some("@@ -1,1 +0,0 @@\n-pub fn gone() {}\n".into()),
+            },
+            ReviewFile {
+                path: "tests/a.rs".into(),
+                diff: Some(
+                    "@@ -1,2 +1,2 @@\n #[test]\n-x\n+fn g() { a::gone(); assert!(true); }\n".into(),
+                ),
+            },
+        ];
+        let index = LexicalIndex::build_with_old(
+            &[("tests/a.rs".into(), test.into())],
+            &[
+                ("src/a.rs".into(), "pub fn gone() {}\n".into()),
+                ("tests/a.rs".into(), test.into()),
+            ],
+            &reg,
+        );
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: true,
+        };
+        let a = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        assert_eq!(a.state(&unit), UnitTestState::Tested);
+        assert_eq!(a.anchor_of("tests/a.rs", (1, 2)), Some(&unit));
+    }
 }
