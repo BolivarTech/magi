@@ -504,6 +504,10 @@ pub struct Reviewed {
     ranges: HashMap<String, BTreeMap<u32, u32>>,
     /// Files a completed batch showed only as retrieved context (RV09's `context only`).
     context: HashSet<String>,
+    /// `(batch, file)` pairs where that batch showed the file as retrieved context and reviewed
+    /// none of it (REQ-T06c): a finding of that batch on the file is context only, even when
+    /// another batch reviewed the file.
+    batch_context: HashSet<(usize, String)>,
 }
 
 impl Reviewed {
@@ -549,12 +553,33 @@ impl Reviewed {
         self.context.insert(file.to_string());
     }
 
-    /// Records that `batch` showed `file` only as retrieved context.
-    pub fn add_batch_context(&mut self, _batch: usize, _file: &str) {}
+    /// Records that `batch` showed `file` as retrieved context while none of its own items
+    /// reviews the file (REQ-T06c). O(1) expected.
+    ///
+    /// Precondition: call it only for a file that no item of `batch` reviews (a hunk, a unit or
+    /// a whole file); `Reviewed` keeps no per-batch record of what was reviewed and cannot check.
+    ///
+    /// # Arguments
+    ///
+    /// * `batch` - The index of the batch that showed the context.
+    /// * `file` - The workspace-relative path of the context item.
+    pub fn add_batch_context(&mut self, batch: usize, file: &str) {
+        self.batch_context.insert((batch, file.to_string()));
+    }
 
-    /// Whether `batch` showed `file` only as retrieved context.
-    pub fn context_only_in(&self, _batch: usize, _file: &str) -> bool {
-        false
+    /// Whether `batch` showed `file` only as retrieved context, as recorded by
+    /// [`Reviewed::add_batch_context`]. O(1) expected.
+    ///
+    /// # Arguments
+    ///
+    /// * `batch` - The index of the batch whose finding is validated.
+    /// * `file` - The workspace-relative path the finding names.
+    ///
+    /// # Returns
+    ///
+    /// `true` when that batch recorded the file as context only.
+    pub fn context_only_in(&self, batch: usize, file: &str) -> bool {
+        self.batch_context.contains(&(batch, file.to_string()))
     }
 
     /// Whether `file` was shown only as retrieved context. O(1) expected.

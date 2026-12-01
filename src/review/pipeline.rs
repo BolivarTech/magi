@@ -949,6 +949,8 @@ pub async fn run_review(
     for f in &finished {
         let mut agents = f.report.agents.clone();
         let answered = agents.iter().map(|a| a.agent).collect();
+        // `record_shown_context` above recorded every completed batch before any finding is
+        // validated, as for the union of reviewed lines (REQ-T06c needs the same order).
         let validation = validate_batch(
             &mut agents,
             f.batch,
@@ -2891,6 +2893,10 @@ fn test_spots<'a>(items: impl Iterator<Item = &'a ContextItem>) -> BTreeSet<Dedu
 /// lines are). The side is kept where it decides something, the gate's faces
 /// ([`add_unit_faces`]): an old-only line is judged on the old side, a number on both sides is
 /// `ambiguous diff side` and never filtered (`old_unit_lines_keep_their_side`).
+///
+/// Also records, per batch, each context file the batch shows without reviewing any item of it
+/// ([`Reviewed::add_batch_context`], REQ-T06c): `validate_batch` discards that batch's findings on
+/// the file even when another batch reviewed it.
 // MAGI FIX (MS3 §6 loop13): the reviewed lines took every unit; the faces only explained ones.
 fn record_shown_context(
     reviewed: &mut Reviewed,
@@ -2906,7 +2912,13 @@ fn record_shown_context(
         for item in items {
             match explained_unit(&changes, item) {
                 Some((first, last)) => reviewed.add_lines(&item.file, first, last),
-                None => reviewed.add_context_file(&item.file),
+                None => {
+                    reviewed.add_context_file(&item.file);
+                    // REQ-T06c: context in a batch that reviews none of the file.
+                    if batch.items.iter().all(|i| i.file() != item.file) {
+                        reviewed.add_batch_context(batch.index, &item.file);
+                    }
+                }
             }
         }
     }

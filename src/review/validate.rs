@@ -242,7 +242,11 @@ fn first_missing_symbol(finding: &Finding, index: &LexicalIndex) -> Option<Strin
 
 /// The failed check of one finding, if any: file, then range, then symbol (the first to fail
 /// names the cause). The symbol is set only for `UnknownSymbol`.
+///
+/// A file that `batch` showed only as context is `ContextOnly` first, even when another batch
+/// reviewed it (REQ-T06c): it would duplicate a finding its reviewing batch already made.
 fn check(
+    batch: usize,
     finding: &Finding,
     location: &(String, Option<u32>),
     reviewed: &Reviewed,
@@ -250,6 +254,9 @@ fn check(
 ) -> Option<(DiscardCause, Option<String>)> {
     finding.file.as_ref()?;
     let (file, line) = location;
+    if reviewed.context_only_in(batch, file) {
+        return Some((DiscardCause::ContextOnly, None));
+    }
     if !reviewed.has_file(file) {
         let cause = if reviewed.is_context_file(file) {
             DiscardCause::ContextOnly
@@ -340,7 +347,7 @@ pub fn validate_batch(
                     location.0.clone_from(new_path);
                 }
             }
-            let verdict = check(&finding, &location, reviewed, index);
+            let verdict = check(batch, &finding, &location, reviewed, index);
             // MAGI FIX (S6 loop 5): RV09's lists are made before consolidation, which redacts on
             // its way in, so they are redacted here, where they are made.
             let record = |cause, symbol| Discarded {
