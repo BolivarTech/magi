@@ -4291,4 +4291,97 @@ mod tests {
         assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
         assert!(a.tests_of(&u[0]).is_empty());
     }
+
+    // ---- Criterion 4 fix (U25): a class unit is named by its own name and its methods, like an impl ----
+
+    #[test]
+    fn a_python_class_is_associated_through_a_method_call_on_an_instance() {
+        // [C4 U25] AI-Tarot: `adapter.decide(...)` did not associate `MagiDecideAdapter`, so its batch carried a
+        // false REQ-T14 line. The instance comes from a helper, so the test unit never names the class.
+        let test = "from pkg.adapter import Adapter\n\ndef make():\n    return Adapter()\n\ndef test_x():\n    a = make()\n    assert a.decide() == 1\n";
+        let (a, u) = associated(
+            &[
+                (
+                    "src/pkg/adapter.py",
+                    "class Adapter:\n    def decide(self):\n        return 1\n",
+                ),
+                ("tests/unit/test_other_name.py", test),
+            ],
+            &[
+                ("src/pkg/adapter.py", "Adapter", (1, 3)),
+                ("tests/unit/test_other_name.py", "", (1, 8)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0]).len(), 1);
+        assert_eq!(a.tests_of(&u[0])[0].label, "test_x");
+    }
+
+    #[test]
+    fn a_java_class_is_associated_through_a_method_call_by_reference() {
+        // [C4 U25] REQ-T16 (c) counts `.method(`: a Java class answers to its methods' names.
+        let (a, u) = associated(
+            &[
+                (
+                    "src/main/java/a/Pay.java",
+                    "class Pay {\n    int pay(int x) {\n        return x + 1;\n    }\n}\n",
+                ),
+                (
+                    "src/test/java/a/OtherTest.java",
+                    "class OtherTest {\n    @Test\n    void pays() {\n        assertEquals(2, make().pay(1));\n    }\n}\n",
+                ),
+            ],
+            &[
+                ("src/main/java/a/Pay.java", "Pay", (1, 5)),
+                ("src/test/java/a/OtherTest.java", "", (1, 6)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn a_javascript_class_is_associated_through_a_method_call_by_reference() {
+        // [C4 U25] The same for a JS class, whose methods carry no keyword.
+        let (a, u) = associated(
+            &[
+                (
+                    "lib/pay.js",
+                    "class Pay {\n  pay(x) {\n    return x + 1;\n  }\n}\n",
+                ),
+                (
+                    "checks/other.test.js",
+                    "it('p', () => {\n  expect(make().pay(1)).toBe(2);\n});\n",
+                ),
+            ],
+            &[
+                ("lib/pay.js", "Pay", (1, 5)),
+                ("checks/other.test.js", "", (1, 3)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn a_class_whose_only_method_name_is_common_is_undetermined_not_untested() {
+        // [C4 U25] D1 / REQ-T14c: eleven production units call `.run()`, so the method name is cut as common and the
+        // search for the class is incomplete: never a false "no test".
+        let mut new: Vec<(String, String)> = vec![(
+            "src/svc.py".into(),
+            "class Svc:\n    def run(self):\n        return 1\n".into(),
+        )];
+        for i in 0..11 {
+            new.push((
+                format!("src/c{i}.py"),
+                "def f(s):\n    return s.run()\n".into(),
+            ));
+        }
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let mut changed: Vec<(&str, &str, (u32, u32))> = vec![("src/svc.py", "Svc", (1, 3))];
+        for (p, _) in &refs[1..] {
+            changed.push((*p, "", (1, 2)));
+        }
+        let (a, u) = associated(&refs, &changed);
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+        assert!(a.tests_of(&u[0]).is_empty());
+    }
 }

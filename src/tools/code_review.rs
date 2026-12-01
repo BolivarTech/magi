@@ -7173,6 +7173,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_class_tested_through_a_method_call_travels_with_its_test_and_gets_no_no_test_line() {
+        // [C4 U25] The AI-Tarot shape: a changed class, fillers that force several batches, and a changed test with
+        // an unrelated name that imports the module and calls a method on an instance built by a helper.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 30);
+        let body: String = (0..n)
+            .map(|i| format!("        v_{i:04} = {i}\n"))
+            .collect();
+        let class = format!("class Adapter:\n    def decide(self):\n{body}        return 1\n");
+        let test = "from pkg.adapter import Adapter\n\n\ndef make():\n    return Adapter()\n\n\ndef test_x():\n    a = make()\n    assert a.decide() == 1\n";
+        let mut before: Vec<(String, String)> = vec![
+            ("src/pkg/adapter.py".into(), class.clone()),
+            ("tests/unit/test_other_name.py".into(), test.into()),
+        ];
+        let mut after: Vec<(String, String)> = vec![
+            ("src/pkg/adapter.py".into(), class.replacen("= 0", "= 1", 1)),
+            (
+                "tests/unit/test_other_name.py".into(),
+                test.replace("== 1", "== 1  # v2"),
+            ),
+        ];
+        for i in 0..4 {
+            let filler = python_function(&format!("filler{i}"), n);
+            before.push((format!("src/m{i}.py"), filler.clone()));
+            after.push((format!("src/m{i}.py"), filler.replacen("= 0", "= 1", 1)));
+        }
+        let b: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let a: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|(p, c)| (p.as_str(), Some(c.as_str())))
+            .collect();
+        let (_t, ws) = two_commits(&b, &a);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            prompts.len() >= 2,
+            "fixture: the range needs several batches"
+        );
+        let with_code = prompts
+            .iter()
+            .find(|p| p.contains("### src/pkg/adapter.py"))
+            .expect("code reviewed");
+        assert!(
+            with_code.contains("### tests/unit/test_other_name.py"),
+            "the test travels with its class"
+        );
+        assert!(!with_code.contains(NO_TEST), "no false REQ-T14 line");
+        assert!(with_code.contains(JUDGE), "the REQ-T16c instruction");
+    }
+
+    #[tokio::test]
     async fn a_pair_split_across_batches_names_the_other_batch_from_one() {
         // T-S6: code and test do not fit together; each prompt names the other's batch.
         let limit = runner_limit(&pool());
