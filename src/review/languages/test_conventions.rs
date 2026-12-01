@@ -8,6 +8,8 @@
 //! tables; every text is read through the code-only view of the language's lexer
 //! ([`code_only_view`]), so a mark inside a comment or a string never counts.
 
+use std::collections::HashSet;
+
 use super::scanner::{code_only_view, LexicalRules};
 use super::{SemanticUnit, TestPathRole, UnitKind};
 
@@ -830,7 +832,7 @@ impl TestLanguage {
         };
         let stem = parts.stem;
         let plain = format!("{stem}.{ext}");
-        let mut cands = Vec::new();
+        let mut cands = UniqueStrings::new();
         match self {
             TestLanguage::Rust => {
                 push_cand(&mut cands, RUST_TEST_DIR, &format!("{stem}.rs"));
@@ -891,7 +893,7 @@ impl TestLanguage {
                 }
             }
         }
-        cands
+        cands.into_vec()
     }
 
     /// Whether `unit` is a test unit by this language's convention (REQ-T16 a); see
@@ -956,7 +958,8 @@ impl TestLanguage {
     /// # Returns
     ///
     /// The module paths, `/`-separated, in text order, without duplicates. Linear in the text for Python, Java and
-    /// C / C++; see [`rust_imports`] and [`js_imports`] for theirs.
+    /// C / C++, duplicates dropped through a hash set ([`UniqueStrings`], O(L) expected per module of L bytes);
+    /// see [`rust_imports`] and [`js_imports`] for theirs.
     ///
     /// # Examples
     ///
@@ -1210,21 +1213,49 @@ fn is_plain_repository_path(path: &str) -> bool {
         .all(|comp| !(comp.is_empty() || comp == "." || comp == ".."))
 }
 
-/// Pushes `dir/file` (or `file` alone when `dir` is empty) into `cands` unless it is already there. O(c·L) for
-/// c candidates, a fixed handful.
-fn push_cand(cands: &mut Vec<String>, dir: &str, file: &str) {
+/// Pushes `dir/file` (or `file` alone when `dir` is empty) into `cands` unless it is already there. O(L) expected
+/// for a path of L bytes.
+fn push_cand(cands: &mut UniqueStrings, dir: &str, file: &str) {
     let path = if dir.is_empty() {
         file.to_string()
     } else {
         format!("{dir}/{file}")
     };
-    push_if_new(cands, path);
+    cands.push(path);
 }
 
-/// Pushes `s` into `out` unless it is already there, keeping first-seen order. O(m·L) for m entries.
-fn push_if_new(out: &mut Vec<String>, s: String) {
-    if !out.contains(&s) {
-        out.push(s);
+/// Strings in first-seen order without duplicates: the import and candidate lists. A hash set beside the list
+/// answers whether a string is already kept in O(L) expected for a string of L bytes, so m pushes cost O(m·L) in
+/// total instead of comparing each new string with every one kept (quadratic in m, a denial of service on a test
+/// file of many distinct imports). The set uses the standard library's randomly keyed hasher, so crafted names
+/// cannot force collisions; the order of the result comes from the list alone and stays deterministic.
+struct UniqueStrings {
+    /// The strings kept, in first-seen order.
+    items: Vec<String>,
+    /// The same strings, for the membership test.
+    seen: HashSet<String>,
+}
+
+impl UniqueStrings {
+    /// An empty list. O(1).
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            seen: HashSet::new(),
+        }
+    }
+
+    /// Pushes `s` unless it is already kept, keeping first-seen order. O(L) expected for a string of L bytes.
+    fn push(&mut self, s: String) {
+        if !self.seen.contains(&s) {
+            self.seen.insert(s.clone());
+            self.items.push(s);
+        }
+    }
+
+    /// The strings in first-seen order. O(1).
+    fn into_vec(self) -> Vec<String> {
+        self.items
     }
 }
 
@@ -1966,9 +1997,10 @@ fn next_word(view: &str, from: usize) -> Option<(usize, &str)> {
 ///
 /// The module paths, `/`-separated and without a leading `crate`, in text order, without duplicates. The text is
 /// read word by word once and the `;`, line break and `{` searches never reread it ([`NextChar`]): O(n), plus each
-/// statement's expansion ([`expand_use_groups`]).
+/// statement's expansion ([`expand_use_groups`]) and O(L) expected per module of L bytes kept
+/// ([`UniqueStrings`]).
 fn rust_imports(view: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = UniqueStrings::new();
     let mut semicolons = NextChar::new(view, ';');
     let mut line_ends = NextChar::new(view, '\n');
     let mut braces = NextChar::new(view, '{');
@@ -1998,14 +2030,14 @@ fn rust_imports(view: &str) -> Vec<String> {
                         .next()
                         .and_then(|t| t.strip_suffix(';'));
                     if let Some(name) = declared {
-                        push_if_new(&mut out, name.to_string());
+                        out.push(name.to_string());
                         pos = end_abs.saturating_add(1);
                     }
                 }
             }
         }
     }
-    out
+    out.into_vec()
 }
 
 /// The next occurrence of one character in a text, for searches whose start never moves backwards: the last
@@ -2062,7 +2094,7 @@ impl<'a> NextChar<'a> {
 /// `out` ([`push_rust_module`]): the path itself, or, for a group, each item's path; a [`RUST_SELF_SEGMENT`] or
 /// [`RUST_GLOB_SEGMENT`] item imports the path before it. `depth` counts the groups already entered; a group past
 /// [`MAX_IMPORT_GROUP_DEPTH`] is ignored. O(n·d) for a path of n bytes nested d groups deep, d at most the bound.
-fn expand_use_groups(prefix: &str, path: &str, depth: usize, out: &mut Vec<String>) {
+fn expand_use_groups(prefix: &str, path: &str, depth: usize, out: &mut UniqueStrings) {
     let components = split_top_level_double_colon(path);
     let mut current = prefix.to_string();
     let mut saw_group = false;
@@ -2101,8 +2133,8 @@ fn expand_use_groups(prefix: &str, path: &str, depth: usize, out: &mut Vec<Strin
 }
 
 /// Pushes a Rust module path into `out`, dropping a leading [`RUST_CRATE_PREFIX`] and skipping a path that is empty
-/// or starts with a [`RUST_SKIP_SEGMENTS`] segment. O(n).
-fn push_rust_module(out: &mut Vec<String>, full: &str) {
+/// or starts with a [`RUST_SKIP_SEGMENTS`] segment. O(n) expected ([`UniqueStrings`]).
+fn push_rust_module(out: &mut UniqueStrings, full: &str) {
     if full.is_empty() {
         return;
     }
@@ -2114,7 +2146,7 @@ fn push_rust_module(out: &mut Vec<String>, full: &str) {
     if RUST_SKIP_SEGMENTS.contains(&first) {
         return;
     }
-    push_if_new(out, without_crate.to_string());
+    out.push(without_crate.to_string());
 }
 
 /// The deepest nesting of import groups expanded: Rust `use` brace groups and Python parenthesized import lists. A
@@ -2168,9 +2200,10 @@ fn unwrap_group(s: &str) -> &str {
 ///
 /// # Returns
 ///
-/// The module paths in text order, without duplicates. O(n) plus the duplicate check of each pushed path.
+/// The module paths in text order, without duplicates. O(n): the duplicate check of each pushed path is O(L)
+/// expected for L bytes ([`UniqueStrings`]).
 fn python_imports(view: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = UniqueStrings::new();
     for line in view.lines() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix(PYTHON_IMPORT_PREFIX) {
@@ -2181,7 +2214,7 @@ fn python_imports(view: &str) -> Vec<String> {
                 }
                 let module = name.replace('.', "/");
                 if !is_python_stdlib_first(&module) {
-                    push_if_new(&mut out, module);
+                    out.push(module);
                 }
             }
         } else if let Some(rest) = trimmed.strip_prefix(PYTHON_FROM_PREFIX) {
@@ -2196,7 +2229,7 @@ fn python_imports(view: &str) -> Vec<String> {
             if dots == 0 {
                 let module = rest_module.replace('.', "/");
                 if !module.is_empty() && !is_python_stdlib_first(&module) {
-                    push_if_new(&mut out, module);
+                    out.push(module);
                 }
             } else if rest_module.is_empty() {
                 for token in parse_comma_list(names_rest, 0) {
@@ -2205,15 +2238,15 @@ fn python_imports(view: &str) -> Vec<String> {
                         continue;
                     }
                     let module = format!("{}{}", relative_prefix(dots), name.replace('.', "/"));
-                    push_if_new(&mut out, module);
+                    out.push(module);
                 }
             } else {
                 let module = format!("{}{}", relative_prefix(dots), rest_module.replace('.', "/"));
-                push_if_new(&mut out, module);
+                out.push(module);
             }
         }
     }
-    out
+    out.into_vec()
 }
 
 /// Whether the first segment of `module` is in [`PYTHON_STDLIB_MODULES`]. O(s) for the table's s names.
@@ -2293,9 +2326,10 @@ fn balanced(s: &str, open: char, close: char) -> bool {
 }
 
 /// Java imports (REQ-T02c): `import a.b.C;` and `import static a.b.C.m;` give `a/b/C` and `a/b/C/m`, a wildcard
-/// import its package; [`JAVA_STDLIB_PREFIXES`] packages are dropped. O(n).
+/// import its package; [`JAVA_STDLIB_PREFIXES`] packages are dropped. O(n) expected, duplicates dropped through
+/// [`UniqueStrings`].
 fn java_imports(view: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = UniqueStrings::new();
     for line in view.lines() {
         let trimmed = line.trim_start();
         let Some(rest) = trimmed
@@ -2314,9 +2348,9 @@ fn java_imports(view: &str) -> Vec<String> {
         let content = content
             .strip_suffix(JAVA_WILDCARD_SUFFIX)
             .unwrap_or(content);
-        push_if_new(&mut out, content.replace('.', "/"));
+        out.push(content.replace('.', "/"));
     }
-    out
+    out.into_vec()
 }
 
 /// JavaScript / TypeScript imports (REQ-T02c): the specifier of `… from "x"`, `import "x"`, `import("x")` and
@@ -2331,9 +2365,9 @@ fn java_imports(view: &str) -> Vec<String> {
 /// # Returns
 ///
 /// The module paths in text order, without duplicates. The text is read word by word once, O(n), plus each
-/// specifier string read.
+/// specifier string read and O(L) expected per module of L bytes kept ([`UniqueStrings`]).
 fn js_imports(view: &str, text: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = UniqueStrings::new();
     let mut pos = 0usize;
     while let Some((idx, word)) = next_word(view, pos) {
         let end = idx.saturating_add(word.len());
@@ -2362,7 +2396,7 @@ fn js_imports(view: &str, text: &str) -> Vec<String> {
             pos = after_raw_quote(text, q_off, q_char);
         }
     }
-    out
+    out.into_vec()
 }
 
 /// Whether the byte at `idx` of `view` is a `(`. O(1).
@@ -2406,13 +2440,14 @@ fn after_raw_quote(text: &str, open_off: usize, quote: char) -> usize {
 
 /// Pushes a JavaScript / TypeScript import specifier as a repository module when it is relative (starts with
 /// [`CURRENT_DIR_PREFIX`] or [`PARENT_DIR_PREFIX`]): a leading `./` is dropped and a known extension
-/// ([`JS_IMPORT_EXTENSIONS`]) stripped. A package specifier (`react`, `node:fs`) is no repository module. O(n).
-fn add_js_module(out: &mut Vec<String>, spec: &str) {
+/// ([`JS_IMPORT_EXTENSIONS`]) stripped. A package specifier (`react`, `node:fs`) is no repository module. O(n) expected
+/// ([`UniqueStrings`]).
+fn add_js_module(out: &mut UniqueStrings, spec: &str) {
     if !(spec.starts_with(CURRENT_DIR_PREFIX) || spec.starts_with(PARENT_DIR_PREFIX)) {
         return;
     }
     let without_leading = spec.strip_prefix(CURRENT_DIR_PREFIX).unwrap_or(spec);
-    push_if_new(out, strip_js_extension(without_leading));
+    out.push(strip_js_extension(without_leading));
 }
 
 /// `path` without its last extension when that extension is in [`JS_IMPORT_EXTENSIONS`]. O(n).
@@ -2434,9 +2469,10 @@ fn strip_js_extension(path: &str) -> String {
 ///
 /// # Returns
 ///
-/// The module paths in text order, without duplicates. O(n).
+/// The module paths in text order, without duplicates. O(n) expected, duplicates dropped through
+/// [`UniqueStrings`].
 fn c_imports(view: &str, text: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = UniqueStrings::new();
     let mut offset = 0usize;
     for line in view.split('\n') {
         if let Some(q_idx) = line.find('"') {
@@ -2445,13 +2481,13 @@ fn c_imports(view: &str, text: &str) -> Vec<String> {
                 let abs = offset.saturating_add(q_idx);
                 if let Some(path) = raw_string_between_quotes(text, abs, '"') {
                     let normalized = path.replace('\\', "/");
-                    push_if_new(&mut out, strip_last_extension(&normalized));
+                    out.push(strip_last_extension(&normalized));
                 }
             }
         }
         offset = offset.saturating_add(line.len()).saturating_add(1);
     }
-    out
+    out.into_vec()
 }
 
 /// Whether `prefix` is a C preprocessor [`C_INCLUDE_DIRECTIVE`] directive, blanks allowed after the `#`. O(n).
