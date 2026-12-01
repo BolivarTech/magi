@@ -2011,19 +2011,20 @@ impl DeliveredTests {
             .filter(|i| i.kind == ContextKind::Test)
             .filter_map(dedup_key)
             .collect();
-        let trimmed = selection
-            .mandatory
-            .iter()
-            .chain(&selection.optional)
-            .map(|t| test_spot(t))
-            .filter(|k| !fates.reached.contains(k) || fates.paid.contains(k))
-            .collect();
-        let withheld = fates
-            .reached
-            .iter()
-            .filter(|k| !sent.contains(*k) && !fates.paid.contains(*k))
-            .cloned()
-            .collect();
+        let mut trimmed = BTreeSet::new();
+        let mut withheld = BTreeSet::new();
+        for test in selection.mandatory.iter().chain(&selection.optional) {
+            let spot = test_spot(test);
+            match test_fate(&spot, &test.label, fates, &sent) {
+                TestFate::Sent => {}
+                TestFate::Trimmed => {
+                    trimmed.insert(spot);
+                }
+                TestFate::Silent => {
+                    withheld.insert(spot);
+                }
+            }
+        }
         Self {
             capped,
             trimmed,
@@ -2657,6 +2658,7 @@ async fn prepare_contexts_tracked(
         let mut fate = TestFates {
             reached: test_spots(assembled.items.iter()),
             paid: BTreeSet::new(),
+            space_labels: BTreeSet::new(),
         };
         summary.trimmed.extend(
             assembled
@@ -2810,6 +2812,36 @@ struct TestFates {
     reached: BTreeSet<DedupKey>,
     /// The test items [`pay_for_growth`] trimmed for space after egress.
     paid: BTreeSet<DedupKey>,
+    /// The labels of the test items the assembly declared trimmed for space. Red stub: unfilled.
+    space_labels: BTreeSet<String>,
+}
+
+/// What became of one selected test in its batch. Red stub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TestFate {
+    /// In the prompt.
+    Sent,
+    /// Trimmed for space.
+    Trimmed,
+    /// Withheld or never read back.
+    Silent,
+}
+
+/// The fate of the selected test at `spot` labelled `label`. Red stub: today's rule.
+fn test_fate(
+    spot: &DedupKey,
+    label: &str,
+    fates: &TestFates,
+    sent: &BTreeSet<DedupKey>,
+) -> TestFate {
+    let _ = (label, &fates.space_labels);
+    if sent.contains(spot) {
+        TestFate::Sent
+    } else if !fates.reached.contains(spot) || fates.paid.contains(spot) {
+        TestFate::Trimmed
+    } else {
+        TestFate::Silent
+    }
 }
 
 /// The [`dedup_key`] of every test item of `items`. O(n log n).
@@ -10157,5 +10189,86 @@ mod tests {
                 "{cost} > {NOTES_RESERVE_TOKENS}"
             );
         }
+    }
+
+    // ---- Task 6, fix round 1 ----
+
+    #[test]
+    fn the_notes_reserve_is_exactly_the_widest_block_a_batch_can_carry() {
+        // Fix round 1 (review Important 1, mutations k/k2): the reserve is pinned to the widest block a batch can
+        // write, built from the bound's own pieces: path and label made of 4-byte characters past the cut, the
+        // widest fixed text with its placeholder at 20 digits, MAX_NOTES_PER_BATCH such lines, the summary line with
+        // a 20-digit count, and the opener. Dropping the summary term or the placeholder widening shrinks the bound
+        // below this block; any slack left in it makes the bound larger than the block.
+        let wide = "\u{1D11E}".repeat(MAX_NOTE_LABEL_CHARS * 3);
+        let digits = usize::MAX.to_string();
+        let line = [
+            TESTS_ELSEWHERE_NOTE,
+            NO_TEST_FOUND_NOTE,
+            TESTS_LEFT_OUT_NOTE,
+            TESTS_CAPPED_NOTE,
+            NO_ASSERTION_NOTE,
+            JUDGE_TESTS_NOTE,
+            CODE_ELSEWHERE_NOTE,
+            ALL_SKIPPED_NOTE,
+        ]
+        .iter()
+        .map(|text| {
+            note_line(&wide, &wide, &text.replace("{n}", &digits))
+                .expect("a plain label gets its line")
+        })
+        .max_by_key(String::len)
+        .expect("eight texts");
+        let summary = NOTES_LEFT_OUT_SUMMARY.replace("{k}", &digits);
+        let block = format!(
+            "{NOTES_OPEN}{}{summary}\n",
+            format!("{line}\n").repeat(MAX_NOTES_PER_BATCH)
+        );
+        assert_eq!(
+            estimate_tokens(&block),
+            NOTES_RESERVE_TOKENS,
+            "the reserve is the widest block, no more and no less"
+        );
+    }
+
+    #[test]
+    fn a_selected_test_never_read_back_is_silent_never_left_out_for_space() {
+        // Fix round 1 (review Minor 2): a selected test that reached no egress was trimmed for space only when the
+        // assembly declared it trimmed; one the source could not read back gets no line, like a withheld test
+        // (REQ-T14c), never the false «left out for space».
+        let spot = |f: &str| (f.to_string(), (1, 2), false);
+        let fates = TestFates {
+            reached: [
+                spot("tests/sent.py"),
+                spot("tests/withheld.py"),
+                spot("tests/paid.py"),
+            ]
+            .into(),
+            paid: [spot("tests/paid.py")].into(),
+            space_labels: ["test_trimmed".to_string()].into(),
+        };
+        let sent: BTreeSet<DedupKey> = [spot("tests/sent.py")].into();
+        let fate = |f: &str, label: &str| test_fate(&spot(f), label, &fates, &sent);
+        assert_eq!(fate("tests/sent.py", "test_sent"), TestFate::Sent);
+        assert_eq!(
+            fate("tests/paid.py", "test_paid"),
+            TestFate::Trimmed,
+            "trimmed after egress"
+        );
+        assert_eq!(
+            fate("tests/trimmed.py", "test_trimmed"),
+            TestFate::Trimmed,
+            "trimmed by the assembly"
+        );
+        assert_eq!(
+            fate("tests/withheld.py", "test_withheld"),
+            TestFate::Silent,
+            "withheld by egress"
+        );
+        assert_eq!(
+            fate("tests/unread.py", "test_unread"),
+            TestFate::Silent,
+            "never read back"
+        );
     }
 }

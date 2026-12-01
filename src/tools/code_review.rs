@@ -7478,4 +7478,62 @@ mod tests {
             assert!(magi_rs::review::window::estimate_tokens(p) <= cap);
         }
     }
+
+    #[tokio::test]
+    async fn an_undetermined_unit_stays_silent_even_with_a_changed_test_in_another_batch() {
+        // Fix round 1 (review Important 1, mutation i): src/app.py and lib/app.py share the candidate tests/test_app.py,
+        // so both `parse` units are Undetermined (D3); checks/test_things.py, changed, calls `parse` without an
+        // assertion and is associated with both by reference. Each unit fills most of a batch, so the changed test is
+        // reviewed apart from at least one of them: without the Undetermined guards that unit would name the test's
+        // batch (REQ-T09) and the test its batch (CODE_ELSEWHERE).
+        let limit = runner_limit(&pool());
+        let code = python_function("parse", lines_for(limit, 45));
+        let bumped = code.replacen("= 0", "= 1", 1);
+        let t_v1 = "def test_p():\n    parse()\n";
+        let t_v2 = "def test_p():\n    parse()\n    parse()\n";
+        let (_t, ws) = two_commits(
+            &[
+                ("checks/test_things.py", t_v1),
+                ("lib/app.py", &code),
+                ("src/app.py", &code),
+                ("tests/test_app.py", "def test_x():\n    assert True\n"),
+            ],
+            &[
+                ("checks/test_things.py", Some(t_v2)),
+                ("lib/app.py", Some(&bumped)),
+                ("src/app.py", Some(&bumped)),
+            ],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let at = |needle: &str| {
+            prompts
+                .iter()
+                .position(|p| p.contains(needle))
+                .expect(needle)
+        };
+        let (test, lib, src) = (
+            at("### checks/test_things.py"),
+            at("### lib/app.py"),
+            at("### src/app.py"),
+        );
+        assert!(
+            test != lib || test != src,
+            "fixture: the changed test is reviewed apart from one of its units"
+        );
+        let all = prompts.concat();
+        for text in [
+            "The tests of this code are reviewed in batch",
+            "The code associated with these tests is reviewed in batch",
+            NO_TEST,
+            NO_ASSERT,
+            JUDGE,
+            ALL_SKIPPED,
+            "Tests for this unit exist but were left out",
+        ] {
+            assert!(
+                !all.contains(text),
+                "an undetermined unit is silent: {text}"
+            );
+        }
+    }
 }
