@@ -6813,6 +6813,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_out_of_range_test_sent_masked_is_declared_masked() {
+        // [final review W1] tests/unit/test_app.py is untouched by the range and holds a one-line secret: the review's
+        // cached source masks it on read, so it is sent masked as `test` context, and the report must list it under
+        // `masked` like every other file sent masked (it never left the process before 0.27.0).
+        let key = concat!("sk-ant-", "api03-", "CCCCCCCCCCCCCCCCCCCC"); // allow-secret-scan
+        let v1 = "class Svc:\n    def parse(self):\n        return 1\n";
+        let v2 = v1.replace("return 1", "return 2");
+        let test = format!(
+            "from app import Svc\n\ndef test_parse():\n    key = \"{key}\"\n    assert Svc().parse() == 2\n"
+        );
+        let (_t, ws) = two_commits(
+            &[("src/app.py", v1), ("tests/unit/test_app.py", &test)],
+            &[("src/app.py", Some(&v2))],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert!(
+            prompts[0].contains("assert Svc().parse() == 2"),
+            "fixture: the test is sent as context: {}",
+            prompts[0]
+        );
+        assert!(
+            prompts[0].contains("<redacted: anthropic-key>") && !prompts[0].contains("CCCCCCCCCC"),
+            "the test is sent masked: {}",
+            prompts[0]
+        );
+        let rendered = run.expect("runs");
+        let masked: Vec<&str> = rendered.json["masked"]
+            .as_array()
+            .map(|m| m.iter().filter_map(|e| e["path"].as_str()).collect())
+            .unwrap_or_default();
+        assert!(masked.contains(&"tests/unit/test_app.py"), "{masked:?}");
+    }
+
+    #[tokio::test]
     async fn a_method_of_a_rust_impl_gets_its_unchanged_test_as_context() {
         // [T5 review C1, fix2 Concern 1] The `impl` block is the changed unit; a hunk in one of its methods reserves
         // and sends the unchanged integration test at its candidate path `tests/svc.rs`.
