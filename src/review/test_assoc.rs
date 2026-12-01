@@ -2615,11 +2615,13 @@ mod tests {
             &[("src/m.rs", "a", (1, 1)), ("src/m.rs", "b", (2, 2))],
         );
         assert_eq!(a.state(&u[0]), UnitTestState::Tested);
-        assert_eq!(
-            a.state(&u[1]),
-            UnitTestState::Untested,
+        // [C4 U26] Nothing calls `b` (its list is empty); beside the Tested `a` it is Undetermined, no longer
+        // Untested (spec change U26).
+        assert!(
+            a.tests_of(&u[1]).is_empty(),
             "no candidate path exists and nothing calls `b`"
         );
+        assert_eq!(a.state(&u[1]), UnitTestState::Undetermined);
     }
 
     #[test]
@@ -3140,7 +3142,10 @@ mod tests {
             &changed,
         );
         assert_eq!(a.state(&u[0]), UnitTestState::Tested);
-        assert_eq!(a.state(&u[1]), UnitTestState::Untested);
+        // [C4 U26] `render` gets nothing from the pair (asserted by its empty list); beside the Tested `parse` it is
+        // Undetermined, no longer Untested (spec change U26).
+        assert!(a.tests_of(&u[1]).is_empty());
+        assert_eq!(a.state(&u[1]), UnitTestState::Undetermined);
         // A paired test that calls no unit of its pair associates with none (REQ-T16 c); the whole-file rule is the
         // same file's alone (REQ-T03, T-S33).
         let (b, v) = associated(
@@ -3439,11 +3444,13 @@ mod tests {
             &reg,
             &|_| true,
         );
-        assert_eq!(
-            a.state(&parse),
-            UnitTestState::Untested,
-            "fixture: its search is complete and finds nothing"
+        // [C4 U26] `parse` finds nothing, and `render`, in the same file, is Tested: `parse` is Undetermined (was
+        // Untested before U26; the spec changed, the fixture did not).
+        assert!(
+            a.tests_of(&parse).is_empty(),
+            "fixture: its search finds nothing"
         );
+        assert_eq!(a.state(&parse), UnitTestState::Undetermined);
         assert_eq!(a.state(&render), UnitTestState::Tested);
         let released = src.1.lock().expect("lock").clone();
         assert!(
@@ -4408,5 +4415,75 @@ mod tests {
         let (a, u) = associated(&refs, &changed);
         assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
         assert!(a.tests_of(&u[0]).is_empty());
+    }
+
+    // ---- Criterion 4 fix (U26): an unassociated unit beside a tested one is Undetermined ----
+
+    #[test]
+    fn a_helper_in_a_file_with_a_tested_unit_is_undetermined_not_untested() {
+        // [C4 U26] A private helper exercised through the public API has no direct association; its file has a
+        // tested unit, so "no test found" would be a false REQ-T14 line.
+        let (a, u) = associated(
+            &[
+                (
+                    "src/app.py",
+                    "def parse():\n    return 1\n\n\ndef _helper():\n    return 2\n",
+                ),
+                (
+                    "tests/unit/test_app.py",
+                    "from app import parse\n\ndef test_parse():\n    assert parse() == 1\n",
+                ),
+            ],
+            &[
+                ("src/app.py", "parse", (1, 2)),
+                ("src/app.py", "_helper", (5, 6)),
+                ("tests/unit/test_app.py", "", (1, 4)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.state(&u[1]), UnitTestState::Undetermined);
+        assert!(a.tests_of(&u[1]).is_empty());
+    }
+
+    #[test]
+    fn a_helper_beside_a_unit_whose_tests_lack_assertions_is_undetermined() {
+        // [C4 U26] "Tests without assertion" counts as a unit with tests for the rule.
+        let (a, u) = associated(
+            &[
+                (
+                    "src/app.py",
+                    "def parse():\n    return 1\n\n\ndef _helper():\n    return 2\n",
+                ),
+                (
+                    "tests/unit/test_app.py",
+                    "from app import parse\n\ndef test_parse():\n    parse()\n",
+                ),
+            ],
+            &[
+                ("src/app.py", "parse", (1, 2)),
+                ("src/app.py", "_helper", (5, 6)),
+                ("tests/unit/test_app.py", "", (1, 4)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::NoAssertion);
+        assert_eq!(a.state(&u[1]), UnitTestState::Undetermined);
+    }
+
+    #[test]
+    fn two_unassociated_units_of_a_file_with_no_test_both_stay_untested() {
+        // [C4 U26] The rule needs another unit of the file with tests: a file with none keeps the REQ-T14 state on
+        // every unit (T-S13, T-S15). Passes before the change by design: it guards against over-applying the rule.
+        let (a, u) = associated(
+            &[(
+                "src/app.py",
+                "def parse():\n    return 1\n\n\ndef render():\n    return 2\n",
+            )],
+            &[
+                ("src/app.py", "parse", (1, 2)),
+                ("src/app.py", "render", (5, 6)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+        assert_eq!(a.state(&u[1]), UnitTestState::Untested);
     }
 }

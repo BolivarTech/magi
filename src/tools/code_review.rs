@@ -7226,6 +7226,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_helper_beside_a_tested_unit_gets_no_fixed_line() {
+        // [C4 U26] `_helper` has no direct test but `parse`, in the same file, has one: `_helper` is Undetermined and
+        // gets no fixed line at all; `parse` gets the REQ-T16c instruction only.
+        let v1 = "def parse():\n    return 1\n\n\ndef _helper():\n    return 2\n";
+        let v2 = "def parse():\n    return 10\n\n\ndef _helper():\n    return 20\n";
+        let test = "from app import parse\n\ndef test_parse():\n    assert parse() == 10\n";
+        let (_t, ws) = two_commits(
+            &[("src/app.py", v1), ("tests/unit/test_app.py", test)],
+            &[("src/app.py", Some(v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let all = prompts.concat();
+        assert_eq!(all.matches(NO_TEST).count(), 0, "{all}");
+        assert!(!all.contains(NO_ASSERT) && !all.contains(ALL_SKIPPED));
+        assert_eq!(all.matches(JUDGE).count(), 1, "parse only: {all}");
+        let judge = all.lines().find(|l| l.ends_with(JUDGE)).expect("the line");
+        assert!(
+            judge.contains("parse") && !judge.contains("_helper"),
+            "{judge}"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_untested_units_of_a_file_with_no_test_each_get_the_no_test_line() {
+        // [C4 U26] Without a tested unit in the file, the rule does not apply: both units keep the REQ-T14 line.
+        // Passes before the change by design (guards against over-applying U26).
+        let v1 = "def parse():\n    return 1\n\n\ndef render():\n    return 2\n";
+        let v2 = "def parse():\n    return 10\n\n\ndef render():\n    return 20\n";
+        let (_t, ws) = two_commits(&[("src/app.py", v1)], &[("src/app.py", Some(v2))]);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.concat().matches(NO_TEST).count(), 2);
+    }
+
+    #[tokio::test]
     async fn a_pair_split_across_batches_names_the_other_batch_from_one() {
         // T-S6: code and test do not fit together; each prompt names the other's batch.
         let limit = runner_limit(&pool());
