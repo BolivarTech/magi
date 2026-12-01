@@ -594,15 +594,21 @@ type ImplNames = ((u32, u32), Vec<String>);
 /// `impl` is no definition of its own ([`definition_units`] leaves it out), so its first line holds
 /// no named unit; a test reaches it by calling one of its methods or its type. O(bytes of `text`)
 /// for the extraction plus the bytes of the impl blocks for their split.
-fn impl_names(extractor: &ExtractorKind, file: &str, text: &str) -> Vec<ImplNames> {
-    extractor
-        .extract_units(text, file, ChangedLines::All)
-        .into_iter()
+fn impl_names(
+    extractor: &ExtractorKind,
+    file: &str,
+    text: &str,
+    units: &[SemanticUnit],
+) -> Vec<ImplNames> {
+    let impls = extractor.extract_units(text, file, ChangedLines::All);
+    impls
+        .iter()
         .filter(|unit| unit.kind == UnitKind::Impl)
+        .chain(units.iter().filter(|unit| unit.kind.holds_methods()))
         .map(|unit| {
             let mut names: Vec<String> = Vec::new();
             let methods = extractor
-                .split_block(&unit)
+                .split_block(unit)
                 .into_iter()
                 .filter(|piece| matches!(piece.kind, UnitKind::Function | UnitKind::Method))
                 .map(|piece| piece.name);
@@ -624,7 +630,8 @@ fn named(extractor: &ExtractorKind, file: &str, text: Option<&str>) -> NamedUnit
     };
     let units = definition_units(extractor, file, text);
     let by_line = narrowest_by_line(&units);
-    (units, by_line, impl_names(extractor, file, text))
+    let impls = impl_names(extractor, file, text, &units);
+    (units, by_line, impls)
 }
 
 /// For each line (1-based, at position line − 1), the position in `units` of the narrowest unit
@@ -1276,15 +1283,24 @@ impl<'a> Search<'a> {
             let names = defs
                 .get(&(file, unit.old_side))
                 .map(|(units, by_line, impls)| {
-                    if let Some((_, names)) = impls.iter().find(|(lines, _)| *lines == unit.lines) {
-                        return names.clone();
+                    let names_at = |lines: (u32, u32)| {
+                        impls
+                            .iter()
+                            .find(|(at, _)| *at == lines)
+                            .map(|(_, names)| names.clone())
+                    };
+                    if let Some(names) = names_at(unit.lines) {
+                        return names;
                     }
                     by_line
                         .get(line.saturating_sub(1) as usize)
                         .copied()
                         .flatten()
                         .and_then(|at| units.get(at as usize))
-                        .map(|u| vec![u.name.clone()])
+                        .map(|u| {
+                            names_at((u.start_line, u.end_line))
+                                .unwrap_or_else(|| vec![u.name.clone()])
+                        })
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
