@@ -6,7 +6,8 @@
 //!
 //! Each batch is what one `consult code-review` receives: hunks of a diff, whole files, or the
 //! units of a whole file too large for one batch, each file preceded by its [`file_header`].
-//! Packing is greedy in input order. This is also the egress point of the review: every item and
+//! Packing is greedy in input order, except that [`plan_batches_grouped`] moves each changed test
+//! item behind the item of the code it tests and packs the two as one group. This is also the egress point of the review: every item and
 //! file header a batch carries passes the secret detector here, whatever an earlier filter
 //! decided. A companion ([`plan_batches_with`]) is only a key and a token count: its text never
 //! enters this module, so whoever builds the companion's text scans it before it joins a prompt.
@@ -711,6 +712,9 @@ pub fn plan_batches(
 /// [`find_secret`] itself.
 ///
 /// O(n) in items (plus O(bytes) for the scan), with one key set per batch.
+///
+/// It is [`plan_batches_grouped`] with an association that anchors nothing, so no item moves: the
+/// packing of a range without code/test pairs is this function's (REQ-T06b).
 ///
 /// # Arguments
 ///
