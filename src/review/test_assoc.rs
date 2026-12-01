@@ -4350,6 +4350,37 @@ mod tests {
         assert!(a.tests_of(&u[0]).is_empty());
     }
 
+    #[test]
+    fn an_impl_with_one_common_name_still_associates_through_another() {
+        // [T5 fix2, Minor 2] D1 / REQ-T04 cut one name at a time: eleven production units call `run`, but none
+        // names `Svc`, so only `run` is cut. A test that calls `Svc(` associates through the type name, and the
+        // impl is Tested. With every name cut (the test above) it is Undetermined; the two tests together tell
+        // "one name cut" from "all names cut".
+        let mut new: Vec<(String, String)> = vec![
+            ("src/svc.rs".into(), rust_impl(&["run"], "")),
+            (
+                "checks/x.rs".into(),
+                "#[test]\nfn runs() {\n    assert_eq!(Svc(1).run(), 1);\n}\n".into(),
+            ),
+        ];
+        for i in 0..11 {
+            new.push((
+                format!("src/c{i}.rs"),
+                "fn f(s: &Other) { s.run(); }\n".into(),
+            ));
+        }
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let mut changed: Vec<(&str, &str, (u32, u32))> =
+            vec![("src/svc.rs", "Svc", (1, 5)), ("checks/x.rs", "", (1, 4))];
+        for (p, _) in &refs[2..] {
+            changed.push((*p, "", (1, 1)));
+        }
+        let (a, u) = associated(&refs, &changed);
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0]).len(), 1);
+        assert_eq!(a.tests_of(&u[0])[0].label, "runs");
+    }
+
     // ---- Criterion 4 fix (U25): a class unit is named by its own name and its methods, like an impl ----
 
     #[test]
