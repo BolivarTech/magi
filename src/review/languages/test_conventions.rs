@@ -1672,12 +1672,16 @@ fn decoration_lines_above(
 ///
 /// # Returns
 ///
-/// Inclusive, 1-based line ranges in declaration order. O(F + c·k) for c classes of k lines each.
+/// Inclusive, 1-based line ranges in declaration order. O(F·k) for the k skip marks: every line is read a bounded
+/// number of times, whatever the classes declared, unclosed or nested ([`BraceBlocks`], [`annotation_runs`]).
 fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let lines = lines_with_offsets(view);
     let last_line = line_number(lines.len().saturating_sub(1));
+    let blocks = BraceBlocks::of(view);
+    let runs = annotation_runs(&lines);
     let mut scopes = Vec::new();
     for (i, &(start, line)) in lines.iter().enumerate() {
+        let mut line_mark_end: Option<Option<usize>> = None;
         for (rel, _) in line.match_indices(JAVA_CLASS_KEYWORD) {
             let before = line.get(..rel).unwrap_or("");
             let after = line
@@ -1694,12 +1698,13 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
             {
                 continue;
             }
-            let above = decoration_lines_above(&lines, i, |l| l.trim_start().starts_with('@'));
+            let (above, run_marked) = runs.get(i).copied().unwrap_or((0, false));
             let first = i.saturating_sub(above);
-            let annotations = lines.get(first..i).unwrap_or(&[]);
-            let marked = std::iter::once(before)
-                .chain(annotations.iter().map(|&(_, l)| l))
-                .any(|t| has_any_mark(t, JAVA_SKIP_MARKS, true));
+            // A mark before the keyword lies wholly before it: the line's first mark ends at or before `rel`
+            // (computed once per line, so many declarations on one line never reread it).
+            let mark_end =
+                *line_mark_end.get_or_insert_with(|| first_mark_end(line, JAVA_SKIP_MARKS));
+            let marked = run_marked || mark_end.is_some_and(|end| end <= rel);
             if !marked {
                 continue;
             }
@@ -1708,38 +1713,92 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
                 .saturating_add(JAVA_CLASS_KEYWORD.len());
             scopes.push((
                 line_number(first),
-                find_java_class_close(view, keyword_end, line_number(i), last_line),
+                blocks.close_line_after(keyword_end).unwrap_or(last_line),
             ));
         }
     }
     scopes
 }
 
-/// The line that closes the block of a Java class whose `class` keyword ends at byte `class_end_abs` of `view` on
-/// line `class_line`: the first `{` after the keyword opens it, braces are followed to the matching `}`; an
-/// unclosed block runs to `last_line`. O(n) in the bytes read.
-fn find_java_class_close(view: &str, class_end_abs: usize, class_line: u32, last_line: u32) -> u32 {
-    let rest = view.get(class_end_abs..).unwrap_or("");
-    let mut depth = 0u32;
-    let mut opened = false;
-    let mut line = class_line;
-    for ch in rest.chars() {
-        match ch {
-            '\n' => line = line.saturating_add(1),
-            '{' => {
-                opened = true;
-                depth = depth.saturating_add(1);
-            }
-            '}' if opened => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return line;
+/// Every `{` of a text with the line of the `}` that closes it, matched in one pass with a stack: the block a
+/// declaration opens is found by a binary search instead of a walk to its end, so many unclosed blocks never reread
+/// the text. A `}` with no open block is ignored; an unclosed block has no close.
+struct BraceBlocks {
+    /// The byte offset of every `{`, ascending.
+    opens: Vec<usize>,
+    /// The 1-based line of the `}` closing the block opened at the same index of `opens`, `None` when unclosed.
+    closes: Vec<Option<u32>>,
+}
+
+impl BraceBlocks {
+    /// Matches the braces of `view`. O(n) in its bytes.
+    fn of(view: &str) -> Self {
+        let mut opens = Vec::new();
+        let mut closes: Vec<Option<u32>> = Vec::new();
+        let mut open_blocks: Vec<usize> = Vec::new();
+        let mut line = 1u32;
+        for (offset, ch) in view.char_indices() {
+            match ch {
+                '\n' => line = line.saturating_add(1),
+                '{' => {
+                    open_blocks.push(opens.len());
+                    opens.push(offset);
+                    closes.push(None);
                 }
+                '}' => {
+                    if let Some(close) = open_blocks.pop().and_then(|block| closes.get_mut(block)) {
+                        *close = Some(line);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+        Self { opens, closes }
     }
-    last_line
+
+    /// The line closing the block opened by the first `{` at or after byte `from`: the block of a Java class whose
+    /// `class` keyword ends at `from`. `None` when no `{` follows or its block is unclosed. O(log b) for b braces.
+    fn close_line_after(&self, from: usize) -> Option<u32> {
+        let block = self.opens.partition_point(|&offset| offset < from);
+        self.closes.get(block).copied().flatten()
+    }
+}
+
+/// For each line of `lines`, how many lines directly above it start with `@` (Java annotations, counted upwards to
+/// the first line that does not), and whether one of them holds a [`JAVA_SKIP_MARKS`] mark. One pass, so a long run
+/// of annotation lines is never recounted per declaration. O(F·k) for the k marks.
+fn annotation_runs(lines: &[(usize, &str)]) -> Vec<(usize, bool)> {
+    let mut runs = Vec::with_capacity(lines.len());
+    let mut run = (0usize, false);
+    for &(_, line) in lines {
+        runs.push(run);
+        run = if line.trim_start().starts_with('@') {
+            (
+                run.0.saturating_add(1),
+                run.1 || has_any_mark(line, JAVA_SKIP_MARKS, true),
+            )
+        } else {
+            (0, false)
+        };
+    }
+    runs
+}
+
+/// The byte offset just past the earliest-ending match of any mark of `marks` in `view` ([`mark_matches`]'s rule,
+/// a word required after it), or `None` when none matches. O(n·k) for k marks.
+fn first_mark_end(view: &str, marks: &[&str]) -> Option<usize> {
+    marks
+        .iter()
+        .filter_map(|mark| {
+            view.match_indices(mark)
+                .map(|(idx, _)| idx)
+                .find(|&idx| {
+                    before_boundary(view, idx)
+                        && is_word_boundary_after(view, idx.saturating_add(mark.len()))
+                })
+                .map(|idx| idx.saturating_add(mark.len()))
+        })
+        .min()
 }
 
 /// Python skipped scopes (REQ-T16d): the whole file when a top-level `pytestmark` skips ([`pytestmark_skips`]);
@@ -1752,20 +1811,18 @@ fn find_java_class_close(view: &str, class_end_abs: usize, class_line: u32, last
 ///
 /// # Returns
 ///
-/// Inclusive, 1-based line ranges in declaration order. O(F + c·k) for c classes of k lines each.
+/// Inclusive, 1-based line ranges in declaration order. O(F·k) for the k marks: each `pytestmark` value is read
+/// up to [`MAX_PYTESTMARK_VALUE_LINES`] lines, and class bodies come from one pass ([`python_class_body_ends`]).
 fn python_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let lines = lines_with_offsets(view);
     let last_line = line_number(lines.len().saturating_sub(1));
     if (0..lines.len()).any(|i| pytestmark_skips(&lines, i)) {
         return vec![(1, last_line)];
     }
+    let body_ends = python_class_body_ends(&lines);
     let mut scopes = Vec::new();
     for (i, &(_, line)) in lines.iter().enumerate() {
-        let is_class = line
-            .trim_start()
-            .strip_prefix(PYTHON_CLASS_KEYWORD)
-            .is_some_and(|rest| rest.starts_with([' ', '\t']));
-        if !is_class {
+        if !is_python_class_line(line) {
             continue;
         }
         let indent = leading_spaces(line);
@@ -1780,20 +1837,61 @@ fn python_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
         {
             continue;
         }
-        let mut end = i;
-        for (k, &(_, next)) in lines.iter().enumerate().skip(i.saturating_add(1)) {
-            if next.trim().is_empty() {
-                continue;
-            }
-            if leading_spaces(next) <= indent {
-                break;
-            }
-            end = k;
-        }
+        let end = body_ends.get(i).copied().flatten().unwrap_or(i);
         scopes.push((line_number(first), line_number(end)));
     }
     scopes
 }
+
+/// Whether `line` declares a Python class: `class` followed by a space or a tab, after its indentation. O(n).
+fn is_python_class_line(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix(PYTHON_CLASS_KEYWORD)
+        .is_some_and(|rest| rest.starts_with([' ', '\t']))
+}
+
+/// For each class line of `lines` ([`is_python_class_line`]), the index of the last non-blank line of its body: the
+/// last non-blank line before the first later non-blank line indented no deeper than the class, or the class line
+/// itself. One pass with a stack of the classes still open, so nested classes never reread the lines they share.
+///
+/// # Returns
+///
+/// One entry per line, `Some` only on class lines. O(F) in the lines' bytes.
+fn python_class_body_ends(lines: &[(usize, &str)]) -> Vec<Option<usize>> {
+    let mut ends = vec![None; lines.len()];
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut last_non_blank: Option<usize> = None;
+    for (k, &(_, line)) in lines.iter().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indent = leading_spaces(line);
+        while let Some(&(class_indent, class_line)) = open.last() {
+            if indent > class_indent {
+                break;
+            }
+            if let Some(end) = ends.get_mut(class_line) {
+                *end = Some(last_non_blank.unwrap_or(class_line));
+            }
+            open.pop();
+        }
+        if is_python_class_line(line) {
+            open.push((indent, k));
+        }
+        last_non_blank = Some(k);
+    }
+    for (_, class_line) in open {
+        if let Some(end) = ends.get_mut(class_line) {
+            *end = Some(last_non_blank.unwrap_or(class_line));
+        }
+    }
+    ends
+}
+
+/// The most lines of a `pytestmark = …` value read, its first line included. A security bound on untrusted text,
+/// not a measurement: a real mark list spans a few lines, and this starting point leaves wide headroom. A value
+/// whose bracket is still open past it is read only that far, so many unclosed assignments never reread the file.
+const MAX_PYTESTMARK_VALUE_LINES: usize = 64;
 
 /// The number of leading whitespace characters (spaces or tabs) of `line`. O(n).
 fn leading_spaces(line: &str) -> usize {
@@ -1802,7 +1900,8 @@ fn leading_spaces(line: &str) -> usize {
 
 /// Whether line `i` is a top-level `pytestmark = …` assignment (no indentation, a single `=`) whose value, read to
 /// the end of the line or past it while a bracket it opened is unclosed, holds one of [`PYTEST_MODULE_SKIP_MARKS`]
-/// (`xfail` and other marks do not count). O(k) for the k lines of the value.
+/// (`xfail` and other marks do not count). At most [`MAX_PYTESTMARK_VALUE_LINES`] lines are read. O(k) for the k
+/// lines of the value.
 fn pytestmark_skips(lines: &[(usize, &str)], i: usize) -> bool {
     let Some(value) = lines
         .get(i)
@@ -1820,7 +1919,10 @@ fn pytestmark_skips(lines: &[(usize, &str)], i: usize) -> bool {
         .unwrap_or(&[])
         .iter()
         .map(|&(_, l)| l);
-    for part in std::iter::once(value).chain(continuation) {
+    for part in std::iter::once(value)
+        .chain(continuation)
+        .take(MAX_PYTESTMARK_VALUE_LINES)
+    {
         for ch in part.chars() {
             match ch {
                 '(' | '[' | '{' => depth = depth.saturating_add(1),
@@ -1863,10 +1965,13 @@ fn next_word(view: &str, from: usize) -> Option<(usize, &str)> {
 /// # Returns
 ///
 /// The module paths, `/`-separated and without a leading `crate`, in text order, without duplicates. The text is
-/// read word by word once, O(n), plus each statement read: a `use` whose `;` is missing reads to the end of the
-/// view, so u such words cost O(n·u) at worst.
+/// read word by word once and the `;`, line break and `{` searches never reread it ([`NextChar`]): O(n), plus each
+/// statement's expansion ([`expand_use_groups`]).
 fn rust_imports(view: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let mut semicolons = NextChar::new(view, ';');
+    let mut line_ends = NextChar::new(view, '\n');
+    let mut braces = NextChar::new(view, '{');
     let mut pos = 0usize;
     while let Some((idx, word)) = next_word(view, pos) {
         let end = idx.saturating_add(word.len());
@@ -1875,17 +1980,17 @@ fn rust_imports(view: &str) -> Vec<String> {
             continue;
         }
         if word == RUST_USE_KEYWORD {
-            if let Some(semi_rel) = view.get(end..).and_then(|s| s.find(';')) {
-                let semi_abs = end.saturating_add(semi_rel);
+            if let Some(semi_abs) = semicolons.at_or_after(end) {
                 let content = view.get(end..semi_abs).unwrap_or("").trim();
                 expand_use_groups("", content, 0, &mut out);
                 pos = semi_abs.saturating_add(1);
             }
         } else if word == RUST_MOD_KEYWORD {
-            if let Some(line_end) = view.get(idx..).and_then(|s| s.find('\n')) {
-                let end_abs = idx.saturating_add(line_end);
-                let line = view.get(idx..end_abs).unwrap_or("");
-                if !line.contains('{') && line.contains(';') {
+            if let Some(end_abs) = line_ends.at_or_after(idx) {
+                let opens_body = braces.at_or_after(idx).is_some_and(|b| b < end_abs);
+                let ends_with_semicolon = semicolons.at_or_after(idx).is_some_and(|s| s < end_abs);
+                if !opens_body && ends_with_semicolon {
+                    let line = view.get(idx..end_abs).unwrap_or("");
                     let declared = line
                         .get(RUST_MOD_KEYWORD.len()..)
                         .unwrap_or("")
@@ -1901,6 +2006,56 @@ fn rust_imports(view: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The next occurrence of one character in a text, for searches whose start never moves backwards: the last
+/// position found is reused while it still lies at or after the start, and a failed search is final. Each byte is
+/// therefore searched at most once over all calls, so many statements that lack their terminator never reread the
+/// text. O(n) in total for a text of n bytes.
+struct NextChar<'a> {
+    /// The text searched.
+    text: &'a str,
+    /// The character searched for.
+    target: char,
+    /// The last position found, when one was.
+    found: Option<usize>,
+    /// Whether a search found no occurrence up to the end of the text.
+    exhausted: bool,
+}
+
+impl<'a> NextChar<'a> {
+    /// A search for `target` in `text`. O(1).
+    fn new(text: &'a str, target: char) -> Self {
+        Self {
+            text,
+            target,
+            found: None,
+            exhausted: false,
+        }
+    }
+
+    /// The byte offset of the first `target` at or after `start`, or `None`. Every call's `start` must be at or
+    /// after the previous call's, on a character boundary. Amortized O(1) beyond the bytes not yet searched.
+    fn at_or_after(&mut self, start: usize) -> Option<usize> {
+        if self.exhausted {
+            return None;
+        }
+        if let Some(found) = self.found.filter(|&found| found >= start) {
+            return Some(found);
+        }
+        let rest = self.text.get(start..)?;
+        match rest.find(self.target) {
+            Some(rel) => {
+                let found = start.saturating_add(rel);
+                self.found = Some(found);
+                Some(found)
+            }
+            None => {
+                self.exhausted = true;
+                None
+            }
+        }
+    }
 }
 
 /// Expands a Rust `use` path below `prefix`, recursing into brace groups, and pushes each imported module into
