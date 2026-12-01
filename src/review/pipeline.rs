@@ -119,7 +119,7 @@ pub const NO_ASSERTION_NOTE: &str = "Tests named for this unit contain no assert
 pub const JUDGE_TESTS_NOTE: &str = "Judge whether the associated tests actually exercise this \
                                     unit; report a test that asserts nothing meaningful or only \
                                     exercises test doubles.";
-/// REQ-T08b: the one line that replaces the notes of `{k}` units past [`MAX_NOTES_PER_BATCH`].
+/// REQ-T08b: the one line that replaces the notes of `{k}` units past the per-batch cap of notes.
 pub const NOTES_LEFT_OUT_SUMMARY: &str = "Notes for {k} more units were left out for space.";
 /// REQ-T09, test side: a changed test whose associated code is reviewed in batch `{n}` (from 1).
 pub const CODE_ELSEWHERE_NOTE: &str =
@@ -1979,7 +1979,8 @@ impl<'t> Placement<'t> {
 /// ([`TestAssociation::select_for_items`], the one selection the delivery made), the tests
 /// trimmed for space (by `assemble` or by `pay_for_growth`) and the tests withheld by egress.
 struct DeliveredTests {
-    /// Companion keys of the tests a cap left out ([`BatchTests::left_out`]).
+    /// Companion keys of the tests a cap left out
+    /// ([`BatchTests::left_out`](super::test_assoc::BatchTests::left_out)).
     capped: BTreeSet<String>,
     /// The tests selected for the batch that its prompt does not carry for lack of room.
     trimmed: BTreeSet<DedupKey>,
@@ -2050,7 +2051,8 @@ fn test_spot(test: &AssociatedTest) -> DedupKey {
 /// withheld (REQ-T14c, T-S8), gets no line at all. For a changed test reviewed here:
 /// [`CODE_ELSEWHERE_NOTE`] when a code unit associated with it is reviewed in another batch (the
 /// first such batch). A label [`note_line`] refuses leaves its unit without any line.
-/// O(i · (log u + k) + Σ|tests_of| · log t) over the batch.
+/// O(i · (log u + k + c) + Σ|tests_of| · log t) over the batch, for i items, u changed units, k of
+/// them on an item's file and c changed tests of the review.
 fn batch_notes(
     batch: &ReviewBatch,
     placement: &Placement<'_>,
@@ -2485,12 +2487,7 @@ fn bounded_label(label: &str) -> String {
     if leaks_secret(&masked) {
         return REDACTED_UNIT_LABEL.to_owned();
     }
-    let mut chars = masked.chars();
-    let mut bounded: String = chars.by_ref().take(MAX_UNIT_LABEL_CHARS).collect();
-    if chars.next().is_some() {
-        bounded.push_str(LABEL_CUT_MARK);
-    }
-    bounded
+    cut_chars(&masked, MAX_UNIT_LABEL_CHARS)
 }
 
 /// Builds the `what` of a `TooLargeForBatch` error: the batch number (from 1) and the

@@ -25,7 +25,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use tokio::time::Instant;
 
-use magi_rs::review::batching::{alone_tokens, item_reviews, BatchItem, Companion, ReviewBatch};
+use magi_rs::review::batching::{alone_tokens, BatchItem, Companion, ReviewBatch};
 use magi_rs::review::docs::{
     bounded_capped, doc_index_id, live_doc_sources, netted_chunks, revision_doc_sources,
     worktree_key, yields_doc_chunks, DocChunk, DocSource,
@@ -51,7 +51,7 @@ use magi_rs::review::secrets::{
     display_path, find_secret, holds_key_block, mask_secrets, masked_pattern, outward_text,
 };
 use magi_rs::review::source::{ContentSource, GitCommand};
-use magi_rs::review::test_assoc::{AssociatedTest, TestAssociation, UnitKey};
+use magi_rs::review::test_assoc::{AssociatedTest, TestAssociation};
 use magi_rs::review::window::estimate_tokens;
 use magi_rs::vault::MaskedDek;
 
@@ -1075,28 +1075,10 @@ impl<'a> StoreRag<'a> {
         let Some(selection) = self.tests else {
             return Ok(context);
         };
-        let mut placed: BTreeSet<&UnitKey> = BTreeSet::new();
-        let keys: Vec<UnitKey> = batch
-            .items
-            .iter()
-            .flat_map(|item| selection.tests.units_placed_on(item))
-            .filter(|unit| placed.insert(unit))
-            .cloned()
-            .collect();
-        let mut by_file: BTreeMap<&str, Vec<&BatchItem>> = BTreeMap::new();
-        for item in &batch.items {
-            by_file.entry(item.file()).or_default().push(item);
-        }
-        let reviewed_here = |t: &AssociatedTest| {
-            by_file.get(t.file.as_str()).is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|i| item_reviews(i, &t.file, t.old_side, t.lines))
-            })
-        };
+        let keys = selection.tests.units_of_batch(&batch.items);
         let picked = selection
             .tests
-            .select_for_batch(&keys, &reserved, &reviewed_here);
+            .select_for_items(&keys, &batch.items, &reserved);
         for (tests, into) in [
             (&picked.mandatory, &mut context.mandatory),
             (&picked.optional, &mut context.optional),
