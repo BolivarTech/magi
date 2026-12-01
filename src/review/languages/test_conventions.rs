@@ -1878,7 +1878,7 @@ fn rust_imports(view: &str) -> Vec<String> {
             if let Some(semi_rel) = view.get(end..).and_then(|s| s.find(';')) {
                 let semi_abs = end.saturating_add(semi_rel);
                 let content = view.get(end..semi_abs).unwrap_or("").trim();
-                expand_use_groups("", content, &mut out);
+                expand_use_groups("", content, 0, &mut out);
                 pos = semi_abs.saturating_add(1);
             }
         } else if word == RUST_MOD_KEYWORD {
@@ -1905,8 +1905,9 @@ fn rust_imports(view: &str) -> Vec<String> {
 
 /// Expands a Rust `use` path below `prefix`, recursing into brace groups, and pushes each imported module into
 /// `out` ([`push_rust_module`]): the path itself, or, for a group, each item's path; a [`RUST_SELF_SEGMENT`] or
-/// [`RUST_GLOB_SEGMENT`] item imports the path before it. O(n·d) for a path of n bytes nested d groups deep.
-fn expand_use_groups(prefix: &str, path: &str, out: &mut Vec<String>) {
+/// [`RUST_GLOB_SEGMENT`] item imports the path before it. `depth` counts the groups already entered; a group past
+/// [`MAX_IMPORT_GROUP_DEPTH`] is ignored. O(n·d) for a path of n bytes nested d groups deep, d at most the bound.
+fn expand_use_groups(prefix: &str, path: &str, depth: usize, out: &mut Vec<String>) {
     let components = split_top_level_double_colon(path);
     let mut current = prefix.to_string();
     let mut saw_group = false;
@@ -1917,10 +1918,13 @@ fn expand_use_groups(prefix: &str, path: &str, out: &mut Vec<String>) {
         }
         if is_group(comp) {
             saw_group = true;
+            if depth >= MAX_IMPORT_GROUP_DEPTH {
+                continue;
+            }
             for item in split_top_level_commas(unwrap_group(comp)) {
                 let item = item.trim();
                 if !item.is_empty() {
-                    expand_use_groups(&current, item, out);
+                    expand_use_groups(&current, item, depth.saturating_add(1), out);
                 }
             }
         } else {
@@ -1957,6 +1961,12 @@ fn push_rust_module(out: &mut Vec<String>, full: &str) {
     }
     push_if_new(out, without_crate.to_string());
 }
+
+/// The deepest nesting of import groups expanded: Rust `use` brace groups and Python parenthesized import lists. A
+/// security bound on untrusted text, not a measurement: real `use` trees nest 2 to 4 levels and Python import lists
+/// one, so this starting point leaves wide headroom. A group nested deeper is ignored, which leaves its import
+/// unpaired (the unit can end undetermined, never a crash), and keeps the recursion and the rescans it costs bounded.
+const MAX_IMPORT_GROUP_DEPTH: usize = 32;
 
 /// Splits `s` on the `::` that are not inside a brace group. O(n).
 fn split_top_level_double_colon(s: &str) -> Vec<&str> {
@@ -2009,7 +2019,7 @@ fn python_imports(view: &str) -> Vec<String> {
     for line in view.lines() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix(PYTHON_IMPORT_PREFIX) {
-            for token in parse_comma_list(rest) {
+            for token in parse_comma_list(rest, 0) {
                 let name = token.split_whitespace().next().unwrap_or("");
                 if name.is_empty() {
                     continue;
@@ -2034,7 +2044,7 @@ fn python_imports(view: &str) -> Vec<String> {
                     push_if_new(&mut out, module);
                 }
             } else if rest_module.is_empty() {
-                for token in parse_comma_list(names_rest) {
+                for token in parse_comma_list(names_rest, 0) {
                     let name = token.split_whitespace().next().unwrap_or("");
                     if name.is_empty() {
                         continue;
@@ -2088,8 +2098,9 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 }
 
 /// The trimmed, non-empty items of a comma list, a parenthesized item unwrapped and split again
-/// (`(a, b), c` gives `a`, `b`, `c`). O(n·d) for d nesting levels.
-fn parse_comma_list(s: &str) -> Vec<&str> {
+/// (`(a, b), c` gives `a`, `b`, `c`). `depth` counts the parentheses already unwrapped; an item nested past
+/// [`MAX_IMPORT_GROUP_DEPTH`] is dropped. O(n·d) for d nesting levels, d at most the bound.
+fn parse_comma_list(s: &str, depth: usize) -> Vec<&str> {
     let mut out = Vec::new();
     for t in split_top_level_commas(s) {
         let t = t.trim();
@@ -2097,8 +2108,11 @@ fn parse_comma_list(s: &str) -> Vec<&str> {
             continue;
         }
         if t.starts_with('(') && t.ends_with(')') && balanced(t, '(', ')') {
+            if depth >= MAX_IMPORT_GROUP_DEPTH {
+                continue;
+            }
             if let Some(inner) = t.get(1..t.len().saturating_sub(1)) {
-                out.extend(parse_comma_list(inner));
+                out.extend(parse_comma_list(inner, depth.saturating_add(1)));
                 continue;
             }
         }
