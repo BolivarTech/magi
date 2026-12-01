@@ -584,24 +584,29 @@ impl MarkRuns {
 }
 
 /// The named units of one side of a file, with [`narrowest_by_line`] over them.
-type NamedUnits = (Vec<SemanticUnit>, Vec<Option<u32>>, Vec<ImplNames>);
+type NamedUnits = (Vec<SemanticUnit>, Vec<Option<u32>>, Vec<ContainerNames>);
 
-/// The lines of an `impl` block of a file and the names it answers to ([`impl_names`]).
-type ImplNames = ((u32, u32), Vec<String>);
+/// The lines of a container unit of a file and the names it answers to ([`container_names`]).
+type ContainerNames = ((u32, u32), Vec<String>);
 
-/// Each `impl` block of `text` with its names: its type's name, then the names of its methods
-/// (the functions [`LanguageExtractor::split_block`] cuts from it), each once, in that order. An
-/// `impl` is no definition of its own ([`definition_units`] leaves it out), so its first line holds
-/// no named unit; a test reaches it by calling one of its methods or its type. O(bytes of `text`)
-/// for the extraction plus the bytes of the impl blocks for their split.
-fn impl_names(
+/// Each container unit of `text` with its names: its own name, then the names of its methods (the
+/// functions [`LanguageExtractor::split_block`] cuts from it), each once, in that order (U25). A
+/// container is a unit that holds methods ([`UnitKind::holds_methods`]): a top-level Rust `impl`,
+/// which is no definition of its own ([`definition_units`] leaves it out, so its first line holds no
+/// named unit), and every class, trait or interface among `units` (a Python, Java, JS/TS or C++
+/// class, a Java interface), at any depth. A test reaches a container by calling its name
+/// (`Class(`) or one of its methods (`obj.decide(`, REQ-T16 c); each name is subject to the D1
+/// common-name cut like any other. A C or C++ `struct` and an enum never split at their members,
+/// so they keep their own name only. O(bytes of `text`) for the extraction plus the bytes of the
+/// containers for their split.
+fn container_names(
     extractor: &ExtractorKind,
     file: &str,
     text: &str,
     units: &[SemanticUnit],
-) -> Vec<ImplNames> {
-    let impls = extractor.extract_units(text, file, ChangedLines::All);
-    impls
+) -> Vec<ContainerNames> {
+    let top_level = extractor.extract_units(text, file, ChangedLines::All);
+    top_level
         .iter()
         .filter(|unit| unit.kind == UnitKind::Impl)
         .chain(units.iter().filter(|unit| unit.kind.holds_methods()))
@@ -622,16 +627,17 @@ fn impl_names(
         .collect()
 }
 
-/// The named units of `text` ([`definition_units`]), their narrowest by line, and its `impl` blocks
-/// with their names ([`impl_names`]); all empty when there is no text. O(bytes of `text`).
+/// The named units of `text` ([`definition_units`]), their narrowest by line, and its container
+/// units with their names ([`container_names`]); all empty when there is no text. O(bytes of
+/// `text`).
 fn named(extractor: &ExtractorKind, file: &str, text: Option<&str>) -> NamedUnits {
     let Some(text) = text else {
         return (Vec::new(), Vec::new(), Vec::new());
     };
     let units = definition_units(extractor, file, text);
     let by_line = narrowest_by_line(&units);
-    let impls = impl_names(extractor, file, text, &units);
-    (units, by_line, impls)
+    let containers = container_names(extractor, file, text, &units);
+    (units, by_line, containers)
 }
 
 /// For each line (1-based, at position line − 1), the position in `units` of the narrowest unit
@@ -1104,8 +1110,8 @@ struct Search<'a> {
     candidates: Vec<TestFile>,
     /// What each `(path, side)` read gave.
     memo: BTreeMap<(String, bool), Candidate>,
-    /// By unit, the names it answers to: one for a definition, the type and its methods for an
-    /// `impl` ([`impl_names`]); empty when none resolves.
+    /// By unit, the names it answers to: one for a definition, its own name and its methods' for a
+    /// container (an `impl`, a class, a trait: [`container_names`]); empty when none resolves.
     names: Vec<Vec<String>>,
     /// By unit, whether its search could not complete.
     incomplete: Vec<bool>,
@@ -1249,9 +1255,12 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Resolves each unit's names: an `impl` block answers to its type and its methods
-    /// ([`impl_names`]); any other unit to the narrowest named unit of its file, on its side, that
-    /// holds its first line. A unit with no name cannot be searched by call: it is incomplete. The old
+    /// Resolves each unit's names: a unit with the lines of a container (an `impl` block, a class, a
+    /// trait) answers to its own name and its methods' ([`container_names`]); any other unit to the
+    /// narrowest named unit of its file, on its side, that holds its first line, or to that unit's
+    /// container names when it is a container itself (a class's header piece). Unit keys are
+    /// untouched: only the names searched change. A unit with no name cannot be searched by call: it
+    /// is incomplete. The old
     /// side read for an old-side unit is released when the search ends, like a candidate it does
     /// not keep.
     fn resolve_names(&mut self) {
@@ -1282,9 +1291,9 @@ impl<'a> Search<'a> {
             let line = unit.lines.0;
             let names = defs
                 .get(&(file, unit.old_side))
-                .map(|(units, by_line, impls)| {
+                .map(|(units, by_line, containers)| {
                     let names_at = |lines: (u32, u32)| {
-                        impls
+                        containers
                             .iter()
                             .find(|(at, _)| *at == lines)
                             .map(|(_, names)| names.clone())
@@ -1318,8 +1327,8 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The units of `file` on `old_side` whose names resolved, one entry per name (an `impl` has
-    /// several), borrowed.
+    /// The units of `file` on `old_side` whose names resolved, one entry per name (a container
+    /// has several), borrowed.
     fn units_of(&self, file: &str, old_side: bool) -> Vec<(usize, &str)> {
         self.unit_index
             .get(file)
