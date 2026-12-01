@@ -28,7 +28,7 @@ use super::consolidate::{
     apply_agreement, consolidate, BatchOutcome, Consolidated, ConsolidatedFinding,
 };
 use super::error::{BudgetLimit, ReviewError};
-use super::filter::{filter_files, Filtered, Masked, SkipCause, Skipped};
+use super::filter::{filter_files, path_is_readable, Filtered, Masked, SkipCause, Skipped};
 use super::gate::{Gate, GateState, GateVerdict};
 use super::index::{LexicalIndex, Reviewed};
 use super::input::{
@@ -42,9 +42,7 @@ use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
-use super::source::{
-    is_never_reviewed, CachedSource, ContentSource, GitCommand, RevisionSource, WorktreeSource,
-};
+use super::source::{CachedSource, ContentSource, GitCommand, RevisionSource, WorktreeSource};
 use super::test_assoc::{TestAssociation, UnitKey};
 use super::validate::validate_batch;
 use super::window::estimate_tokens;
@@ -163,8 +161,9 @@ pub trait RagSource: Send + Sync {
         0
     }
 
-    /// What an item drags into its batch at planning: its containing units, each as
-    /// `(key, tokens)`, so a batch is planned with the units already counted.
+    /// What an item drags into its batch at planning: its containing units and the tests they
+    /// reserve (REQ-T10e), each as `(key, tokens)`, so a batch is planned with them already
+    /// counted. A test's key is distinct from every unit's key.
     ///
     /// Invariant: a companion's tokens are the `item_cost` of the unit item later assembled
     /// under that key; the pipeline does not trust it, and a unit past the batch limit fails the
@@ -195,9 +194,11 @@ pub trait RagSource: Send + Sync {
         0
     }
 
-    /// The batch's containing units alone, built locally (no endpoint call): the pipeline checks
-    /// every batch's units against the limit before any [`Self::context_for`]. The default
-    /// declares none; then the check runs only on the assembled context, after its calls.
+    /// The batch's mandatory items alone, built locally (no endpoint call): its containing units
+    /// and the tests the planner reserved for them. The pipeline checks them against the limit
+    /// before any [`Self::context_for`], and reuses them when `context_for` brings the same
+    /// ones. The default declares none; then the check runs only on the assembled context, after
+    /// its calls.
     ///
     /// # Errors
     ///
@@ -1004,9 +1005,7 @@ fn filter_and_plan_with(
         Some(rag) => {
             let index = build_index(&filtered.kept, source, registry)?;
             let units = changed_units(&filtered.kept, source, registry)?;
-            let readable = |path: &str| {
-                !is_never_reviewed(path) && !is_ignored(path) && find_secret(path).is_none()
-            };
+            let readable = |path: &str| path_is_readable(path, is_ignored);
             let tests = TestAssociation::associate(
                 &filtered.kept,
                 &units,

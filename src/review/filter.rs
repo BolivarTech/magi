@@ -446,6 +446,19 @@ fn sides_of(file: &ReviewFile) -> Vec<(Face, String)> {
     sides
 }
 
+/// Whether the filter never reviews `path` for its name alone: a name nothing may enter
+/// ([`is_never_reviewed`]) or one the review's ignore rules name. O(1) in the rules.
+fn excluded_by_name(path: &str, is_ignored: &dyn Fn(&str) -> bool) -> bool {
+    is_never_reviewed(path) || is_ignored(path)
+}
+
+/// Whether the filter would read `path` at all: its name is not excluded and does not itself look
+/// like a secret. The path rules a candidate test path meets too (REQ-T15 b), so a file the filter
+/// leaves out is never read as a test. O(|path|).
+pub(crate) fn path_is_readable(path: &str, is_ignored: &dyn Fn(&str) -> bool) -> bool {
+    !excluded_by_name(path, is_ignored) && find_secret(path).is_none()
+}
+
 /// Classifies one file (see [`filter_files`] for the order).
 fn classify(
     path: &str,
@@ -461,7 +474,7 @@ fn classify(
     if [Some(path), old_path.as_deref()]
         .into_iter()
         .flatten()
-        .any(|p| is_never_reviewed(p) || is_ignored(p))
+        .any(|p| excluded_by_name(p, is_ignored))
     {
         return Ok(Verdict::Skip(SkipCause::Ignored));
     }
