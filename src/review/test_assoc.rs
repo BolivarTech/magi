@@ -1855,6 +1855,25 @@ impl<'a> Search<'a> {
             tests.push(list.into_iter().map(|f| f.test).collect());
             states.push(state);
         }
+        let with_tests: BTreeSet<(&str, bool)> = self
+            .units
+            .iter()
+            .zip(&states)
+            .filter(|(_, state)| {
+                matches!(
+                    state,
+                    UnitTestState::Tested | UnitTestState::NoAssertion | UnitTestState::AllSkipped
+                )
+            })
+            .map(|(unit, _)| (unit.file.as_str(), unit.old_side))
+            .collect();
+        for (unit, state) in self.units.iter().zip(states.iter_mut()) {
+            if *state == UnitTestState::Untested
+                && with_tests.contains(&(unit.file.as_str(), unit.old_side))
+            {
+                *state = UnitTestState::Undetermined;
+            }
+        }
         let mut anchors: BTreeMap<String, Vec<(u32, u32, Option<usize>)>> = BTreeMap::new();
         for (pos, range_file) in self.range.iter().enumerate() {
             let Some(file) = range_file.file.as_ref() else {
