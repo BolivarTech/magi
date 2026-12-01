@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.25.0
-// Date: 2026-11-18
+// Version: 0.27.0
+// Date: 2026-12-02
 
 //! Lexical-aware source code scanner for brace counting.
 //!

@@ -1755,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "magi-rs"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anyhow",
  "arboard",

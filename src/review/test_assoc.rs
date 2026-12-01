@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.26.0
-// Date: 2026-11-30
+// Version: 0.27.0
+// Date: 2026-12-02
 
 //! Association of changed code units with the tests that exercise them.
 //!

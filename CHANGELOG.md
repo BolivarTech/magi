@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While the version is `0.x`, the **minor** position signals significant or breaking
 changes and the **patch** position signals backward-compatible fixes.
 
+## [0.27.0] - 2026-12-02
+
+**Upgrading from 0.26:** `code-review` now reads test files that the reviewed range does not touch, at the conventional test paths of each changed code file, and sends them to the trio as context, under the same filter, masking and withholding rules as any other context. `--no-memory` does not stop this, because a test is not memory. Read [`docs/code-review.md`](docs/code-review.md), section "Tests beside the code", before pointing a review at a hosted trio.
+
+### Added
+
+- **A changed unit is reviewed together with its tests.** The planner pairs each changed unit with the changed tests that exercise it and puts them in the same batch when they fit. The pairing is textual and deterministic, with no model call: by path (`tests/foo.rs` with `src/foo.rs`), by a compound prefix confirmed by an import, by import or include, and by a call to the unit's name. A test that is paired with several units is reviewed once, with the first, and enters the other batches as context.
+- **Tests that did not change reach the batch as context.** They get a quota of their own, at most 3 per unit and 12 per batch, ahead of documentation and history, and a test is no longer also counted as a caller. The batch is packed with them already counted, so they arrive whole.
+- **Fixed notes in the prompt** say what the search found: where the other half of a pair is reviewed, that no test was found, that tests were left out for space or by the count limit, that the tests hold no assertion or are all marked skipped, and an instruction to judge whether the associated tests exercise the unit. Each states an association and never coverage, and the notes are listed in the code-review guide. Only diff reviews carry them.
+- **What a test is, per language.** Rust, Python, Go, Java, JavaScript and TypeScript, and C and C++ each declare their test files, test units, assertion marks and skip marks (`#[ignore]`, `@pytest.mark.skip`, `@Disabled`, `it.skip`, the Catch2 `[.]` tag and the rest). A test that holds no assertion, or that is marked skipped, does not count as covering a unit.
+- **Class-like units answer to their methods.** A Python, Java, JavaScript or C++ class, and a Rust `impl` or trait, are found by their own name and by the names of their methods, so a test that calls `obj.method(` pairs with the class. A C or C++ `struct` and a Java `enum` answer only to their own name, a declared limit.
+
+### Changed
+
+- **`ContextKind` is `#[non_exhaustive]` and has a `test` variant.** In the JSON report, the `kind` of an entry in the left-out context can now be `"test"`; no key or structure changes. **For integrators:** the full list of values is `unit`, `definition`, `caller`, `test`, `documentation` and `history`, it can grow again, and a consumer should tolerate an unknown value instead of rejecting the report. An exhaustive `match` on `ContextKind` outside the crate stops compiling; that is intended. `ReviewMaterial`, a public struct, gained two public fields, `tests` and `plan_limit`, so code outside the crate that builds it with a struct literal no longer compiles.
+- **A finding is discarded per batch.** A finding that a batch emits on a file it showed only as context, of any kind, is dropped as `context only`, even if another batch reviewed that file. Before, only a file that no batch had reviewed was dropped. The effect: a defect in a file is reported by the batch that reviews it and not by the one that merely showed it. If that batch does not complete, a defect seen only by a context batch never reaches the verdict (`context only` in one batch, `file not reviewed` in the others), and the only trace is `batches: N of M`. This is deliberate.
+- **The prompt changed.** The fixed notes and the judging instruction are new text sent to the mages, so the findings of a review can differ from those of 0.26 on the same range.
+- **A review can use more batches and more tokens.** The tests are counted when the batch is packed. On one real range the batch count stayed the same and the input tokens rose by 10.6 %. A range with no pair of code and test plans the same batches as before.
+- **JavaScript and TypeScript extraction.** A top-level call of one line whose argument is a function (`it('x', () => { ... });`, with or without the final `;`, or an arrow with an expression body) is now a unit of its own, as its multi-line form already was, whether or not it is a test. It shows in any JS or TS file that is split into units.
+
+### Limits
+
+A unit gets no "No test associated" note, and no other note, when the search could not be complete. That happens when every name the unit answers to is too common to pair on (a Rust trait or `impl`, or a class whose method names are all common, often ends here), when reading the candidate paths hit `MAX_CANDIDATE_READS` or `MAX_CANDIDATE_BYTES`, when a candidate was excluded or could not be read, when an associated test was withheld by the secret check, and when the unit has no test of its own but another unit of the same file has associated tests. In that last case a helper that is exercised through the public API is not reported as untested. A test is found only at a conventional path or in the reviewed range; a test with a free name elsewhere in the repository is not.
+
 ## [0.26.0] - 2026-11-26
 
 **Upgrading from 0.25:** the default decision model now runs in Ollama's cloud, so decision states, including the two internal ones, go to ollama.com with their secrets masked first. To keep decisions on the machine, set `model = "clef-flash"` in `[decision]` and run `ollama pull clef-flash`. The 0.85 threshold `magi init` now writes was calibrated for `clef:cloud`; after the swap, set `min_confidence` back to 0.75, the value calibrated for `clef-flash`, or measure it again. This is why the release is a minor version and not a patch.

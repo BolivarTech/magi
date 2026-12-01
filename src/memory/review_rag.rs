@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.26.0
-// Date: 2026-11-26
+// Version: 0.27.0
+// Date: 2026-12-02
 
 //! The retrieved context of a `code-review` batch, from the encrypted stores and the embedder
 //! (REQ-RV07, RV08, RV19, RV21, RV22).
