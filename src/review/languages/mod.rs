@@ -2777,6 +2777,51 @@ void a() {
         assert_eq!(scopes.last(), Some(&(last_line - 2, last_line)));
     }
 
+    /// The number of distinct imports of the de-duplication cost test below (about 3 MB of import lines per row).
+    /// Measured in a debug build: a check of every new import against all kept ones (about 2·10^10 comparisons) did
+    /// not finish within [`LINEAR_SCAN_DEADLINE`] even at half this size, while the set-based check reads a row in
+    /// about two seconds. Larger sizes (an 8 MiB file holds about 500 000) only shrink the margin of the green run
+    /// under a loaded suite.
+    const HOSTILE_DISTINCT_IMPORTS: usize = 200_000;
+
+    #[test]
+    fn many_distinct_imports_are_deduplicated_in_linear_time() {
+        // N1: every import parser drops duplicates while keeping first-seen order. A duplicate check that compares
+        // each new import with every one already kept is quadratic in the distinct imports: minutes of CPU before
+        // any model call. One row per import parser.
+        // (path, line text before the number, line text after it, prefix of the module path read back)
+        let rows: [(&'static str, &str, &str, &str); 5] = [
+            ("tests/test_x.py", "import a", "", "a"),
+            ("tests/x.rs", "mod a", ";", "a"),
+            ("src/a.test.ts", "import x from './a", "';", "a"),
+            ("tests/x_test.cpp", "#include \"a", ".h\"", "a"),
+            ("src/test/java/ATest.java", "import p.A", ";", "p/A"),
+        ];
+        for (path, before, after, module) in rows {
+            let text: String = (0..HOSTILE_DISTINCT_IMPORTS)
+                .map(|i| format!("{before}{i}{after}\n"))
+                .collect();
+            let found = finishes_in_linear_time(path, move || {
+                LanguageRegistry::new()
+                    .get(path)
+                    .expect("known")
+                    .imported_modules(&text)
+            });
+            assert_eq!(found.len(), HOSTILE_DISTINCT_IMPORTS, "{path}");
+            assert_eq!(found.first(), Some(&format!("{module}0")), "{path}");
+            let last = HOSTILE_DISTINCT_IMPORTS - 1;
+            assert_eq!(found.last(), Some(&format!("{module}{last}")), "{path}");
+        }
+        // Duplicates are still dropped, first-seen order kept.
+        let reg = LanguageRegistry::new();
+        assert_eq!(
+            reg.get("tests/test_x.py")
+                .expect("known")
+                .imported_modules("import b\nimport a\nimport b\n"),
+            vec!["b".to_string(), "a".to_string()]
+        );
+    }
+
     #[test]
     fn many_unclosed_js_import_specifiers_are_read_in_linear_time() {
         // C2 (to verify): 50 000 lines `import x from '` whose string never closes, for each quote kind. A
