@@ -12,6 +12,7 @@
 //! [`TestAssociation::associate`] returns (DD3): files, test units and relations refer to each
 //! other by index, never by a reference into a vector that still grows.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::batching::new_side_hunks;
@@ -338,8 +339,15 @@ impl MarkRuns {
     }
 
     /// The text a skip mark and an assertion are read from: `unit`'s text preceded by the run of
-    /// attribute or decorator lines right above its first line. O(length of the result).
-    fn text(&self, file_text: &str, line_starts: &[usize], unit: &SemanticUnit) -> String {
+    /// attribute or decorator lines right above its first line. Borrowed from `unit` when there is
+    /// no run above it (the usual case: extractors keep a unit's own attributes); built only when a
+    /// run is prepended. O(length of the result) when built, O(1) otherwise.
+    fn text<'u>(
+        &self,
+        file_text: &str,
+        line_starts: &[usize],
+        unit: &'u SemanticUnit,
+    ) -> Cow<'u, str> {
         let start = unit.start_line;
         let first = self
             .first
@@ -351,10 +359,13 @@ impl MarkRuns {
             (Some(a), Some(b)) if a < b => file_text.get(a..b).unwrap_or(""),
             _ => "",
         };
+        if prefix.is_empty() {
+            return Cow::Borrowed(&unit.content);
+        }
         let mut text = String::with_capacity(prefix.len().saturating_add(unit.content.len()));
         text.push_str(prefix);
         text.push_str(&unit.content);
-        text
+        Cow::Owned(text)
     }
 }
 
@@ -421,7 +432,9 @@ fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
     let view = LanguageRegistry::new()
         .get(&unit.file)
         .map_or_else(|| file_text.to_string(), |e| e.code_only_view(file_text));
-    MarkRuns::new(&view).text(file_text, &line_starts(file_text), unit)
+    MarkRuns::new(&view)
+        .text(file_text, &line_starts(file_text), unit)
+        .into_owned()
 }
 
 /// The identifiers `view[from..to]` calls, as byte ranges of `view`, sorted by their text and
@@ -836,8 +849,9 @@ struct Search<'a> {
     /// The code files of the range by language group and base name (the last segment of their
     /// path without extension), built once per review: a base name or an import is one lookup.
     modules: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
-    /// The positions of the units by `(file, old_side)`, built once per review.
-    unit_index: BTreeMap<(String, bool), Vec<usize>>,
+    /// The positions of the units by file, new side then old side, built once per review and
+    /// keyed by the paths `changed_units` already holds.
+    unit_index: BTreeMap<&'a str, [Vec<usize>; 2]>,
     /// Whether [`MAX_ASSOCIATIONS`] ended the search.
     full: bool,
     /// Whether everything after this point is incomplete (a failed range read, an incomplete index).
@@ -878,11 +892,11 @@ impl<'a> Search<'a> {
             modules: BTreeMap::new(),
             unit_index: units.iter().enumerate().fold(
                 BTreeMap::new(),
-                |mut index: BTreeMap<(String, bool), Vec<usize>>, (i, u)| {
-                    index
-                        .entry((u.file.clone(), u.old_side))
-                        .or_default()
-                        .push(i);
+                |mut index: BTreeMap<&str, [Vec<usize>; 2]>, (i, u)| {
+                    let sides = index.entry(u.file.as_str()).or_default();
+                    if let Some(side) = sides.get_mut(usize::from(u.old_side)) {
+                        side.push(i);
+                    }
                     index
                 },
             ),
@@ -1020,31 +1034,26 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The units of `file` on `old_side` whose name resolved, with their names.
-    fn units_of(&self, file: &str, old_side: bool) -> Vec<(usize, String)> {
+    /// The units of `file` on `old_side` whose name resolved, with their names, borrowed.
+    fn units_of(&self, file: &str, old_side: bool) -> Vec<(usize, &str)> {
         self.unit_index
-            .get(&(file.to_string(), old_side))
+            .get(file)
+            .and_then(|sides| sides.get(usize::from(old_side)))
             .into_iter()
             .flatten()
-            .filter_map(|&i| self.names.get(i).cloned().flatten().map(|n| (i, n)))
+            .filter_map(|&i| self.names.get(i).and_then(|n| n.as_deref()).map(|n| (i, n)))
             .collect()
     }
 
     /// Marks every unit of the range file at `pos` incomplete (an ambiguous pair).
     fn mark_file(&mut self, pos: usize) {
-        let Some(path) = self.range.get(pos).map(|r| r.path.clone()) else {
+        let Some(range_file) = self.range.get(pos) else {
             return;
         };
-        for side in [false, true] {
-            for &unit in self
-                .unit_index
-                .get(&(path.clone(), side))
-                .into_iter()
-                .flatten()
-            {
-                if let Some(flag) = self.incomplete.get_mut(unit) {
-                    *flag = true;
-                }
+        let units = self.unit_index.get(range_file.path.as_str());
+        for &unit in units.into_iter().flatten().flatten() {
+            if let Some(flag) = self.incomplete.get_mut(unit) {
+                *flag = true;
             }
         }
     }
@@ -1115,7 +1124,7 @@ impl<'a> Search<'a> {
         if units.is_empty() {
             return true;
         }
-        let file_names: Vec<String> = if whole_file {
+        let file_names: Vec<&str> = if whole_file {
             self.range_pos
                 .get(code)
                 .and_then(|&p| self.range.get(p))
@@ -1123,7 +1132,7 @@ impl<'a> Search<'a> {
                     r.spans
                         .iter()
                         .filter(|s| !s.test)
-                        .map(|s| s.name.clone())
+                        .map(|s| s.name.as_str())
                         .collect()
                 })
                 .unwrap_or_default()
@@ -1232,7 +1241,12 @@ impl<'a> Search<'a> {
             }
             let path = range_file.path.clone();
             let role = range_file.role;
-            let imports = range_file.imports.clone();
+            // Read once, here: taken, not copied.
+            let imports = self
+                .range
+                .get_mut(pos)
+                .map(|r| std::mem::take(&mut r.imports))
+                .unwrap_or_default();
             if !self.pair(pos, &path, false, true) {
                 return;
             }
