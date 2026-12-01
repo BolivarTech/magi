@@ -285,7 +285,7 @@ pub struct ReviewMaterial<'r> {
     /// The review's association of changed units with their tests, built once with the plan
     /// (DD3); a source never builds its own.
     pub tests: &'r TestAssociation,
-    /// The per-batch limit the planner packs with (`planner_limit`): what `companion` needs to
+    /// The per-batch limit the planner packs with (`plan_limit`): what `companion` needs to
     /// tell a test that still fits an empty batch from one that does not (REQ-T10e).
     pub plan_limit: usize,
     /// The review's content source, cached.
@@ -1190,6 +1190,8 @@ fn by_diff(input: &ReviewInput) -> bool {
 /// filter, the pool window and the batches. `by_diff` is [`by_diff`] of the input: the planner's
 /// limit ([`plan_limit`]) keeps the room of the fixed notes only then. O(bytes reviewed).
 // Each argument is one input of the planning; a struct for this private step would only rename them.
+// `explicit` and `by_diff` both derive from the input, but the filter and batching tests call this
+// with the two flags and no input, so folding them into one argument would rewrite those tests.
 #[allow(clippy::too_many_arguments)]
 fn filter_and_plan_with(
     files: Vec<ReviewFile>,
@@ -2002,15 +2004,15 @@ struct DeliveredTests {
     capped: BTreeSet<String>,
     /// The tests selected for the batch that its prompt does not carry for lack of room.
     trimmed: BTreeSet<DedupKey>,
-    /// The tests that reached egress and were withheld for a secret (REQ-T11).
-    withheld: BTreeSet<DedupKey>,
+    /// The selected tests that give their unit no line ([`TestFate::Silent`]): withheld for a
+    /// secret (REQ-T11) or never read back by the source.
+    silent: BTreeSet<DedupKey>,
 }
 
 impl DeliveredTests {
     /// What `batch` did with its tests: its selection over `tests`, what reached egress and was
-    /// trimmed after it (`fates`), and what its prompt carries (`sent`). A selected test that never
-    /// reached egress was trimmed by `assemble` (or could not be read back, a guard of the source);
-    /// one that reached it and is neither sent nor trimmed was withheld. O(t log t).
+    /// trimmed around it (`fates`), and what its prompt carries (`sent`), each selected test
+    /// classified by [`test_fate`]. O(t log t).
     fn new(
         tests: &TestAssociation,
         batch: &ReviewBatch,
@@ -2030,7 +2032,7 @@ impl DeliveredTests {
             .filter_map(dedup_key)
             .collect();
         let mut trimmed = BTreeSet::new();
-        let mut withheld = BTreeSet::new();
+        let mut silent = BTreeSet::new();
         for test in selection.mandatory.iter().chain(&selection.optional) {
             let spot = test_spot(test);
             match test_fate(&spot, &test.label, fates, &sent) {
@@ -2039,14 +2041,14 @@ impl DeliveredTests {
                     trimmed.insert(spot);
                 }
                 TestFate::Silent => {
-                    withheld.insert(spot);
+                    silent.insert(spot);
                 }
             }
         }
         Self {
             capped,
             trimmed,
-            withheld,
+            silent,
         }
     }
 }
@@ -2067,7 +2069,7 @@ fn test_spot(test: &AssociatedTest) -> DedupKey {
 /// [`TESTS_LEFT_OUT_NOTE`] when one of its tests was trimmed for space; [`TESTS_CAPPED_NOTE`] when
 /// one of its tests is among the cap cuts (membership by test, [CP2-8-C6]); and
 /// [`JUDGE_TESTS_NOTE`] when it is tested. A unit that is undetermined, or one of whose tests was
-/// withheld (REQ-T14c, T-S8), gets no line at all. For a changed test reviewed here:
+/// withheld or never read back (REQ-T14c, T-S8), gets no line at all. For a changed test reviewed here:
 /// [`CODE_ELSEWHERE_NOTE`] when a code unit associated with it is reviewed in another batch (the
 /// first such batch). A label [`note_line`] refuses leaves its unit without any line.
 /// O(i · (log u + k + c) + Σ|tests_of| · log t) over the batch, for i items, u changed units, k of
@@ -2114,9 +2116,7 @@ fn unit_notes(
     let state = tests.state(unit);
     let own = tests.tests_of(unit);
     if state == UnitTestState::Undetermined
-        || own
-            .iter()
-            .any(|t| delivered.withheld.contains(&test_spot(t)))
+        || own.iter().any(|t| delivered.silent.contains(&test_spot(t)))
     {
         return Vec::new();
     }
