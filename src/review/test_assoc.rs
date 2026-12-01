@@ -202,8 +202,9 @@ impl TestAssociation {
     ///
     /// A range file is identified by [`ReviewFile::path`], its new path; a rename's old path is
     /// never used. Every candidate read and not associated (left out, over a cap, or holding no
-    /// test of its pair) is released from the source on its side once the search ends, by a guard
-    /// that also runs on unwinding; a candidate that associates stays held for delivery.
+    /// test of its pair), and the old side of a code file read to name its old-side units, is
+    /// released from the source on its side once the search ends, by a guard that also runs on
+    /// unwinding; a candidate that associates stays held for delivery.
     ///
     /// Complexity: O(B·d + k·log k + u·c·log + t·(d + log) + p·log k + I·s·log f) for B the bytes
     /// of the range files and candidates read (extraction, code-only views, the calls of each test
@@ -213,8 +214,9 @@ impl TestAssociation {
     /// levels down, and each mapped to its test unit), p the (test unit, unit) pairs checked, each
     /// a binary search in the test unit's calls rather than a scan of its text, and I imports of s
     /// segments each, resolved through a module index of the f range code files built once per
-    /// review. No term multiplies a test's text by the number of units it names. At most
-    /// `MAX_CANDIDATE_READS` path reads per review (PM-S-6).
+    /// review. No term multiplies a test's text by the number of units it names. The call scan
+    /// reads at most `MAX_TURBOFISH_BYTES` past an identifier followed by `::<`, a constant factor
+    /// of the B term. At most `MAX_CANDIDATE_READS` path reads per review (PM-S-6).
     ///
     /// # Arguments
     ///
@@ -370,13 +372,13 @@ impl MarkRuns {
 }
 
 /// The named units of one side of a file, with [`narrowest_by_line`] over them.
-type NamedUnits = (Vec<SemanticUnit>, Vec<Option<usize>>);
+type NamedUnits = (Vec<SemanticUnit>, Vec<Option<u32>>);
 
 /// For each line (1-based, at position line − 1), the position in `units` of the narrowest unit
 /// that holds it; on a tie the first in `units`. Built once per file so naming a unit is a lookup,
 /// not a scan of every unit: O(Σ unit spans + n log n), the spans summing to the file's lines times
 /// the nesting depth.
-fn narrowest_by_line(units: &[SemanticUnit]) -> Vec<Option<usize>> {
+fn narrowest_by_line(units: &[SemanticUnit]) -> Vec<Option<u32>> {
     let lines = units.iter().map(|u| u.end_line).max().unwrap_or(0) as usize;
     let mut by_line = vec![None; lines];
     let mut order: Vec<usize> = (0..units.len()).collect();
@@ -396,8 +398,9 @@ fn narrowest_by_line(units: &[SemanticUnit]) -> Vec<Option<usize>> {
             unit.start_line.saturating_sub(1) as usize,
             unit.end_line as usize,
         );
+        let position = u32::try_from(i).ok();
         for slot in by_line.iter_mut().take(to).skip(from) {
-            *slot = Some(i);
+            *slot = position;
         }
     }
     by_line
@@ -786,12 +789,14 @@ enum Candidate {
     Loaded,
 }
 
-/// Releases, when dropped, every candidate read and not kept (also on unwinding), so nothing the
-/// search left out stays held against the source's total.
+/// Releases, when dropped, every read the search made and did not keep (also on unwinding), so
+/// nothing it left out stays held against the source's total: candidate paths, and the old side of
+/// a code file read to name its old-side units.
 struct ReleaseGuard<'s> {
     /// The review's source.
     source: &'s dyn ContentSource,
-    /// The candidates read, with whether a test of theirs was associated.
+    /// Each read, by side and path, with whether it is kept (a candidate whose test was
+    /// associated); the old side read to name units is never kept.
     read: Vec<(Face, String, bool)>,
 }
 
@@ -821,10 +826,15 @@ struct Found {
 
 /// The search of one review: the region every index points into (DD3).
 struct Search<'a> {
+    /// The changed units, in range order: every unit position below indexes this slice.
     units: &'a [UnitKey],
+    /// The lexical index of the range files (reference route and common-name count).
     index: &'a LexicalIndex,
+    /// The review's content source.
     source: &'a dyn ContentSource,
+    /// The language extractors.
     registry: &'a LanguageRegistry,
+    /// The filter's path rules for a candidate path (REQ-T15 b).
     readable: &'a dyn Fn(&str) -> bool,
     /// The range files, deduplicated, in range order.
     range: Vec<RangeFile<'a>>,
@@ -1017,7 +1027,7 @@ impl<'a> Search<'a> {
                 .get(&(file, unit.old_side))
                 .and_then(|(units, by_line)| {
                     let at = (*by_line.get(line.saturating_sub(1) as usize)?)?;
-                    units.get(at)
+                    units.get(at as usize)
                 })
                 .map(|u| u.name.clone());
             if let Some(slot) = self.names.get_mut(i) {
