@@ -158,13 +158,29 @@ const NOTE_TEXTS: [&str; 8] = [
     ALL_SKIPPED_NOTE,
 ];
 
-/// The bytes of the longest of `texts` once a placeholder in it takes its widest number. A text
-/// without a placeholder is counted as if it had one (an upper bound). O(texts).
+/// Whether `text` holds a number placeholder (`{n}` or `{k}`). O(text).
+const fn has_number_placeholder(text: &str) -> bool {
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        if *first == b'{' && matches!(tail, [b'n' | b'k', b'}', ..]) {
+            return true;
+        }
+        rest = tail;
+    }
+    false
+}
+
+/// The bytes of the longest of `texts` once the placeholder of a text that has one takes its
+/// widest number. O(bytes of `texts`).
 const fn widest_note_text(texts: &[&str]) -> usize {
     let mut widest = 0;
     let mut rest = texts;
     while let [text, tail @ ..] = rest {
-        let len = text.len() - NOTE_NUMBER_PLACEHOLDER_BYTES + MAX_NOTE_NUMBER_DIGITS;
+        let len = if has_number_placeholder(text) {
+            text.len() - NOTE_NUMBER_PLACEHOLDER_BYTES + MAX_NOTE_NUMBER_DIGITS
+        } else {
+            text.len()
+        };
         if len > widest {
             widest = len;
         }
@@ -174,18 +190,20 @@ const fn widest_note_text(texts: &[&str]) -> usize {
 }
 
 /// The most bytes one per-unit note line takes with its line break: a path and a label, each cut to
-/// [`MAX_NOTE_LABEL_CHARS`] characters plus [`LABEL_CUT_MARK`], every character at its widest, the
-/// two separators and the widest fixed text.
-const NOTE_LINE_MAX_BYTES: usize =
-    2 * (MAX_NOTE_LABEL_CHARS + LABEL_CUT_MARK.len()) * MAX_UTF8_CHAR_BYTES
-        + NOTE_PATH_SEPARATOR.len()
-        + NOTE_LABEL_SEPARATOR.len()
-        + widest_note_text(&NOTE_TEXTS)
-        + 1;
+/// [`MAX_NOTE_LABEL_CHARS`] characters of the widest kind followed by [`LABEL_CUT_MARK`], the two
+/// separators and the widest fixed text. Exact: a path and a label of 4-byte characters past the
+/// cut and the widest text reach it (`the_notes_reserve_is_exactly_the_widest_block…`).
+const NOTE_LINE_MAX_BYTES: usize = 2
+    * (MAX_NOTE_LABEL_CHARS * MAX_UTF8_CHAR_BYTES + LABEL_CUT_MARK.len())
+    + NOTE_PATH_SEPARATOR.len()
+    + NOTE_LABEL_SEPARATOR.len()
+    + widest_note_text(&NOTE_TEXTS)
+    + 1;
 
 /// The most tokens the notes of one batch can cost (REQ-T08b): [`NOTES_OPEN`], then
 /// [`MAX_NOTES_PER_BATCH`] lines of [`NOTE_LINE_MAX_BYTES`] and the [`NOTES_LEFT_OUT_SUMMARY`]
-/// line with its widest count, each with its line break. An upper bound by construction:
+/// line with its widest count, each with its line break: the widest block a batch can write, no more.
+/// An upper bound by construction:
 /// `estimate_tokens` is monotonic in bytes and the rounding of a sum never passes the rounded sum
 /// of its parts. Taken off the planner's limit once per batch, only in diff modes ([`plan_limit`]),
 /// as [`CONTEXT_HEADING`] is.
@@ -2658,7 +2676,12 @@ async fn prepare_contexts_tracked(
         let mut fate = TestFates {
             reached: test_spots(assembled.items.iter()),
             paid: BTreeSet::new(),
-            space_labels: BTreeSet::new(),
+            space_labels: assembled
+                .trimmed
+                .iter()
+                .filter(|(kind, _)| *kind == ContextKind::Test)
+                .map(|(_, label)| label.clone())
+                .collect(),
         };
         summary.trimmed.extend(
             assembled
@@ -2812,11 +2835,11 @@ struct TestFates {
     reached: BTreeSet<DedupKey>,
     /// The test items [`pay_for_growth`] trimmed for space after egress.
     paid: BTreeSet<DedupKey>,
-    /// The labels of the test items the assembly declared trimmed for space. Red stub: unfilled.
+    /// The labels of the test items the assembly declared trimmed for space (`Assembled::trimmed`).
     space_labels: BTreeSet<String>,
 }
 
-/// What became of one selected test in its batch. Red stub.
+/// What became of one selected test in its batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestFate {
     /// In the prompt.
@@ -2827,17 +2850,22 @@ enum TestFate {
     Silent,
 }
 
-/// The fate of the selected test at `spot` labelled `label`. Red stub: today's rule.
+/// The fate of the selected test at `spot` labelled `label`, given what its batch's prompt carries
+/// (`sent`): trimmed for space when [`pay_for_growth`] removed it, or when it never reached egress
+/// and the assembly declared a test of that label trimmed; silent when it reached egress and was
+/// not sent (withheld, REQ-T11) or never reached it undeclared (the source could not read it back):
+/// a silent test gives its unit no line (REQ-T14c), never a false "left out for space". O(log t).
 fn test_fate(
     spot: &DedupKey,
     label: &str,
     fates: &TestFates,
     sent: &BTreeSet<DedupKey>,
 ) -> TestFate {
-    let _ = (label, &fates.space_labels);
     if sent.contains(spot) {
         TestFate::Sent
-    } else if !fates.reached.contains(spot) || fates.paid.contains(spot) {
+    } else if fates.paid.contains(spot)
+        || (!fates.reached.contains(spot) && fates.space_labels.contains(label))
+    {
         TestFate::Trimmed
     } else {
         TestFate::Silent
