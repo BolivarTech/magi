@@ -1264,9 +1264,8 @@ impl<'a> Search<'a> {
     /// narrowest named unit of its file, on its side, that holds its first line, or to that unit's
     /// container names when it is a container itself (a class's header piece). Unit keys are
     /// untouched: only the names searched change. A unit with no name cannot be searched by call: it
-    /// is incomplete. The old
-    /// side read for an old-side unit is released when the search ends, like a candidate it does
-    /// not keep.
+    /// is incomplete. The old side read for an old-side unit is released when the search ends, like
+    /// a candidate it does not keep.
     fn resolve_names(&mut self) {
         let mut defs: BTreeMap<(&str, bool), NamedUnits> = BTreeMap::new();
         for (i, unit) in self.units.iter().enumerate() {

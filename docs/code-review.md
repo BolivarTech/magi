@@ -39,7 +39,7 @@ What counts as a test depends on the language. Paths are compared as git prints 
 
 | Language | Test files | Test units |
 |---|---|---|
-| Rust | `tests/**`, a `mod tests` | `#[test]`, `#[cfg(test)]` |
+| Rust | `tests/**` | a `#[test]` function, a `mod tests` or `#[cfg(test)]` module |
 | Python | `test_*.py`, `*_test.py`, `tests/**` | `def test_*`, `class Test*` |
 | Go | `*_test.go` | `func Test*` |
 | Java | `src/test/**`, `test/**`, `*Test.java`, `Test*.java`, `*_Test.java` | `@Test` |

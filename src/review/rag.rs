@@ -271,7 +271,9 @@ pub fn charged_tokens(batch_tokens: usize, units: &[ContextItem], code: &[Contex
 /// `docs`/`history` `None` (no source) reports `without_embedder`, a default the caller corrects
 /// (with a live embedder it passes `Some`); `without_memory` is the caller's to set.
 ///
-/// O(n) in items, with one key set.
+/// O(n·d) in items, with one key set: one pass over the n items, plus a scan of the items already
+/// entered for each of the d tests whose span a definition or a caller already holds (the test
+/// takes that slot, REQ-T10d); O(n) when no test repeats a span.
 ///
 /// # Arguments
 ///
