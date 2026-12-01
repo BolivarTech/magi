@@ -549,6 +549,14 @@ impl Reviewed {
         self.context.insert(file.to_string());
     }
 
+    /// Records that `batch` showed `file` only as retrieved context.
+    pub fn add_batch_context(&mut self, _batch: usize, _file: &str) {}
+
+    /// Whether `batch` showed `file` only as retrieved context.
+    pub fn context_only_in(&self, _batch: usize, _file: &str) -> bool {
+        false
+    }
+
     /// Whether `file` was shown only as retrieved context. O(1) expected.
     pub(crate) fn is_context_file(&self, file: &str) -> bool {
         self.context.contains(file)

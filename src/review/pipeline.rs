@@ -7306,6 +7306,198 @@ mod tests {
             .get("a.rs")
             .is_none_or(|f| f.new.is_empty() && f.old.is_empty()));
     }
+    fn one_hunk_batch(index: usize, file: &str) -> ReviewBatch {
+        ReviewBatch {
+            index,
+            tokens: 1,
+            companion_tokens: 0,
+            items: vec![BatchItem::Hunk {
+                file: file.into(),
+                text: "x".into(),
+                first_line: 1,
+                last_line: 1,
+                old_first_line: 1,
+                old_last_line: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_context_item_marks_its_file_as_context_only_in_its_own_batch() {
+        // REQ-T06c, T-S23: batch 0 reviews the test; batch 1 reviews render.py and shows the test as context.
+        let batches = [
+            one_hunk_batch(0, "tests/test_api.py"),
+            one_hunk_batch(1, "src/render.py"),
+        ];
+        let contexts = vec![
+            Vec::new(),
+            vec![ctx(
+                ContextKind::Test,
+                "tests/test_api.py",
+                "test_api",
+                Some((4, 6)),
+            )],
+        ];
+        let done = BTreeSet::from([0, 1]);
+        let mut reviewed = Reviewed::default();
+        record_shown_context(&mut reviewed, &batches, &contexts, &done);
+        assert!(reviewed.context_only_in(1, "tests/test_api.py"));
+        assert!(!reviewed.context_only_in(0, "tests/test_api.py"));
+    }
+
+    #[test]
+    fn a_file_reviewed_and_shown_as_context_in_the_same_batch_is_not_context_only() {
+        // «and not reviewed in it»: one unit of the file is under review in the batch and another one is context.
+        let batches = [one_hunk_batch(0, "tests/test_api.py")];
+        let contexts = vec![vec![ctx(
+            ContextKind::Test,
+            "tests/test_api.py",
+            "other",
+            Some((40, 44)),
+        )]];
+        let done = BTreeSet::from([0]);
+        let mut reviewed = Reviewed::default();
+        record_shown_context(&mut reviewed, &batches, &contexts, &done);
+        assert!(!reviewed.context_only_in(0, "tests/test_api.py"));
+    }
+
+    #[test]
+    fn a_file_reviewed_as_a_unit_or_whole_is_not_context_only_in_that_batch() {
+        // [CP2-5-C6] «Reviewed in it» covers every file-bearing BatchItem (Hunk, Unit, WholeFile),
+        // not only hunks: a Hunk-only scan marked these files context-only and discarded their findings.
+        for item in [
+            BatchItem::Unit {
+                file: "tests/test_api.py".into(),
+                name: "test_api".into(),
+                text: "x".into(),
+                first_line: 1,
+                last_line: 1,
+            },
+            BatchItem::WholeFile {
+                file: "tests/test_api.py".into(),
+                text: "x".into(),
+                lines: 1,
+            },
+        ] {
+            let batches = [ReviewBatch {
+                index: 0,
+                tokens: 1,
+                companion_tokens: 0,
+                items: vec![item],
+            }];
+            let contexts = vec![vec![ctx(
+                ContextKind::Test,
+                "tests/test_api.py",
+                "other",
+                Some((40, 44)),
+            )]];
+            let done = BTreeSet::from([0]);
+            let mut reviewed = Reviewed::default();
+            record_shown_context(&mut reviewed, &batches, &contexts, &done);
+            assert!(!reviewed.context_only_in(0, "tests/test_api.py"));
+        }
+    }
+
+    #[test]
+    fn a_batch_that_did_not_complete_marks_nothing() {
+        let batches = [one_hunk_batch(0, "src/render.py")];
+        let contexts = vec![vec![ctx(
+            ContextKind::Test,
+            "tests/test_api.py",
+            "test_api",
+            Some((4, 6)),
+        )]];
+        let mut reviewed = Reviewed::default();
+        record_shown_context(&mut reviewed, &batches, &contexts, &BTreeSet::new());
+        assert!(!reviewed.context_only_in(0, "tests/test_api.py"));
+    }
+
+    /// Two batches: `f0.rs` and `file`, each about 100 tokens, so one per batch; every batch is also
+    /// served `file` as test context. A 22-line `f0.rs` leaves room for the context in both batches
+    /// (a larger one trimmed it in batch 0, so the file was never context only there).
+    fn two_batch_workspace_with_test_context(file: &str) -> (tempfile::TempDir, FakeRag) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("f0.rs"),
+            format!("fn f0() {{\n{}}}\n", "    let _x = 1;\n".repeat(20)),
+        )
+        .expect("write");
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let text = format!("def test_api():\n{}", "    x = 1\n".repeat(21));
+        std::fs::write(&path, &text).expect("write");
+        let n = u32::try_from(text.lines().count()).expect("fits");
+        let rag = FakeRag(Assembled {
+            items: vec![ctx(ContextKind::Test, file, "test_api", Some((1, n)))],
+            trimmed: vec![],
+            without_embedder: false,
+            without_memory: false,
+            withheld: 0,
+        });
+        (dir, rag)
+    }
+
+    /// Readings of the real `ReviewOutcome` the T-S43 end-to-end test asserts on.
+    trait OutcomeReadings {
+        /// Consolidated findings located in `file`.
+        fn findings_on(&self, file: &str) -> usize;
+        /// The cause of every discarded finding.
+        fn discarded_causes(&self) -> Vec<crate::review::validate::DiscardCause>;
+    }
+    impl OutcomeReadings for ReviewOutcome {
+        fn findings_on(&self, file: &str) -> usize {
+            self.consolidated.as_ref().map_or(0, |c| {
+                c.findings
+                    .iter()
+                    .filter(|f| f.file.as_deref() == Some(file))
+                    .count()
+            })
+        }
+        fn discarded_causes(&self) -> Vec<crate::review::validate::DiscardCause> {
+            self.summary
+                .discarded
+                .iter()
+                .map(|d| d.cause.clone())
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_finding_from_the_reviewing_batch_and_a_context_batch_is_counted_once() {
+        // T-S43 end to end: two batches; one reviews tests/test_api.py, the other only shows it as test
+        // context. Both report the same finding on it; the verdict keeps one, the other is discarded
+        // as context only.
+        let dup = serde_json::json!([{"severity":"warning","title":"dup","detail":"d","file":"tests/test_api.py","line":2}]);
+        let consult = FakeConsult::new(vec![
+            Ok(real_report([dup.clone(), dup.clone(), dup.clone()]).await),
+            Ok(real_report([dup.clone(), dup.clone(), dup.clone()]).await),
+        ]);
+        let (dir, rag) = two_batch_workspace_with_test_context("tests/test_api.py");
+        let report = review_dir_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
+            .await
+            .expect("review");
+        assert_eq!(
+            (
+                report.summary.batches_planned,
+                report.summary.batches_completed
+            ),
+            (2, 2),
+            "fixture: two batches"
+        );
+        assert!(
+            report
+                .summary
+                .trimmed
+                .iter()
+                .all(|t| t.kind != ContextKind::Test),
+            "fixture: the test context fits both batches"
+        );
+        assert_eq!(report.findings_on("tests/test_api.py"), 1);
+        assert!(report
+            .discarded_causes()
+            .contains(&DiscardCause::ContextOnly));
+    }
+
     #[test]
     fn old_unit_lines_keep_their_side() {
         // [MAGI S6 MS3 loop8, R4 Caspar] An old-side unit's numbers are reviewed for RV09 (a

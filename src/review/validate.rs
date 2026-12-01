@@ -555,6 +555,63 @@ mod tests {
         assert_eq!(v.discarded[0].cause, DiscardCause::ContextOnly);
     }
 
+    fn two_findings() -> Vec<AgentOutput> {
+        vec![crate::review::test_support::out(
+            "melchior",
+            "approve",
+            0.9,
+            serde_json::json!([
+                {"severity":"warning","title":"dup","detail":"d","file":"tests/test_api.py","line":5},
+                {"severity":"warning","title":"keep","detail":"d","file":"src/render.py","line":2}
+            ]),
+        )]
+    }
+
+    #[test]
+    fn a_finding_on_a_file_that_was_only_context_in_its_batch_is_discarded_even_if_reviewed_elsewhere(
+    ) {
+        // T-S43, REQ-T06c: tests/test_api.py reviewed in batch 1, context in batch index 3.
+        let mut reviewed = Reviewed::default();
+        reviewed.add_whole_file("tests/test_api.py", 20);
+        reviewed.add_whole_file("src/render.py", 10);
+        reviewed.add_batch_context(3, "tests/test_api.py");
+        let index = LexicalIndex::build(&[], &LanguageRegistry::new());
+        let mut agents = two_findings();
+        let v = validate_batch(
+            &mut agents,
+            3,
+            &reviewed,
+            &HashMap::new(),
+            &index,
+            Path::new("/w"),
+        );
+        assert_eq!(agents[0].findings.len(), 1);
+        assert_eq!(agents[0].findings[0].file.as_deref(), Some("src/render.py"));
+        assert_eq!(v.discarded.len(), 1);
+        assert_eq!(v.discarded[0].cause, DiscardCause::ContextOnly);
+        assert_eq!(v.discarded[0].batch, 3);
+    }
+
+    #[test]
+    fn the_same_finding_in_the_batch_that_reviews_the_file_is_kept() {
+        let mut reviewed = Reviewed::default();
+        reviewed.add_whole_file("tests/test_api.py", 20);
+        reviewed.add_whole_file("src/render.py", 10);
+        reviewed.add_batch_context(3, "tests/test_api.py");
+        let index = LexicalIndex::build(&[], &LanguageRegistry::new());
+        let mut agents = two_findings();
+        let v = validate_batch(
+            &mut agents,
+            1,
+            &reviewed,
+            &HashMap::new(),
+            &index,
+            Path::new("/w"),
+        );
+        assert_eq!(agents[0].findings.len(), 2);
+        assert!(v.discarded.is_empty());
+    }
+
     #[test]
     fn the_context_only_cause_serializes_with_the_spec_text() {
         assert_eq!(
