@@ -101,6 +101,7 @@ pub struct SemanticUnit {
 
 /// What a path is to its language's test convention (REQ-T01, T01b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TestPathRole {
     /// Production code: no test convention applies.
     Code,

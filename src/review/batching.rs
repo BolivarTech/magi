@@ -6,7 +6,7 @@
 //!
 //! Each batch is what one `consult code-review` receives: hunks of a diff, whole files, or the
 //! units of a whole file too large for one batch, each file preceded by its [`file_header`].
-//! Packing is greedy in input order, except that [`plan_batches_grouped`] moves each changed test
+//! Packing is greedy in input order, except that `plan_batches_grouped` moves each changed test
 //! item behind the item of the code it tests and packs the two as one group. This is also the
 //! egress point of the review: every item and file header a batch carries passes the secret
 //! detector here, whatever an earlier filter decided. A companion ([`plan_batches_with`]) is only a
@@ -715,7 +715,7 @@ pub fn plan_batches(
 ///
 /// O(n) in items (plus O(bytes) for the scan), with one key set per batch.
 ///
-/// It is [`plan_batches_grouped`] with an association that anchors nothing, so no item moves: the
+/// It is `plan_batches_grouped` with an association that anchors nothing, so no item moves: the
 /// packing of a range without code/test pairs is this function's (REQ-T06b).
 ///
 /// # Arguments
@@ -814,7 +814,7 @@ pub fn plan_batches_with(
 /// # Errors
 ///
 /// As [`plan_batches_with`], with the same precedence. Grouping never adds an error of its own.
-pub fn plan_batches_grouped(
+pub(crate) fn plan_batches_grouped(
     files: &[ReviewFile],
     source: &dyn ContentSource,
     registry: &LanguageRegistry,
@@ -990,7 +990,12 @@ fn intersects(a: (u32, u32), b: (u32, u32)) -> bool {
 /// that file and its lines on that side intersect `lines`. The one predicate behind the
 /// unit-to-item rule and behind "this test is reviewed as code in this batch" (REQ-T10e).
 /// O(1).
-pub fn item_reviews(item: &BatchItem, file: &str, old_side: bool, lines: (u32, u32)) -> bool {
+pub(crate) fn item_reviews(
+    item: &BatchItem,
+    file: &str,
+    old_side: bool,
+    lines: (u32, u32),
+) -> bool {
     item.file() == file && item_side_range(item, old_side).is_some_and(|r| intersects(r, lines))
 }
 
@@ -1025,7 +1030,7 @@ pub fn item_reviews(item: &BatchItem, file: &str, old_side: bool, lines: (u32, u
 ///
 /// A read error of `source`, or a diff the planner would refuse too (a combined or malformed hunk
 /// header), unchanged.
-pub fn unit_item_starts(
+pub(crate) fn unit_item_starts(
     files: &[ReviewFile],
     units: &[UnitKey],
     source: &dyn ContentSource,
@@ -1120,7 +1125,7 @@ impl<'r> PlannedFile<'r> {
 /// of the mage on its side ([`item_reviews`]) and starts at or before `start`. The items of one file
 /// never overlap and come in line order, so of the items that intersect the unit only its first one
 /// starts there. The planner's own reading of the rule over the planned items is `unit_item`. O(1).
-pub fn places_unit(item: &BatchItem, unit: &UnitKey, start: u32) -> bool {
+pub(crate) fn places_unit(item: &BatchItem, unit: &UnitKey, start: u32) -> bool {
     item_reviews(item, &unit.file, unit.old_side, unit.lines)
         && item_side_range(item, unit.old_side).is_some_and(|(first, _)| first <= start)
 }

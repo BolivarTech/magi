@@ -6,10 +6,10 @@
 //!
 //! Built once per review, before the planner runs. Deterministic: no model, embedder or network is
 //! involved (REQ-T05). Anything the search cannot resolve leaves the unit
-//! [`UnitTestState::Undetermined`], never [`UnitTestState::Untested`] (REQ-T14c).
+//! `UnitTestState::Undetermined`, never `UnitTestState::Untested` (REQ-T14c).
 //!
 //! Everything the search builds lives in vectors created once per review and freed together when
-//! [`TestAssociation::associate`] returns (DD3): files, test units and relations refer to each
+//! `TestAssociation::associate` returns (DD3): files, test units and relations refer to each
 //! other by index, never by a reference into a vector that still grows.
 
 use std::borrow::Cow;
@@ -30,7 +30,7 @@ use super::window::estimate_tokens;
 
 /// The search outcome for one changed unit (REQ-T14c, T16b, T16d).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnitTestState {
+pub(crate) enum UnitTestState {
     /// At least one associated test is effective: a test unit, with an assertion, that calls the unit
     /// and carries no skip mark.
     Tested,
@@ -55,11 +55,11 @@ pub enum UnitTestState {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnitKey {
     /// Path of the file, relative to the workspace.
-    pub file: String,
+    pub(crate) file: String,
     /// First and last line of the unit.
-    pub lines: (u32, u32),
+    pub(crate) lines: (u32, u32),
     /// Whether the unit lives on the old side of the diff.
-    pub old_side: bool,
+    pub(crate) old_side: bool,
 }
 
 /// One test associated with a unit.
@@ -76,9 +76,9 @@ pub struct AssociatedTest {
     /// new-side test of the same path and lines.
     pub old_side: bool,
     /// Whether the test is in the range (reviewed as code) or not.
-    pub changed: bool,
+    pub(crate) changed: bool,
     /// The token cost of the test unit's text: the size of the REQ-T10b order.
-    pub cost: usize,
+    pub(crate) cost: usize,
     /// `"test:"` followed by the shape of `review_rag::companion_key` (length-prefixed file, `old:`
     /// marker for the old side, `first-last`): a namespace distinct from unit keys, and distinct
     /// between the two sides of one path and range.
@@ -105,17 +105,17 @@ pub struct TestAssociation {
 
 /// Maximum associated tests delivered per unit as context (REQ-T10). Starting point, not a
 /// measurement.
-pub const MAX_TESTS_PER_UNIT: usize = 3;
+pub(crate) const MAX_TESTS_PER_UNIT: usize = 3;
 
 /// Most associated tests one batch carries as context, over all its units (REQ-T10). Starting
 /// point, not a measurement.
-pub const MAX_TESTS_TOTAL: usize = 12;
+pub(crate) const MAX_TESTS_TOTAL: usize = 12;
 
 /// What one batch does with the tests associated to its units (REQ-T10, T10b, T10e, T12), as
-/// [`TestAssociation::select_for_batch`] decides it.
+/// `TestAssociation::select_for_batch` decides it.
 #[derive(Debug)]
 pub struct BatchTests<'s> {
-    /// The survivors of the [`MAX_TESTS_TOTAL`] cut that the planner reserved: sent and charged,
+    /// The survivors of the `MAX_TESTS_TOTAL` cut that the planner reserved: sent and charged,
     /// never trimmed for space.
     pub mandatory: Vec<&'s AssociatedTest>,
     /// The survivors the planner did not reserve: offered to `assemble`, which may trim them for
@@ -277,7 +277,7 @@ impl TestAssociation {
     /// # Returns
     ///
     /// The association; a unit's state and tests through [`Self::state`] and [`Self::tests_of`].
-    pub fn associate(
+    pub(crate) fn associate(
         files: &[ReviewFile],
         changed_units: &[UnitKey],
         index: &LexicalIndex,
@@ -295,7 +295,7 @@ impl TestAssociation {
     }
 
     /// An association that knows no unit: every state is `Undetermined`.
-    pub fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             units: Vec::new(),
             lookup: BTreeMap::new(),
@@ -307,19 +307,19 @@ impl TestAssociation {
     }
 
     /// The `changed_units` `associate` was given, in that order (empty for [`Self::empty`]).
-    pub fn changed_units(&self) -> &[UnitKey] {
+    pub(crate) fn changed_units(&self) -> &[UnitKey] {
         &self.units
     }
 
     /// Records where each changed unit's item starts, by position in [`Self::changed_units`]
     /// (`batching::unit_item_starts`, computed once per review with the plan): what
     /// [`Self::units_placed_on`] reads. A unit past the end of `starts` has no item.
-    pub fn set_item_starts(&mut self, starts: Vec<Option<u32>>) {
+    pub(crate) fn set_item_starts(&mut self, starts: Vec<Option<u32>>) {
         self.item_starts = starts;
     }
 
     /// The changed units `item` is the item of, under the unit-to-item rule (`batching::places_unit`
-    /// with the starts of [`Self::set_item_starts`]), in key order. The one answer to "the units of
+    /// with the starts of `Self::set_item_starts`), in key order. The one answer to "the units of
     /// this item" that the planner's companions, the pre-check and the delivery all read; a unit with
     /// no recorded start is no item's. O(log u + k) for k changed units of the item's file.
     pub fn units_placed_on(&self, item: &BatchItem) -> Vec<&UnitKey> {
@@ -345,7 +345,7 @@ impl TestAssociation {
 
     /// The state of a unit. A unit `associate` was not given (every unit, for [`Self::empty`]) is
     /// Undetermined, never Untested. O(log u).
-    pub fn state(&self, unit: &UnitKey) -> UnitTestState {
+    pub(crate) fn state(&self, unit: &UnitKey) -> UnitTestState {
         self.lookup
             .get(unit)
             .and_then(|&i| self.states.get(i))
@@ -359,7 +359,7 @@ impl TestAssociation {
     /// unchanged test read at a candidate path goes after every range file, in read order). When
     /// `MAX_ASSOCIATIONS` ended the search the list holds the tests stored so far. Empty for a
     /// unit `associate` was not given. O(log u).
-    pub fn tests_of(&self, unit: &UnitKey) -> &[AssociatedTest] {
+    pub(crate) fn tests_of(&self, unit: &UnitKey) -> &[AssociatedTest] {
         self.lookup
             .get(unit)
             .and_then(|&i| self.tests.get(i))
@@ -367,15 +367,15 @@ impl TestAssociation {
             .unwrap_or(&[])
     }
 
-    /// The tests `unit` reserves when planning (REQ-T10e), in the order of [`Self::tests_of`]: the
-    /// first [`MAX_TESTS_PER_UNIT`] associated tests (a changed test takes its slot whether or not
-    /// it is sent, [PM-C9]), less every CHANGED test whose [`Self::anchor_of`] is `unit`. Such a
+    /// The tests `unit` reserves when planning (REQ-T10e), in the order of `Self::tests_of`: the
+    /// first `MAX_TESTS_PER_UNIT` associated tests (a changed test takes its slot whether or not
+    /// it is sent, [PM-C9]), less every CHANGED test whose `Self::anchor_of` is `unit`. Such a
     /// test is reviewed as code with `unit` when the planner grouped them, and when the pair did
     /// not fit an empty batch it is optional context (REQ-T10e, T-S22), so it is never a mandatory
     /// companion.
     ///
     /// Independent of where batches fall and of the limit, so it never depends on the packing it
-    /// feeds. O([`MAX_TESTS_PER_UNIT`] · log t).
+    /// feeds. O(`MAX_TESTS_PER_UNIT` · log t).
     pub fn reserved_tests(&self, unit: &UnitKey) -> Vec<&AssociatedTest> {
         self.tests_of(unit)
             .iter()
@@ -405,7 +405,7 @@ impl TestAssociation {
     ///
     /// Complexity: O(Σ|tests_of(unit)| + t log t) for t ≤ units × [`MAX_TESTS_PER_UNIT`]; every
     /// associated test is visited once and `reviewed_here` is asked once per visit.
-    pub fn select_for_batch<'s>(
+    pub(crate) fn select_for_batch<'s>(
         &'s self,
         units: &'s [UnitKey],
         reserved: &BTreeSet<&str>,
@@ -478,11 +478,11 @@ impl TestAssociation {
             .collect()
     }
 
-    /// [`Self::select_for_batch`] for the batch made of `items`, where a test is reviewed here when
-    /// an item puts its lines in front of the mage ([`item_reviews`]). `units` are
+    /// `Self::select_for_batch` for the batch made of `items`, where a test is reviewed here when
+    /// an item puts its lines in front of the mage (`item_reviews`). `units` are
     /// [`Self::units_of_batch`] of the same items. `reserved` only splits the survivors between
     /// mandatory and optional: which tests are sent and which are left out does not depend on it.
-    /// O(i + [`Self::select_for_batch`]).
+    /// O(i + `Self::select_for_batch`).
     pub fn select_for_items<'s>(
         &'s self,
         units: &'s [UnitKey],
@@ -512,7 +512,7 @@ impl TestAssociation {
     /// anchor gives the answer. A range that intersects no test unit, a file with no changed test
     /// unit, or a range with no new-side lines (`first > last`, a pure deletion) gives `None`.
     /// O(log t + k) for t changed test units of the file and k of them intersected.
-    pub fn anchor_of(&self, test_file: &str, test_lines: (u32, u32)) -> Option<&UnitKey> {
+    pub(crate) fn anchor_of(&self, test_file: &str, test_lines: (u32, u32)) -> Option<&UnitKey> {
         let (first, last) = test_lines;
         if first > last {
             return None;

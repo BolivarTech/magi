@@ -563,7 +563,7 @@ impl Reviewed {
     ///
     /// * `batch` - The index of the batch that showed the context.
     /// * `file` - The workspace-relative path of the context item.
-    pub fn add_batch_context(&mut self, batch: usize, file: &str) {
+    pub(crate) fn add_batch_context(&mut self, batch: usize, file: &str) {
         self.batch_context.insert((batch, file.to_string()));
     }
 
@@ -578,7 +578,7 @@ impl Reviewed {
     /// # Returns
     ///
     /// `true` when that batch recorded the file as context only.
-    pub fn context_only_in(&self, batch: usize, file: &str) -> bool {
+    pub(crate) fn context_only_in(&self, batch: usize, file: &str) -> bool {
         self.batch_context.contains(&(batch, file.to_string()))
     }
 
