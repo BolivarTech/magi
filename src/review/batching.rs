@@ -7,15 +7,15 @@
 //! Each batch is what one `consult code-review` receives: hunks of a diff, whole files, or the
 //! units of a whole file too large for one batch, each file preceded by its [`file_header`].
 //! Packing is greedy in input order, except that [`plan_batches_grouped`] moves each changed test
-//! item behind the item of the code it tests and packs the two as one group. This is also the egress point of the review: every item and
-//! file header a batch carries passes the secret detector here, whatever an earlier filter
-//! decided. A companion ([`plan_batches_with`]) is only a key and a token count: its text never
-//! enters this module, so whoever builds the companion's text scans it before it joins a prompt.
-//! A secret that spans two units of one file is not caught by either unit's scan; the file-level
-//! filter, which reads each file whole before batching, is the net for it. That filter also
-//! scans both faces of a diff (removed lines included) and omits a secret-bearing file with
-//! cause `secret` while the review goes on (REQ-RV22, RV-S30), so the egress scan here is a
-//! backstop, never the omission itself.
+//! item behind the item of the code it tests and packs the two as one group. This is also the
+//! egress point of the review: every item and file header a batch carries passes the secret
+//! detector here, whatever an earlier filter decided. A companion ([`plan_batches_with`]) is only a
+//! key and a token count: its text never enters this module, so whoever builds the companion's text
+//! scans it before it joins a prompt. A secret that spans two units of one file is not caught by
+//! either unit's scan; the file-level filter, which reads each file whole before batching, is the
+//! net for it. That filter also scans both faces of a diff (removed lines included) and omits a
+//! secret-bearing file with cause `secret` while the review goes on (REQ-RV22, RV-S30), so the
+//! egress scan here is a backstop, never the omission itself.
 //!
 //! Declared (MS3 §6 loop13): this module also owns the diff-coordinate readers (`HunkLines`,
 //! `BodyLine`, `BatchItem::hunk_change`, `BatchItem::new_line_of_old`) that the pipeline and
@@ -741,8 +741,13 @@ pub fn plan_batches(
 /// * [`ReviewError::NothingToReview`] when no file produces an item.
 /// * Any error of `source` or `companion`, unchanged.
 ///
+/// Precedence: every error of building and scanning the items of any file (`EgressSecret`, `Io`,
+/// `NotReviewable`, `Git`, a `source` or `companion` error, and a whole file without an extractor
+/// that does not fit) precedes the `TooLargeForBatch` of an item, which packing reports once every
+/// item is built. A range with both reports the first kind, even from a later file.
+///
 /// `companion` must be pure: it is called for a whole-file item once while the item is sized
-/// (`Fit::alone`) and again when it is packed, so a closure that counts or accumulates would
+/// (`Fit::alone`) and again when it is planned, so a closure that counts or accumulates would
 /// count twice. A cache (`UnitCache`) is fine; a ledger is not.
 ///
 /// See [`plan_batches`] for an example; it is this function with no companion.
@@ -767,9 +772,10 @@ pub fn plan_batches_with(
 /// unit `tests` anchors it to (REQ-T06). With no anchor anywhere, the item order and the batches
 /// are exactly `plan_batches_with`'s (REQ-T06b). Packing, companions and errors are unchanged.
 ///
-/// Two passes (DD1): every item of every file is built first, in range order; then each changed
-/// test item asks its anchor with its new-side range ([`TestAssociation::anchor_of`]) and is moved
-/// behind the anchor unit's item, found by the unit-to-item rule: the first item, in item order,
+/// Two passes (DD1): every item of every file is built first, in range order; then every item asks
+/// for an anchor with its new-side range ([`TestAssociation::anchor_of`], which answers only for
+/// an item that intersects a changed test unit) and such an item is moved behind the anchor unit's
+/// item, found by the unit-to-item rule: the first item, in item order,
 /// on the unit's file and side whose lines intersect the unit. A move goes either way: a test that
 /// precedes its code in range order still joins it. An item that is itself an anchor is never
 /// moved, and an item is never moved behind itself.
@@ -787,8 +793,8 @@ pub fn plan_batches_with(
 /// the same answer), plus the sizing call of a whole file's items (`Fit::alone`), as in
 /// [`plan_batches_with`].
 ///
-/// O(n log n) in items plus O(bytes) for rendering and the egress scan; each changed test item's
-/// anchor lookup costs O(log t + k) and the unit-to-item rule scans the items of one file.
+/// O(n log n) in items plus O(bytes) for rendering and the egress scan; each item's anchor lookup
+/// costs O(log t + k) and the unit-to-item rule scans the items of one file.
 ///
 /// # Arguments
 ///
@@ -805,7 +811,7 @@ pub fn plan_batches_with(
 ///
 /// # Errors
 ///
-/// As [`plan_batches_with`]. Grouping never adds an error of its own.
+/// As [`plan_batches_with`], with the same precedence. Grouping never adds an error of its own.
 pub fn plan_batches_grouped(
     files: &[ReviewFile],
     source: &dyn ContentSource,
@@ -873,27 +879,49 @@ struct Slot {
     companions: Vec<Companion>,
 }
 
-/// The tokens `slots` take in an empty batch: their rendered tokens, each distinct file's header
-/// once and each distinct companion key once. The packer's single empty-batch rule.
-/// O(slots + companions).
-fn empty_batch_tokens(slots: &[&Slot]) -> usize {
-    added_tokens(slots, &HashSet::new(), &HashSet::new())
+impl Slot {
+    /// What the slot charges a batch, borrowed.
+    fn charge(&self) -> Charge<'_> {
+        Charge {
+            file: self.item.file(),
+            tokens: self.tokens,
+            header_tokens: self.header_tokens,
+            companions: &self.companions,
+        }
+    }
 }
 
-/// The tokens `slots` add to a batch that already holds the headers of `files` and the
+/// What one item charges a batch: its file, its rendered tokens, its file's header tokens and its
+/// companions. Borrowed, so a whole file's item can be sized (`Fit::alone`) under the same rule
+/// the packer applies.
+struct Charge<'a> {
+    file: &'a str,
+    tokens: usize,
+    header_tokens: usize,
+    companions: &'a [Companion],
+}
+
+/// The tokens `charges` take in an empty batch: their rendered tokens, each distinct file's
+/// header once and each distinct companion key once. The single empty-batch rule: the whole-file
+/// split decision, the move check and the packer's `TooLargeForBatch` all read it.
+/// O(charges + companions).
+fn empty_batch_tokens(charges: &[Charge<'_>]) -> usize {
+    added_tokens(charges, &HashSet::new(), &HashSet::new())
+}
+
+/// The tokens `charges` add to a batch that already holds the headers of `files` and the
 /// companions of `keys`: their rendered tokens, the header of each distinct file not in `files`
-/// and each distinct companion key not in `keys`. O(slots + companions).
-fn added_tokens(slots: &[&Slot], files: &HashSet<String>, keys: &HashSet<String>) -> usize {
+/// and each distinct companion key not in `keys`. O(charges + companions).
+fn added_tokens(charges: &[Charge<'_>], files: &HashSet<String>, keys: &HashSet<String>) -> usize {
     let mut new_files: HashSet<&str> = HashSet::new();
     let mut new_keys: HashSet<&str> = HashSet::new();
     let mut total = 0usize;
-    for slot in slots {
-        total = total.saturating_add(slot.tokens);
-        let file = slot.item.file();
-        if !files.contains(file) && new_files.insert(file) {
-            total = total.saturating_add(slot.header_tokens);
+    for charge in charges {
+        total = total.saturating_add(charge.tokens);
+        if !files.contains(charge.file) && new_files.insert(charge.file) {
+            total = total.saturating_add(charge.header_tokens);
         }
-        for (key, tokens) in &slot.companions {
+        for (key, tokens) in charge.companions {
             if !keys.contains(key) && new_keys.insert(key.as_str()) {
                 total = total.saturating_add(*tokens);
             }
@@ -902,9 +930,9 @@ fn added_tokens(slots: &[&Slot], files: &HashSet<String>, keys: &HashSet<String>
     total
 }
 
-/// Whether `slots` fit an empty batch of `limit` tokens ([`empty_batch_tokens`]).
-fn fits_empty(slots: &[&Slot], limit: usize) -> bool {
-    empty_batch_tokens(slots) <= limit
+/// Whether `charges` fit an empty batch of `limit` tokens ([`empty_batch_tokens`]).
+fn fits_empty(charges: &[Charge<'_>], limit: usize) -> bool {
+    empty_batch_tokens(charges) <= limit
 }
 
 /// The new-side `(first, last)` lines of an item: a hunk's new side (empty for a pure deletion),
@@ -993,8 +1021,11 @@ fn group_order(slots: &[Slot], tests: &TestAssociation, limit: usize) -> Vec<Vec
         candidates.sort_unstable();
         let mut group = vec![j];
         for (_, i) in candidates {
-            let mut trial: Vec<&Slot> = group.iter().filter_map(|&k| slots.get(k)).collect();
-            trial.extend(slots.get(i));
+            let trial: Vec<Charge<'_>> = group
+                .iter()
+                .chain(std::iter::once(&i))
+                .filter_map(|&k| slots.get(k).map(Slot::charge))
+                .collect();
             if fits_empty(&trial, limit) {
                 group.push(i);
                 moved.insert(i);
@@ -1127,32 +1158,24 @@ struct Fit<'c> {
 
 impl Fit<'_> {
     /// The tokens `item` takes in an empty batch: its text, its file's header and its companion,
-    /// as [`Packer::add`] charges them.
+    /// under the packer's own rule ([`empty_batch_tokens`]).
     ///
-    /// A whole-file item is rendered here and again by [`Packer::add`] (declared, MS3 §6 loop12):
-    /// two O(bytes) passes over text the per-file cap bounds at 8 MiB, run once per file at
-    /// planning, against a cache field in every `BatchItem` variant for the same answer.
+    /// A whole-file item is rendered here and again when it is planned (declared, MS3 §6
+    /// loop12): two O(bytes) passes over text the per-file cap bounds at 8 MiB, run once per file
+    /// at planning, against a cache field in every `BatchItem` variant for the same answer.
     ///
     /// # Errors
     ///
     /// The companion's error, unchanged.
     fn alone(&self, item: &BatchItem) -> Result<usize, ReviewError> {
-        let companion = new_companion_tokens(&(self.companion)(item)?, &HashSet::new());
-        Ok(item
-            .rendered_tokens()
-            .saturating_add(self.header_tokens)
-            .saturating_add(companion))
+        let companions = (self.companion)(item)?;
+        Ok(empty_batch_tokens(&[Charge {
+            file: item.file(),
+            tokens: item.rendered_tokens(),
+            header_tokens: self.header_tokens,
+            companions: &companions,
+        }]))
     }
-}
-
-/// The tokens of the companions whose key is not in `charged`, each distinct key once.
-/// O(companions), with a set as large as the answer.
-fn new_companion_tokens(companions: &[Companion], charged: &HashSet<String>) -> usize {
-    let mut seen: HashSet<&str> = HashSet::new();
-    companions
-        .iter()
-        .filter(|(key, _)| !charged.contains(key) && seen.insert(key.as_str()))
-        .fold(0, |sum, (_, tokens)| sum.saturating_add(*tokens))
 }
 
 /// The items of a file reviewed whole: none when empty, the whole file when it fits in an empty
@@ -1270,8 +1293,8 @@ impl Packer {
         let Some(first) = group.first() else {
             return Ok(());
         };
-        let refs: Vec<&Slot> = group.iter().collect();
-        let alone = empty_batch_tokens(&refs);
+        let charges: Vec<Charge<'_>> = group.iter().map(Slot::charge).collect();
+        let alone = empty_batch_tokens(&charges);
         if alone > self.limit {
             return Err(ReviewError::TooLargeForBatch {
                 what: first.item.describe(),
@@ -1279,7 +1302,7 @@ impl Packer {
                 limit: self.limit,
             });
         }
-        let need = added_tokens(&refs, &self.files, &self.keys);
+        let need = added_tokens(&charges, &self.files, &self.keys);
         let used = self.tokens.saturating_add(self.companion_tokens);
         if used.saturating_add(need) > self.limit {
             self.close();

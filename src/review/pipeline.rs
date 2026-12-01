@@ -1036,9 +1036,9 @@ fn filter_and_plan_with(
 }
 
 /// The changed units of a review, in range order and, within a file, by line, without duplicates:
-/// what [`TestAssociation::associate`] associates with tests (the rule `changed_units` of the
-/// plan). For each file with an extractor whose path is production code ([`TestPathRole::Code`]),
-/// the units of its extractor that are neither a `TopLevel` filler nor a test unit:
+/// what [`TestAssociation::associate`] associates with tests. The changed-units rule: for each
+/// file with an extractor whose path is production code ([`TestPathRole::Code`]), the units of
+/// its extractor that are neither a `TopLevel` filler nor a test unit:
 ///
 /// * a file reviewed whole: every unit of its new text, on the new side;
 /// * a file with a diff that still exists: the units its hunks' new-side lines touch, on the new
