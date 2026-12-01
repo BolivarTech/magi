@@ -930,7 +930,7 @@ fn added_tokens(charges: &[Charge<'_>], files: &HashSet<String>, keys: &HashSet<
     total
 }
 
-/// Whether `charges` fit an empty batch of `limit` tokens ([`empty_batch_tokens`]).
+/// Whether `charges` fit an empty batch of `limit` tokens (`empty_batch_tokens`).
 fn fits_empty(charges: &[Charge<'_>], limit: usize) -> bool {
     empty_batch_tokens(charges) <= limit
 }
@@ -968,7 +968,7 @@ fn item_side_range(item: &BatchItem, old_side: bool) -> Option<(u32, u32)> {
 
 /// The tokens `item` takes alone in an empty batch with its `companions`: its rendered tokens, its
 /// file's header and each distinct companion key once, by the one empty-batch rule
-/// ([`empty_batch_tokens`]) the planner and the packer read. A source asks it to know how many
+/// (`empty_batch_tokens`) the planner and the packer read. A source asks it to know how many
 /// companions an item can drag before it no longer fits a batch by itself (REQ-T10e). O(companions).
 pub fn alone_tokens(item: &BatchItem, companions: &[Companion]) -> usize {
     empty_batch_tokens(&[Charge {
@@ -1178,7 +1178,7 @@ struct Fit<'c> {
 
 impl Fit<'_> {
     /// The tokens `item` takes in an empty batch: its text, its file's header and its companion,
-    /// under the packer's own rule ([`empty_batch_tokens`]).
+    /// under the packer's own rule (`empty_batch_tokens`).
     ///
     /// A whole-file item is rendered here and again when it is planned (declared, MS3 §6
     /// loop12): two O(bytes) passes over text the per-file cap bounds at 8 MiB, run once per file

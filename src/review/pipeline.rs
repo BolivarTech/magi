@@ -110,7 +110,7 @@ pub struct ReviewMaterial<'r> {
     /// The review's association of changed units with their tests, built once with the plan
     /// (DD3); a source never builds its own.
     pub tests: &'r TestAssociation,
-    /// The per-batch limit the planner packs with ([`planner_limit`]): what `companion` needs to
+    /// The per-batch limit the planner packs with (`planner_limit`): what `companion` needs to
     /// tell a test that still fits an empty batch from one that does not (REQ-T10e).
     pub plan_limit: usize,
     /// The review's content source, cached.
