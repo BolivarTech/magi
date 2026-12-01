@@ -6023,4 +6023,213 @@ mod tests {
             plan.map(|p| p.batches)
         );
     }
+
+    /// A two-commit repository: `before`, then `after` applied on top (`None` deletes the path).
+    fn two_commits(
+        before: &[(&str, &str)],
+        after: &[(&str, Option<&str>)],
+    ) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical");
+        let put = |p: &str, c: &str| {
+            let f = ws.join(p);
+            if let Some(d) = f.parent() {
+                std::fs::create_dir_all(d).expect("dir");
+            }
+            std::fs::write(f, c).expect("write");
+        };
+        for (p, c) in before {
+            put(p, c);
+        }
+        git_in(&ws, &["init", "-q"]);
+        git_in(&ws, &["add", "-A"]);
+        git_in(&ws, &["commit", "-q", "-m", "v1"]);
+        for (p, c) in after {
+            match c {
+                Some(c) => put(p, c),
+                None => std::fs::remove_file(ws.join(p)).expect("rm"),
+            }
+        }
+        git_in(&ws, &["add", "-A"]);
+        git_in(&ws, &["commit", "-q", "-m", "v2"]);
+        (tmp, ws)
+    }
+
+    /// Reviews `input` with a trio double that records each batch prompt; returns the run and the prompts.
+    async fn review_recording(
+        ws: &Path,
+        input: ReviewInput,
+        pool: Vec<(String, Option<usize>)>,
+    ) -> (Result<Rendered, ReviewError>, Vec<String>) {
+        // [PM-P-C13] `Rendered` is the real `Ok` type
+        let consult = Arc::new(RecordingConsult::default());
+        let runner = production_runner_with(ws, consult.clone(), pool);
+        let plan = runner.plan(&input).expect("plans");
+        let run = runner
+            .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
+            .await;
+        let prompts = consult.0.lock().expect("lock").clone();
+        (run, prompts)
+    }
+
+    fn pool() -> Vec<(String, Option<usize>)> {
+        vec![("m".to_string(), None)]
+    }
+    #[tokio::test]
+    async fn a_changed_test_is_reviewed_in_the_batch_of_its_code() {
+        // T-S1 through the production runner: git orders src/app.py, the fillers, then tests/unit/test_app.py;
+        // v0.26.0 leaves the test in the last batch, away from its code.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 30);
+        let code = python_function("parse", n);
+        let test = "from app import parse\n\ndef test_parse():\n    assert parse() is None\n";
+        let mut before: Vec<(String, String)> = vec![
+            ("src/app.py".into(), code.clone()),
+            ("tests/unit/test_app.py".into(), test.into()),
+        ];
+        let mut after: Vec<(String, String)> = vec![
+            ("src/app.py".into(), code.replacen("= 0", "= 1", 1)),
+            (
+                "tests/unit/test_app.py".into(),
+                test.replace("is None", "is None  # v2"),
+            ),
+        ];
+        for i in 0..4 {
+            let filler = python_function(&format!("filler{i}"), n);
+            before.push((format!("src/m{i}.py"), filler.clone()));
+            after.push((format!("src/m{i}.py"), filler.replacen("= 0", "= 1", 1)));
+        }
+        let b: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let a: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|(p, c)| (p.as_str(), Some(c.as_str())))
+            .collect();
+        let (_t, ws) = two_commits(&b, &a);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            prompts.len() >= 2,
+            "fixture: the range needs several batches"
+        );
+        let with_code = prompts
+            .iter()
+            .find(|p| p.contains("### src/app.py"))
+            .expect("code reviewed");
+        assert!(
+            with_code.contains("### tests/unit/test_app.py"),
+            "the test travels with its code"
+        );
+    }
+    #[tokio::test]
+    async fn the_precheck_never_refuses_a_batch_the_grouped_planner_packed() {
+        // T-S10: extends F-S11 (`no_batch_the_planner_packs_is_refused_by_the_precheck`, untouched) to code/test pairs.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 30);
+        let mut before: Vec<(String, String)> = Vec::new();
+        let mut after: Vec<(String, String)> = Vec::new();
+        for i in 0..4 {
+            let f = python_function(&format!("f{i}"), n);
+            before.push((format!("src/m{i}.py"), f.clone()));
+            after.push((format!("src/m{i}.py"), f.replacen("= 0", "= 1", 1)));
+            let t =
+                format!("from m{i} import f{i}\n\ndef test_f{i}():\n    assert f{i}() is None\n");
+            before.push((format!("tests/unit/test_m{i}.py"), t.clone()));
+            after.push((
+                format!("tests/unit/test_m{i}.py"),
+                t.replace("is None", "is None  # v2"),
+            ));
+        }
+        let b: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let a: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|(p, c)| (p.as_str(), Some(c.as_str())))
+            .collect();
+        let (_t, ws) = two_commits(&b, &a);
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            !matches!(run, Err(ReviewError::TooLargeForBatch { .. })),
+            "{:?}",
+            run.as_ref().err()
+        );
+        assert!(!prompts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_changed_function_of_a_changed_file_pulls_its_changed_test() {
+        // [CP2-6-C13] The derivation of `changed_units`: in a diff review only the units the hunks touch are changed.
+        // `render` did not change, so its changed test (linked by a call, no import) is no pair and stays where git
+        // put it. Passes in Red by design (nothing groups yet). [CP2-10-C5] Melchior CP2-10: a regression check without
+        // a mutation guardian. Under the unit-to-item rule an extra changed unit with no item is inert (no move, no
+        // note, no selection), so (b) of the derivation and `ChangedLines::All` differ only in the candidate reads they
+        // spend; nothing observable reddens.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 30);
+        let parse = python_function("parse", n);
+        let render = python_function("render", n);
+        let code_v1 = format!("{parse}\n{render}");
+        let code_v2 = format!("{}\n{render}", parse.replacen("= 0", "= 1", 1));
+        let test = "def test_render():\n    assert app.render() is None\n";
+        let mut before: Vec<(String, String)> = vec![
+            ("src/app.py".into(), code_v1),
+            ("tests/unit/test_render.py".into(), test.into()),
+        ];
+        let mut after: Vec<(String, String)> = vec![
+            ("src/app.py".into(), code_v2),
+            (
+                "tests/unit/test_render.py".into(),
+                test.replace("is None", "is None  # v2"),
+            ),
+        ];
+        for i in 0..4 {
+            let filler = python_function(&format!("filler{i}"), n);
+            before.push((format!("src/m{i}.py"), filler.clone()));
+            after.push((format!("src/m{i}.py"), filler.replacen("= 0", "= 1", 1)));
+        }
+        let b: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let a: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|(p, c)| (p.as_str(), Some(c.as_str())))
+            .collect();
+        let (_t, ws) = two_commits(&b, &a);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            prompts.len() >= 2,
+            "fixture: the range needs several batches"
+        );
+        let with_code = prompts
+            .iter()
+            .find(|p| p.contains("### src/app.py"))
+            .expect("code reviewed");
+        assert!(
+            !with_code.contains("### tests/unit/test_render.py"),
+            "render is unchanged: no pair to group"
+        );
+    }
+
+    #[test]
+    fn the_test_association_is_built_once_per_review() {
+        // [CP2-6-C11] Caspar CP2-6 (DD3): `plan` builds the association and `run` reuses it through `Planned`. A
+        // second build in `run` would reset the read caps and charge the candidate reads to the source twice, with
+        // every test still green. Source guard, as `the_consult_subcommand_does_not_resolve_the_clock_itself`.
+        // [CP2-7-C9] A declared tripwire, not a proof of DD3: a helper that builds twice behind one call site keeps
+        // the count at 1; review guards that.
+        let source = include_str!("../review/pipeline.rs").replace('\r', "");
+        let production = source
+            .rsplit_once("#[cfg(test)]\nmod tests")
+            .map_or(source.as_str(), |(p, _)| p);
+        let calls = production
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .filter(|l| l.contains(concat!("TestAssociation", "::associate(")))
+            .count();
+        assert_eq!(calls, 1, "built once, in `plan`");
+    }
 }

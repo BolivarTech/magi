@@ -47,6 +47,7 @@ use crate::review::input::ReviewFile;
 use crate::review::languages::{ChangedLines, LanguageExtractor, LanguageRegistry, SemanticUnit};
 use crate::review::secrets::{display_path, find_secret};
 use crate::review::source::ContentSource;
+use crate::review::test_assoc::TestAssociation;
 use crate::review::window::{batch_limit_tokens, estimate_tokens, PoolWindow};
 
 /// The language name [`detect_language`] gives a file it does not recognise.
@@ -777,6 +778,24 @@ pub fn plan_batches_with(
         }
     }
     packer.finish()
+}
+
+/// Like [`plan_batches_with`], with each changed test item moved right after the first item of
+/// the unit `tests` anchors it to (REQ-T06). Not implemented yet.
+///
+/// # Errors
+///
+/// As [`plan_batches_with`].
+pub fn plan_batches_grouped(
+    files: &[ReviewFile],
+    source: &dyn ContentSource,
+    registry: &LanguageRegistry,
+    limit_tokens: usize,
+    companion: &dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
+    tests: &TestAssociation,
+) -> Result<Vec<ReviewBatch>, ReviewError> {
+    let _ = (files, source, registry, limit_tokens, companion, tests);
+    todo!()
 }
 
 /// Fails with [`ReviewError::EgressSecret`] when `text`, about to leave in a batch, holds a
@@ -2197,5 +2216,553 @@ mod tests {
         let b = plan_batches(&files, &src, &LanguageRegistry::new(), 80).expect("plans");
         assert_eq!(b.len(), 2);
         assert!(b.iter().all(|x| x.tokens <= 80));
+    }
+
+    use crate::review::index::LexicalIndex;
+    use crate::review::test_assoc::UnitKey;
+
+    fn whole(paths: &[&str]) -> Vec<ReviewFile> {
+        paths
+            .iter()
+            .map(|p| ReviewFile {
+                path: (*p).into(),
+                diff: None,
+            })
+            .collect()
+    }
+    fn files_of(b: &ReviewBatch) -> Vec<&str> {
+        b.items.iter().map(|i| i.file()).collect()
+    }
+    fn no_companion(_: &BatchItem) -> Result<Vec<Companion>, ReviewError> {
+        Ok(Vec::new())
+    }
+
+    /// src/a.rs, a filler in between and tests/a.rs; the limit fits about two files per batch.
+    fn pair_fixture() -> (MapSource, Vec<ReviewFile>, TestAssociation) {
+        let filler = "fn filler() {}\n".repeat(40);
+        let src = MapSource::new(
+            &[
+                ("src/a.rs", "pub fn parse() {}\n"),
+                ("src/m.rs", &filler),
+                (
+                    "tests/a.rs",
+                    "#[test]\nfn p() { a::parse(); assert!(true); }\n",
+                ),
+            ],
+            &[],
+        );
+        let files = whole(&["src/a.rs", "src/m.rs", "tests/a.rs"]);
+        let reg = LanguageRegistry::new();
+        let texts: Vec<(String, String)> = ["src/a.rs", "src/m.rs", "tests/a.rs"]
+            .iter()
+            .map(|p| {
+                (
+                    (*p).into(),
+                    String::from_utf8(src.read(p).expect("r").expect("s")).expect("u8"),
+                )
+            })
+            .collect();
+        let index = LexicalIndex::build_with_old(&texts, &[], &reg);
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let tests = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        (src, files, tests)
+    }
+
+    #[test]
+    fn a_function_and_its_changed_test_land_in_the_same_batch() {
+        // T-S1
+        let (src, files, tests) = pair_fixture();
+        let reg = LanguageRegistry::new();
+        let limit = 120; // forces two batches with the filler
+        let batches =
+            plan_batches_grouped(&files, &src, &reg, limit, &no_companion, &tests).expect("plans");
+        assert!(batches.len() >= 2);
+        let with_code = batches
+            .iter()
+            .find(|b| files_of(b).contains(&"src/a.rs"))
+            .expect("code");
+        assert!(files_of(with_code).contains(&"tests/a.rs"));
+    }
+
+    #[test]
+    fn without_grouping_the_same_range_splits_code_and_test() {
+        // Mutation baseline for T-S1 (criterio 1): the v0.26.0 planner separates them.
+        let (src, files, _) = pair_fixture();
+        let reg = LanguageRegistry::new();
+        let batches = plan_batches_with(&files, &src, &reg, 120, &no_companion).expect("plans");
+        let with_code = batches
+            .iter()
+            .find(|b| files_of(b).contains(&"src/a.rs"))
+            .expect("code");
+        assert!(!files_of(with_code).contains(&"tests/a.rs"));
+    }
+
+    #[test]
+    fn a_range_with_no_pairs_plans_exactly_as_before() {
+        // T-S36 / REQ-T06b, and Review Focus 4 (only tests, no code).
+        let filler = "fn filler() {}\n".repeat(40);
+        let src = MapSource::new(
+            &[
+                ("tests/x.rs", "#[test]\nfn x() { assert!(true); }\n"),
+                ("tests/y.rs", &filler),
+                ("tests/z.rs", "#[test]\nfn z() { assert!(true); }\n"),
+            ],
+            &[],
+        );
+        let files = whole(&["tests/x.rs", "tests/y.rs", "tests/z.rs"]);
+        let reg = LanguageRegistry::new();
+        let before = plan_batches_with(&files, &src, &reg, 120, &no_companion).expect("plans");
+        let after = plan_batches_grouped(
+            &files,
+            &src,
+            &reg,
+            120,
+            &no_companion,
+            &TestAssociation::empty(),
+        )
+        .expect("plans");
+        let shape = |bs: &[ReviewBatch]| {
+            bs.iter()
+                .map(|b| (files_of(b).join(","), b.tokens))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&before), shape(&after));
+        // [CP2-7-C5] Melchior CP2-7: once Green makes `plan_batches_with` delegate to the grouped planner, the line
+        // above compares a computation with itself. The frozen half stays meaningful: without pairs the items keep
+        // range order (mutation (b) breaks it).
+        let mut order: Vec<&str> = after.iter().flat_map(|b| files_of(b)).collect();
+        order.dedup();
+        assert_eq!(
+            order,
+            vec!["tests/x.rs", "tests/y.rs", "tests/z.rs"],
+            "range order, nothing moved"
+        );
+    }
+
+    #[test]
+    fn a_js_range_with_no_pairs_keeps_range_order() {
+        // [CP2-7-C1] U21 (user, 2026-11-29): REQ-T06b with its declared exception. A JS/TS file split into units may
+        // differ from v0.26.0 only by the one-line call units of U19; with no pair nothing is reordered.
+        // [RD11-D2] Its precondition needs T1's U19 rule: without it the thirty one-line calls are one `TopLevel`
+        // filler of 335 tokens and planning fails with `TooLargeForBatch` (measured, eleventh dry run).
+        let calls: String = (0..30)
+            .map(|i| format!("app.get('/r{i}', (q) => {{ q.ok(); }});\n"))
+            .collect();
+        let src = MapSource::new(
+            &[
+                ("lib/a.js", &calls),
+                ("lib/b.js", "export function b() { return 1; }\n"),
+            ],
+            &[],
+        );
+        let files = whole(&["lib/a.js", "lib/b.js"]);
+        let reg = LanguageRegistry::new();
+        let a = associate_over(&src, &files, &[]);
+        let bs = plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &a).expect("plans");
+        assert!(bs.len() >= 2, "fixture: lib/a.js is split");
+        let mut order: Vec<&str> = bs.iter().flat_map(|b| files_of(b)).collect();
+        order.dedup();
+        assert_eq!(
+            order,
+            vec!["lib/a.js", "lib/b.js"],
+            "range order, nothing moved"
+        );
+    }
+
+    #[test]
+    fn an_orphan_test_packs_as_before() {
+        // T-S12: tests/zzz.rs associates with nothing in the range.
+        let src = MapSource::new(
+            &[
+                ("src/a.rs", "pub fn parse() {}\n"),
+                ("tests/zzz.rs", "#[test]\nfn z() { assert!(true); }\n"),
+            ],
+            &[],
+        );
+        let files = whole(&["src/a.rs", "tests/zzz.rs"]);
+        let reg = LanguageRegistry::new();
+        // [PM-P-C9] The plan passed `TestAssociation::empty()`, which cannot hold an orphan: the scenario is a
+        // REAL association that finds no anchor for the changed test. Shape compared, not only the count.
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        assert!(
+            tests.anchor_of("tests/zzz.rs", (1, 2)).is_none(),
+            "fixture: the test is an orphan"
+        );
+        let before = plan_batches_with(&files, &src, &reg, 10_000, &no_companion).expect("plans");
+        let after =
+            plan_batches_grouped(&files, &src, &reg, 10_000, &no_companion, &tests).expect("plans");
+        let shape = |bs: &[ReviewBatch]| {
+            bs.iter()
+                .map(|b| (files_of(b).join(","), b.tokens))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&before), shape(&after));
+    }
+
+    #[test]
+    fn grouped_planning_is_deterministic() {
+        // T-S9 planner half.
+        let (src, files, tests) = pair_fixture();
+        let reg = LanguageRegistry::new();
+        let a =
+            plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &tests).expect("plans");
+        let b =
+            plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &tests).expect("plans");
+        let shape =
+            |bs: &[ReviewBatch]| bs.iter().map(|b| files_of(b).join(",")).collect::<Vec<_>>();
+        assert_eq!(shape(&a), shape(&b));
+    }
+
+    #[test]
+    fn a_pair_that_does_not_fit_together_is_packed_as_today_without_failing() {
+        // T-S6 placement half (the notes are T6).
+        let big = "fn big() {}\n".repeat(60);
+        let src = MapSource::new(
+            &[
+                ("src/a.rs", &big),
+                (
+                    "tests/a.rs",
+                    &format!("#[test]\nfn p() {{ a::big(); assert!(true); }}\n{big}"),
+                ),
+            ],
+            &[],
+        );
+        let files = whole(&["src/a.rs", "tests/a.rs"]);
+        let reg = LanguageRegistry::new();
+        // [PM-P-C9] With `TestAssociation::empty()` there was no pair at all: the test planned an unpaired range.
+        // The pair is real here (tests/a.rs anchors to src/a.rs by path) and too big to share a batch; REQ-T07
+        // says it is packed as today, so the batches equal plan_batches_with's.
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        assert!(
+            tests.anchor_of("tests/a.rs", (1, 2)).is_some(),
+            "fixture: the pair exists"
+        );
+        let before = plan_batches_with(&files, &src, &reg, 400, &no_companion).expect("plans");
+        let after =
+            plan_batches_grouped(&files, &src, &reg, 400, &no_companion, &tests).expect("plans");
+        assert!(
+            before.len() >= 2,
+            "fixture: the pair does not fit one batch"
+        );
+        let shape = |bs: &[ReviewBatch]| {
+            bs.iter()
+                .map(|b| (files_of(b).join(","), b.tokens))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&before), shape(&after));
+    }
+
+    /// [PM-P-C9] The association of `units` over `files`, read from `src` (every path readable).
+    fn associate_over(src: &MapSource, files: &[ReviewFile], units: &[UnitKey]) -> TestAssociation {
+        let reg = LanguageRegistry::new();
+        let texts: Vec<(String, String)> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.path.clone(),
+                    String::from_utf8(src.read(&f.path).expect("r").expect("s")).expect("u8"),
+                )
+            })
+            .collect();
+        let index = LexicalIndex::build_with_old(&texts, &[], &reg);
+        TestAssociation::associate(files, units, &index, src, &reg, &|_| true)
+    }
+
+    #[test]
+    fn a_unit_and_the_test_that_names_it_share_a_batch_when_the_file_is_split() {
+        // T-S3 [PM-P-C10]: the plan described this test in prose only. One Rust file, reviewed whole, too big
+        // for a batch, so it is split into units; `parse` and the test that names it travel together.
+        // PM-S-4: if the extractor hands `mod tests` over as one block, that block is the test unit.
+        let filler: String = (0..12)
+            .map(|i| format!("fn filler{i}() {{\n    let _ = {i};\n}}\n"))
+            .collect();
+        let text = format!(
+            "pub fn parse() {{}}\n{filler}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn parses() {{ super::parse(); assert!(true); }}\n}}\n"
+        );
+        let src = MapSource::new(&[("src/a.rs", &text)], &[]);
+        let files = whole(&["src/a.rs"]);
+        let reg = LanguageRegistry::new();
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        let limit = 60;
+        let shown = |b: &ReviewBatch| b.items.iter().map(BatchItem::rendered).collect::<String>();
+        let together = |bs: &[ReviewBatch]| {
+            let with_code = bs
+                .iter()
+                .find(|b| shown(b).contains("pub fn parse()"))
+                .expect("code");
+            shown(with_code).contains("fn parses()")
+        };
+        let before = plan_batches_with(&files, &src, &reg, limit, &no_companion).expect("plans");
+        assert!(
+            before.len() >= 2 && !together(&before),
+            "fixture: today the split separates them"
+        );
+        let after =
+            plan_batches_grouped(&files, &src, &reg, limit, &no_companion, &tests).expect("plans");
+        assert!(together(&after));
+    }
+
+    #[test]
+    fn a_function_and_a_changed_test_linked_only_by_reference_land_in_the_same_batch() {
+        // [CP2-1-C15] T-S2 planning half (criterio 1, reference variant): every other grouping fixture of this
+        // task associates by path or same file; here no path convention links checks/ to lib/.
+        let filler = "def filler():\n    return 0\n".repeat(20);
+        let src = MapSource::new(
+            &[
+                ("lib/x.py", "def score():\n    return 1\n"),
+                ("lib/y.py", &filler),
+                (
+                    "checks/test_things.py",
+                    "def test_score():\n    assert score() == 1\n",
+                ),
+            ],
+            &[],
+        );
+        let files = whole(&["lib/x.py", "lib/y.py", "checks/test_things.py"]);
+        let reg = LanguageRegistry::new();
+        let unit = UnitKey {
+            file: "lib/x.py".into(),
+            lines: (1, 2),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        let apart = |bs: &[ReviewBatch]| {
+            !bs.iter().any(|b| {
+                files_of(b).contains(&"lib/x.py") && files_of(b).contains(&"checks/test_things.py")
+            })
+        };
+        let before = plan_batches_with(&files, &src, &reg, 120, &no_companion).expect("plans");
+        assert!(apart(&before), "fixture: today the filler separates them");
+        let after =
+            plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &tests).expect("plans");
+        assert!(!apart(&after));
+    }
+
+    #[test]
+    fn a_changed_test_that_precedes_its_code_in_range_order_still_joins_it() {
+        // [CP2-3-C9] Every other grouping fixture puts the test after its code; git orders `checks/` before `lib/`,
+        // so a packer that only pulls a test forward when it reaches the anchor would leave this pair apart.
+        let filler = "def filler():\n    return 0\n".repeat(20);
+        let src = MapSource::new(
+            &[
+                (
+                    "checks/test_things.py",
+                    "def test_score():\n    assert score() == 1\n",
+                ),
+                ("lib/w.py", &filler),
+                ("lib/x.py", "def score():\n    return 1\n"),
+            ],
+            &[],
+        );
+        let files = whole(&["checks/test_things.py", "lib/w.py", "lib/x.py"]);
+        let reg = LanguageRegistry::new();
+        let unit = UnitKey {
+            file: "lib/x.py".into(),
+            lines: (1, 2),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        let apart = |bs: &[ReviewBatch]| {
+            !bs.iter().any(|b| {
+                files_of(b).contains(&"lib/x.py") && files_of(b).contains(&"checks/test_things.py")
+            })
+        };
+        let before = plan_batches_with(&files, &src, &reg, 120, &no_companion).expect("plans");
+        assert!(apart(&before), "fixture: today the filler separates them");
+        let after =
+            plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &tests).expect("plans");
+        assert!(!apart(&after));
+    }
+
+    #[test]
+    fn a_pair_that_does_not_fit_together_keeps_todays_order_even_when_not_adjacent() {
+        // [CP2-1-C15] REQ-T07, T-S6: with a file between them, moving the test would change where that file goes;
+        // a pair that cannot share even an empty batch is not reordered at all. (The adjacent fixture above
+        // cannot tell: moving the test there changes nothing.)
+        let big = "fn big() {}\n".repeat(60);
+        let test = format!("#[test]\nfn p() {{ a::big(); assert!(true); }}\n{big}");
+        let src = MapSource::new(
+            &[
+                ("src/a.rs", &big),
+                ("src/m.rs", "fn filler() {}\n"),
+                ("tests/a.rs", &test),
+            ],
+            &[],
+        );
+        let files = whole(&["src/a.rs", "src/m.rs", "tests/a.rs"]);
+        let reg = LanguageRegistry::new();
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        assert!(
+            tests.anchor_of("tests/a.rs", (1, 2)).is_some(),
+            "fixture: the pair exists"
+        );
+        let pair_alone = plan_batches_with(
+            &whole(&["src/a.rs", "tests/a.rs"]),
+            &src,
+            &reg,
+            400,
+            &no_companion,
+        )
+        .expect("plans");
+        assert!(
+            pair_alone.len() >= 2,
+            "fixture: the pair does not fit one batch"
+        );
+        let before = plan_batches_with(&files, &src, &reg, 400, &no_companion).expect("plans");
+        let after =
+            plan_batches_grouped(&files, &src, &reg, 400, &no_companion, &tests).expect("plans");
+        let shape = |bs: &[ReviewBatch]| {
+            bs.iter()
+                .map(|b| (files_of(b).join(","), b.tokens))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&before), shape(&after));
+    }
+
+    #[test]
+    fn a_pair_that_fits_together_is_not_split_at_a_batch_boundary() {
+        // [CP2-1-C15] REQ-T06: moving the test next to its code is not enough when the code lands at the end of
+        // a batch. The filler is searched, not hand-tuned: the smallest one that keeps src/a.rs in the filler's
+        // batch and pushes tests/a.rs to the next one today. The pair fits an empty batch, so it must open the
+        // next batch together.
+        let reg = LanguageRegistry::new();
+        let limit = 120;
+        let code = "pub fn parse() {}\n";
+        let test = format!(
+            "#[test]\nfn p() {{ a::parse(); assert!(true); }}\n{}",
+            "// pad\n".repeat(8)
+        );
+        let files = whole(&["src/m.rs", "src/a.rs", "tests/a.rs"]);
+        let both = |b: &ReviewBatch, x: &str, y: &str| {
+            files_of(b).contains(&x) && files_of(b).contains(&y)
+        };
+        let alone = MapSource::new(&[("src/a.rs", code), ("tests/a.rs", &test)], &[]);
+        let pair = plan_batches_with(
+            &whole(&["src/a.rs", "tests/a.rs"]),
+            &alone,
+            &reg,
+            limit,
+            &no_companion,
+        )
+        .expect("plans");
+        assert_eq!(pair.len(), 1, "fixture: the pair fits one empty batch");
+        let filler = (1..200)
+            .map(|k| "fn filler() {}\n".repeat(k))
+            .find(|f| {
+                let src = MapSource::new(
+                    &[("src/m.rs", f), ("src/a.rs", code), ("tests/a.rs", &test)],
+                    &[],
+                );
+                let bs =
+                    plan_batches_with(&files, &src, &reg, limit, &no_companion).expect("plans");
+                !bs.iter().any(|b| both(b, "src/a.rs", "tests/a.rs"))
+                    && bs.iter().any(|b| both(b, "src/m.rs", "src/a.rs"))
+            })
+            .expect("fixture: a filler that splits the pair today");
+        let src = MapSource::new(
+            &[
+                ("src/m.rs", &filler),
+                ("src/a.rs", code),
+                ("tests/a.rs", &test),
+            ],
+            &[],
+        );
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let tests = associate_over(&src, &files, std::slice::from_ref(&unit));
+        let after =
+            plan_batches_grouped(&files, &src, &reg, limit, &no_companion, &tests).expect("plans");
+        assert!(
+            after.iter().any(|b| both(b, "src/a.rs", "tests/a.rs")),
+            "the pair opens a batch together"
+        );
+    }
+
+    #[test]
+    fn a_group_that_passes_the_move_check_always_opens_a_batch() {
+        // [CP2-11-C2] Melchior CP2-11: the move check restated the packer's rule without the per-file header, so a
+        // group could pass it and still not fit a fresh batch (TooLargeForBatch from grouping). Two files, so two
+        // headers: the pair is moved only if it really fits, and planning never fails.
+        let reg = LanguageRegistry::new();
+        for k in 1..=40 {
+            let code = "fn filler() {}\n".repeat(k);
+            let test = format!(
+                "#[test]\nfn p() {{ a::parse(); assert!(true); }}\n{}",
+                "// pad\n".repeat(k)
+            );
+            let src = MapSource::new(
+                &[
+                    ("src/a.rs", &format!("pub fn parse() {{}}\n{code}")),
+                    ("src/m.rs", "fn m() {}\n"),
+                    ("tests/a.rs", &test),
+                ],
+                &[],
+            );
+            let files = whole(&["src/a.rs", "src/m.rs", "tests/a.rs"]);
+            let a = associate_over(
+                &src,
+                &files,
+                &[UnitKey {
+                    file: "src/a.rs".into(),
+                    lines: (1, 1),
+                    old_side: false,
+                }],
+            );
+            let bs = plan_batches_grouped(&files, &src, &reg, 120, &no_companion, &a)
+                .unwrap_or_else(|e| {
+                    panic!("k = {k}: grouping must never make planning fail: {e:?}")
+                });
+            // [RD15-D1] Measured (fifteenth dry run): a packer that adds a group item by item does not fail, it splits
+            // the group, so `is_ok` alone never reddened. What the check guarantees is the pair it moves stays together:
+            // a test moved ahead of `src/m.rs` (its range position is after it) must share the batch of its code. At
+            // k = 10 the pair weighs 112 tokens without the two file headers and 123 with them (limit 120).
+            let at = |f: &str| {
+                bs.iter()
+                    .enumerate()
+                    .find_map(|(n, b)| b.items.iter().position(|i| i.file() == f).map(|p| (n, p)))
+                    .expect("every file is planned")
+            };
+            let (test, filler, code) = (at("tests/a.rs"), at("src/m.rs"), at("src/a.rs"));
+            if test < filler {
+                assert_eq!(
+                    test.0, code.0,
+                    "k = {k}: a moved test shares the batch of its code"
+                );
+            }
+        }
     }
 }
