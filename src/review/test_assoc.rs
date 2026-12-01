@@ -3668,4 +3668,112 @@ mod tests {
         assert_eq!(a.state(&unit), UnitTestState::Tested);
         assert_eq!(a.anchor_of("tests/a.rs", (1, 2)), Some(&unit));
     }
+
+    /// The association of one deleted `src/a.rs` (`pub fn gone() {}`) with `extra` range files.
+    fn deleted_gone(
+        new: &[(&str, &str)],
+        old: &[(&str, &str)],
+        extra: Vec<ReviewFile>,
+    ) -> UnitTestState {
+        let gone = "pub fn gone() {}\n";
+        let mut old_side: Vec<(&str, &str)> = vec![("src/a.rs", gone)];
+        old_side.extend_from_slice(old);
+        let src = MapSource::new(new, &old_side);
+        let reg = LanguageRegistry::new();
+        let mut files = vec![ReviewFile {
+            path: "src/a.rs".into(),
+            diff: Some("@@ -1,1 +0,0 @@\n-pub fn gone() {}\n".into()),
+        }];
+        files.extend(extra);
+        let new_texts: Vec<(String, String)> = new
+            .iter()
+            .map(|(p, t)| ((*p).into(), (*t).into()))
+            .collect();
+        let old_texts: Vec<(String, String)> = old_side
+            .iter()
+            .map(|(p, t)| ((*p).into(), (*t).into()))
+            .collect();
+        let index = LexicalIndex::build_with_old(&new_texts, &old_texts, &reg);
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: true,
+        };
+        TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        )
+        .state(&unit)
+    }
+
+    #[test]
+    fn a_deleted_unit_named_only_by_reference_is_undetermined() {
+        // [T4 re-review I3 (a)] The reference route does not search old-side units, so a test that
+        // only names the deleted function leaves the search incomplete: never a false "no test".
+        let test = "#[test]\nfn m() { gone(); assert!(true); }\n";
+        let state = deleted_gone(
+            &[("checks/mention.rs", test)],
+            &[],
+            vec![ReviewFile {
+                path: "checks/mention.rs".into(),
+                diff: Some(
+                    "@@ -0,0 +1,2 @@\n+#[test]\n+fn m() { gone(); assert!(true); }\n".into(),
+                ),
+            }],
+        );
+        assert_eq!(state, UnitTestState::Undetermined);
+    }
+
+    #[test]
+    fn a_deleted_unit_whose_test_is_deleted_too_is_undetermined() {
+        // [T4 re-review I3 (b)] Code and test deleted together: the range test has no new side and its
+        // path is a range file, so it is never read as a candidate. The search is incomplete.
+        let test = "#[test]\nfn g() { a::gone(); assert!(true); }\n";
+        let state = deleted_gone(
+            &[],
+            &[("tests/a.rs", test)],
+            vec![ReviewFile {
+                path: "tests/a.rs".into(),
+                diff: Some(
+                    "@@ -1,2 +0,0 @@\n-#[test]\n-fn g() { a::gone(); assert!(true); }\n".into(),
+                ),
+            }],
+        );
+        assert_eq!(state, UnitTestState::Undetermined);
+    }
+
+    #[test]
+    fn a_modified_unit_with_no_test_anywhere_is_still_untested() {
+        // [T4 re-review I3] The deleted-unit rule is scoped to the old side: a new-side unit whose
+        // search completed with nothing found stays Untested.
+        let src = MapSource::new(&[("src/a.rs", "pub fn kept() {}\n")], &[]);
+        let reg = LanguageRegistry::new();
+        let files = vec![ReviewFile {
+            path: "src/a.rs".into(),
+            diff: Some("@@ -1,1 +1,1 @@\n-pub fn old() {}\n+pub fn kept() {}\n".into()),
+        }];
+        let index = LexicalIndex::build_with_old(
+            &[("src/a.rs".into(), "pub fn kept() {}\n".into())],
+            &[],
+            &reg,
+        );
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let a = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        assert_eq!(a.state(&unit), UnitTestState::Untested);
+    }
 }
