@@ -38,12 +38,16 @@ pub enum UnitTestState {
     NoAssertion,
     /// Associated tests exist and every one is marked skipped or disabled.
     AllSkipped,
-    /// The search was complete and found no associated test.
+    /// The search was complete and found no associated test, and no other unit of the same file
+    /// and side has associated tests.
     Untested,
     /// The search could not complete (a cap, an unreadable candidate, an ambiguous path). A deleted
     /// (old-side) unit with no associated test is always here, never `Untested`: its search is
     /// incomplete by construction (the reference route skips the old side, and a test deleted with
-    /// it has no new side to load and is never read as a candidate, being a range file).
+    /// it has no new side to load and is never read as a candidate, being a range file). So is a
+    /// unit with no associated test whose file, on the same side, has another unit that is
+    /// `Tested`, `NoAssertion` or `AllSkipped` (U26): a helper exercised through a tested public
+    /// unit has no direct association, and "no test found" would be false.
     Undetermined,
 }
 
@@ -1828,7 +1832,10 @@ impl<'a> Search<'a> {
 
     /// The association: each unit's tests sorted by REQ-T10b and its state. An old-side unit with
     /// no associated test is `Undetermined`, never `Untested` (see [`UnitTestState::Undetermined`]);
-    /// one with associated tests gets its state as any other unit.
+    /// one with associated tests gets its state as any other unit. A second pass turns `Untested`
+    /// into `Undetermined` for a unit whose file and side hold a unit with associated tests (U26);
+    /// this is the one place states are decided, so the planner's companions, the precheck and the
+    /// delivered notes all read the same state (PM-P-2). O(u log u) for u units.
     fn finish(mut self) -> TestAssociation {
         let mut lookup = BTreeMap::new();
         let mut tests = Vec::with_capacity(self.units.len());
