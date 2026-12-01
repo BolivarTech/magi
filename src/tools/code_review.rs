@@ -6283,4 +6283,500 @@ mod tests {
             "the test travels with the deleted code"
         );
     }
+
+    // ---- Task 5: associated tests as companions and as `test` context ----
+
+    const APP_V1: &str = "def parse():\n    return 1\n";
+    const APP_V2: &str = "def parse():\n    return 2\n";
+    const TEST_APP: &str = "from app import parse\n\ndef test_parse():\n    assert parse() == 2\n";
+    const TEST_FRAME: &str = "<<<context kind=test file=tests/unit/test_app.py";
+
+    #[tokio::test]
+    async fn an_unchanged_associated_test_reaches_its_batch_as_test_context() {
+        // T-S7, T-S24 (frame kind), REQ-T10, T10c
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", TEST_APP)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].contains(TEST_FRAME),
+            "the test is framed as test"
+        );
+        assert!(
+            prompts[0].contains("assert parse() == 2"),
+            "with its text (REQ-T16c)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_test_is_never_also_sent_as_a_caller() {
+        // T-S27, REQ-T10d
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", TEST_APP)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(!prompts[0].contains("<<<context kind=caller file=tests/unit/test_app.py"));
+        assert_eq!(prompts[0].matches(TEST_FRAME).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn reserved_tests_arrive_even_when_code_fills_the_batch() {
+        // T-S41, REQ-T10e: the function and a changed filler fill the batch; the two tests fit only because they
+        // are charged at planning. Mutation (no test companions) → they are trimmed and the left-out line appears.
+        let limit = runner_limit(&pool());
+        // [CP2-5-C1] Sized for both limits it meets: T5's (the whole planner limit) and, from T6 on, the effective
+        // one of a diff review (minus NOTES_RESERVE_TOKENS, ~14 %, which [CP2-4-C5] routes into the companion cut).
+        // With 50 the function and its two tests weighed ~94 %, so T6 cut the second test. 35 gives ~43 % + 2 × ~16.5 %
+        // (≈ 79 % with headers) — under ~86 % — and the ~30 % filler still opens the next batch only when the tests
+        // are reserved. The dry run measures both limits.
+        let n = lines_for(limit, 35);
+        let v1 = python_function("parse", n);
+        let v2 = v1.replacen("v_0000 = 0", "v_0000 = 1", 1);
+        // [RD2-D7] Two tests of ~15 % each and a changed filler of ~25 % packed after the function: with the tests
+        // reserved the filler opens the next batch; without the reservation it joins the function's batch and
+        // leaves no room for the tests. With the old fixture (one function at ~70 %, two tiny tests) the batch
+        // kept ~28 % free and the unreserved tests fitted anyway, so mutation (a) stayed green (measured).
+        let pad: String = (0..lines_for(limit, 15))
+            .map(|i| format!("    v_{i:04} = 0\n"))
+            .collect();
+        let tests = format!(
+            "from app import parse\n\ndef test_a():\n    assert parse() is None\n{pad}\ndef test_b():\n    assert parse() is None\n{pad}"
+        );
+        // [RD6-D2] Measured (sixth dry run, prototype of T3–T6, planner limit 16 268, T6 reserve 2 349): the function
+        // weighs 42.7 % of the planner limit and each test 11.5 % (their companion cost has no line numbers), not
+        // 16.5 %. With a filler of 25 (30.5 %) function + filler took 73.3 % and both unreserved tests still fitted as
+        // optional context, so mutation (a) stayed green at T5's limit. 32 (39.0 %): reserved, function + tests take
+        // 65.7 % (76.7 % of T6's effective limit) and the filler opens the next batch; under (a) function + filler take
+        // 81.7 % (95.5 % after T6) and the tests no longer fit, red at both limits. It holds for a reserve up to
+        // ~2 970 tokens (the filler must still join the function under (a)).
+        let filler = python_function("filler", lines_for(limit, 32));
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", &v1),
+                ("src/filler.py", &filler),
+                ("tests/unit/test_app.py", &tests),
+            ],
+            &[
+                ("src/app.py", Some(&v2)),
+                ("src/filler.py", Some(&filler.replacen("= 0", "= 1", 1))),
+            ],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let with_code = prompts
+            .iter()
+            .find(|p| p.contains("### src/app.py"))
+            .expect("code batch");
+        assert_eq!(with_code.matches(TEST_FRAME).count(), 2);
+        assert!(!with_code.contains("Tests for this unit exist but were left out for space."));
+    }
+
+    #[tokio::test]
+    async fn changed_tests_fill_the_per_unit_cap_before_unchanged_ones() {
+        // T-S19, T-S30, REQ-T10b: 2 changed tests (reviewed as code) + 4 unchanged → only 1 unchanged as context.
+        let changed_v1 = "from app import parse\n\ndef test_c1():\n    assert parse() == 1\n\ndef test_c2():\n    assert parse() == 1\n";
+        let changed_v2 = changed_v1.replace("== 1", "== 2");
+        let unchanged = "from app import parse\n\ndef test_u1():\n    assert parse()\n\ndef test_u2():\n    assert parse()\n\ndef test_u3():\n    assert parse()\n\ndef test_u4():\n    assert parse()\n";
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", APP_V1),
+                ("tests/unit/test_app.py", changed_v1),
+                ("tests/test_app.py", unchanged),
+            ],
+            &[
+                ("src/app.py", Some(APP_V2)),
+                ("tests/unit/test_app.py", Some(&changed_v2)),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await; // [CP2-1-C18]
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].contains("### tests/unit/test_app.py"),
+            "changed tests reviewed as code"
+        );
+        assert_eq!(
+            prompts[0]
+                .matches("<<<context kind=test file=tests/test_app.py")
+                .count(),
+            1
+        );
+        // [CP2-1-C18] A changed test reviewed in this batch is never also its test context (the `test:` companion
+        // namespace cannot dedup it against the reviewed hunk; the selection rule does).
+        assert_eq!(
+            prompts[0].matches(TEST_FRAME).count(),
+            0,
+            "reviewed, so not also context"
+        );
+        // [CP2-1-C18] REQ-T12, T-S19: the three unchanged tests past the cap are named in «context left out».
+        // `run` is `Ok` with this double (`review_and_follow_up` relies on the same, `:3410`).
+        let rendered = run.expect("the review runs");
+        let left_out = rendered.json["trimmed"]
+            .as_array()
+            .map_or(0, |t| t.iter().filter(|i| i["kind"] == "test").count());
+        assert_eq!(left_out, 3, "{}", rendered.json["trimmed"]);
+    }
+
+    #[tokio::test]
+    async fn a_changed_test_reviewed_here_past_the_per_unit_window_is_never_left_out() {
+        // [CP2-6-C10] Caspar CP2-6: `tests_of` puts changed tests first, so with five changed tests the fourth and the
+        // fifth sit past the MAX_TESTS_PER_UNIT window. They are reviewed as code in this batch (T-S30): neither sent
+        // as context nor declared left out. Passes in Red by design (nothing is selected yet); its red is mutation (o).
+        let body: String = (1..=5)
+            .map(|i| format!("def test_c{i}():\n    assert parse() == 1\n\n"))
+            .collect();
+        let changed_v1 = format!("from app import parse\n\n{body}");
+        let changed_v2 = changed_v1.replace("== 1", "== 2");
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", APP_V1),
+                ("tests/unit/test_app.py", &changed_v1),
+            ],
+            &[
+                ("src/app.py", Some(APP_V2)),
+                ("tests/unit/test_app.py", Some(&changed_v2)),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert!(
+            prompts[0].contains("### tests/unit/test_app.py"),
+            "fixture: the five tests are reviewed as code"
+        );
+        assert_eq!(
+            prompts[0].matches(TEST_FRAME).count(),
+            0,
+            "reviewed, so not also context"
+        );
+        assert!(!prompts[0]
+            .contains("Tests for this unit exist but were left out by the test-count limit."));
+        let rendered = run.expect("the review runs");
+        let left_out = rendered.json["trimmed"]
+            .as_array()
+            .map_or(0, |t| t.iter().filter(|i| i["kind"] == "test").count());
+        assert_eq!(left_out, 0, "{}", rendered.json["trimmed"]);
+    }
+
+    #[tokio::test]
+    async fn a_withheld_test_is_neither_sent_nor_named() {
+        // T-S8, REQ-T11, [PM-C3]
+        let leaked = format!("{TEST_APP}\nKEY = \"\"\"\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n\"\"\"\n"); // allow-secret-scan
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", &leaked)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(!prompts[0].contains("tests/unit/test_app.py"));
+        assert!(!prompts[0].contains("No test associated with this unit was found"));
+        assert!(!prompts[0].contains("Tests for this unit exist but were left out for space."));
+    }
+
+    #[tokio::test]
+    async fn a_test_larger_than_the_batch_is_left_out_without_failing() {
+        // T-S42, Review Focus 5
+        let limit = runner_limit(&pool());
+        // [RD2-D6] The test UNIT is huge, not only its file: `TEST_APP` + a non-test `helper` left `test_parse`
+        // tiny, so a correct Green sent it and `!contains(TEST_FRAME)` failed (measured).
+        let huge = padded_test("app", "parse", lines_for(limit, 150));
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", &huge)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            !matches!(run, Err(ReviewError::TooLargeForBatch { .. })),
+            "{:?}",
+            run.as_ref().err()
+        );
+        // [PM-P-C14] What T5 owns: the code is reviewed whole and the oversized test is not sent. The REQ-T14b
+        // line this test also asserted belongs to T6 (`batch_notes`), which does not exist yet: with it here the
+        // Green of T5 could not close. It is asserted, unweakened, in T6 over this same fixture
+        // (`a_test_left_out_for_space_gets_the_left_out_line_not_the_no_test_line`).
+        assert!(prompts[0].contains("### src/app.py"));
+        assert!(!prompts[0].contains(TEST_FRAME));
+    }
+
+    #[tokio::test]
+    async fn caller_and_test_caps_are_counted_apart() {
+        // T-S20 with [PM-C10]: 12 production callers make `parse` common; the test associates by path.
+        // [RD2-D4] The callers live in one range file whose only hunk is far from them. Measured on b617f000: the
+        // old fixture committed the twelve caller files unchanged in v2, so they were not in the range, not in the
+        // index, and the caller search saw 0; changing them made each a reviewed unit whose caller frame the span
+        // dedup drops (5 of 10). With this fixture today's search emits exactly 10 caller frames.
+        let callers: String = (0..12)
+            .map(|i| format!("def c{i:02}():\n    return parse()\n\n\n"))
+            .collect();
+        let tail = "TAIL_A = 0\nTAIL_B = 0\nTAIL_C = 0\nTAIL_D = 0\nTAIL_E = 0\n";
+        let v1 = format!("from app import parse\n\n\n{callers}{tail}");
+        let v2 = v1.replace("TAIL_E = 0", "TAIL_E = 1");
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", APP_V1),
+                ("src/callers.py", &v1),
+                ("tests/unit/test_app.py", TEST_APP),
+            ],
+            &[("src/app.py", Some(APP_V2)), ("src/callers.py", Some(&v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let all = prompts.concat();
+        assert_eq!(
+            all.matches(TEST_FRAME).count(),
+            1,
+            "the test enters under its own cap"
+        );
+        assert_eq!(
+            all.matches("<<<context kind=caller ").count(),
+            10,
+            "callers keep MAX_CALLERS_PER_NAME (CP1-5)"
+        );
+        // [PM-P-C15] `<= 10` also holds with ZERO callers, so «ninguno desplaza al otro» (T-S20) is measured on the
+        // test side only. The spec fixes the other side ([PM-C10]: «el tope por nombre deja 10 callers», which is
+        // what rag.rs:782-785 does). [RD2-D4] The second dry run measured the old fixture at 0 visible callers and
+        // fixed the fixture (above); `== 10` holds today and with a prototype Green.
+    }
+
+    #[tokio::test]
+    async fn a_test_of_two_units_is_reviewed_once_and_sent_as_context_to_the_other_batch() {
+        // T-S22, T-S23 (context half; duplicates are T7)
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 45);
+        let parse = python_function("parse", n);
+        let render = python_function("render", n);
+        let t_v1 = "from parse import parse\nfrom render import render\n\ndef test_api():\n    assert parse() is None\n    assert render() is None\n";
+        let t_v2 = t_v1.replace(
+            "is None\n    assert render",
+            "is None\n    assert parse() is None\n    assert render",
+        );
+        let (_t, ws) = two_commits(
+            &[
+                ("src/parse.py", &parse),
+                ("src/render.py", &render),
+                ("tests/unit/test_api.py", t_v1),
+            ],
+            &[
+                ("src/parse.py", Some(&parse.replacen("= 0", "= 1", 1))),
+                ("src/render.py", Some(&render.replacen("= 0", "= 1", 1))),
+                ("tests/unit/test_api.py", Some(&t_v2)),
+            ],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(prompts.len() >= 2);
+        let reviewed: Vec<usize> = (0..prompts.len())
+            .filter(|i| prompts[*i].contains("### tests/unit/test_api.py"))
+            .collect();
+        let as_context: Vec<usize> = (0..prompts.len())
+            .filter(|i| prompts[*i].contains("<<<context kind=test file=tests/unit/test_api.py"))
+            .collect();
+        assert_eq!(reviewed.len(), 1, "reviewed once");
+        assert_eq!(as_context.len(), 1, "context in the other batch");
+        assert_ne!(reviewed[0], as_context[0]);
+        // [CP2-1-C18] T-S23 / REQ-T06: reviewed with the FIRST associated unit in range order (src/parse.py).
+        assert!(
+            prompts[reviewed[0]].contains("### src/parse.py"),
+            "reviewed with the first unit"
+        );
+        // [PM-P-C14] The REQ-T09 note asserted here is T6's (`batch_notes`); it moved, unweakened, to T6:
+        // `a_test_of_two_units_names_the_reviewing_batch_in_the_other_one`.
+    }
+
+    #[tokio::test]
+    async fn at_most_the_batch_total_of_tests_is_sent_as_context() {
+        // REQ-T10 (`MAX_TESTS_TOTAL = 12`). [PM-P-C22] The plan produced the constant and no test read it: a
+        // batch could carry any number of tests and every test stayed green. Five changed units with three
+        // unchanged tests each are fifteen candidates; twelve arrive.
+        let v1: String = (0..5)
+            .map(|i| format!("def f{i}():\n    return 1\n\n"))
+            .collect();
+        let v2 = v1.replace("return 1", "return 2");
+        let mut tests = String::from("from app import f0, f1, f2, f3, f4\n\n");
+        for i in 0..5 {
+            for j in 0..3 {
+                tests.push_str(&format!("def test_f{i}_{j}():\n    assert f{i}() == 2\n\n"));
+            }
+        }
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &v1), ("tests/unit/test_app.py", &tests)],
+            &[("src/app.py", Some(&v2))],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await; // [CP2-1-C18]
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(prompts[0].matches(TEST_FRAME).count(), 12);
+        // [CP2-1-C18] Which twelve (T-S34): every test costs the same, so the batch order decides; f4, the last
+        // unit, loses its three, and they are named in «context left out».
+        assert!(
+            prompts[0].contains("def test_f3_2()"),
+            "f3's last test is in"
+        );
+        assert!(
+            !prompts[0].contains("def test_f4_"),
+            "f4's tests are the ones left out"
+        );
+        let rendered = run.expect("the review runs");
+        let left_out = rendered.json["trimmed"]
+            .as_array()
+            .map_or(0, |t| t.iter().filter(|i| i["kind"] == "test").count());
+        assert_eq!(left_out, 3, "{}", rendered.json["trimmed"]);
+    }
+
+    // [CP2-1-C16] `the_precheck_never_refuses_a_batch_the_grouped_planner_packed` (pairs) moved to T4, unchanged.
+
+    /// [CP2-1-C19] An unchanged test of `fun` (imported from `module`) whose test unit itself is padded to `lines`
+    /// body lines of `python_function`'s shape, so the unit weighs what `lines_for` says.
+    fn padded_test(module: &str, fun: &str, lines: usize) -> String {
+        let body: String = (0..lines).map(|i| format!("    v_{i:04} = 0\n")).collect();
+        format!(
+            "from {module} import {fun}\n\ndef test_{fun}():\n    assert {fun}() is None\n{body}"
+        )
+    }
+
+    #[tokio::test]
+    async fn the_precheck_never_refuses_a_batch_with_test_companions() {
+        // [CP2-1-C19] T-S10 with REQ-T10e: two changed functions of ~40 % each, each with an unchanged test of
+        // ~15 % charged as its companion. The planner must split them in two batches; a planner that did not
+        // charge the test companions would pack both functions together (~80 %), and the pre-check, which charges
+        // them (~110 %), would refuse that batch. The pairs-only T-S10 test (T4) has no test companion at all, so
+        // it could not catch this.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 40);
+        let t = lines_for(limit, 15);
+        let fa = python_function("fa", n);
+        let fb = python_function("fb", n);
+        let (test_fa, test_fb) = (padded_test("fa", "fa", t), padded_test("fb", "fb", t));
+        let (_t, ws) = two_commits(
+            &[
+                ("src/fa.py", &fa),
+                ("src/fb.py", &fb),
+                ("tests/unit/test_fa.py", &test_fa),
+                ("tests/unit/test_fb.py", &test_fb),
+            ],
+            &[
+                ("src/fa.py", Some(&fa.replacen("= 0", "= 1", 1))),
+                ("src/fb.py", Some(&fb.replacen("= 0", "= 1", 1))),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            !matches!(run, Err(ReviewError::TooLargeForBatch { .. })),
+            "{:?}",
+            run.as_ref().err()
+        );
+        assert_eq!(
+            prompts.len(),
+            2,
+            "each function with its test, one batch each"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_precheck_never_refuses_the_batch_where_a_shared_test_is_context() {
+        // [CP2-2-C7] T-S10 with T-S23: tests/unit/test_api.py (changed, ~15 %) calls parse (~50 %) and render
+        // (~40 %). It is reviewed with parse (its anchor) and is context in render's batch, where it is a
+        // MANDATORY companion of render (reserved: render is not its anchor). Two fillers (~35 % and ~15 %) follow
+        // render. A planner that did not charge it there packs render + both fillers (~90 %) and the pre-check,
+        // which charges it (~105 %), refuses that batch; the shared selection charges it in both places.
+        // Percentages are `lines_for` targets; the dry run measures them (PM-P-3) and the fixture assertions guard.
+        let limit = runner_limit(&pool());
+        let parse = python_function("parse", lines_for(limit, 50));
+        let render = python_function("render", lines_for(limit, 40));
+        let s1 = python_function("s1", lines_for(limit, 35));
+        let s2 = python_function("s2", lines_for(limit, 15));
+        let t_v1 = padded_test("parse", "parse", lines_for(limit, 15))
+            .replace(
+                "from parse import parse\n",
+                "from parse import parse\nfrom render import render\n",
+            )
+            .replace(
+                "assert parse() is None\n",
+                "assert parse() is None\n    assert render() is None\n",
+            );
+        let t_v2 = t_v1.replace("assert render() is None", "assert render() is None  # v2");
+        let bump = |s: &str| s.replacen("= 0", "= 1", 1);
+        let (_t, ws) = two_commits(
+            &[
+                ("src/parse.py", &parse),
+                ("src/render.py", &render),
+                ("src/s1.py", &s1),
+                ("src/s2.py", &s2),
+                ("tests/unit/test_api.py", &t_v1),
+            ],
+            &[
+                ("src/parse.py", Some(&bump(&parse))),
+                ("src/render.py", Some(&bump(&render))),
+                ("src/s1.py", Some(&bump(&s1))),
+                ("src/s2.py", Some(&bump(&s2))),
+                ("tests/unit/test_api.py", Some(&t_v2)),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            !matches!(run, Err(ReviewError::TooLargeForBatch { .. })),
+            "{:?}",
+            run.as_ref().err()
+        );
+        let reviewed = prompts
+            .iter()
+            .position(|p| p.contains("### tests/unit/test_api.py"))
+            .expect("reviewed");
+        assert!(
+            prompts[reviewed].contains("### src/parse.py"),
+            "fixture: reviewed with its anchor"
+        );
+        let render_b = prompts
+            .iter()
+            .position(|p| p.contains("### src/render.py"))
+            .expect("render");
+        assert_ne!(reviewed, render_b, "fixture: render is in another batch");
+        assert!(
+            prompts[render_b].contains("<<<context kind=test file=tests/unit/test_api.py"),
+            "sent to render"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_test_grouped_with_its_code_is_not_also_charged_as_its_companion() {
+        // [CP2-2-C7] `reserved_tests` leaves out a changed test anchored to the unit: it travels as code. Counting it
+        // also as a companion of its own code charges it twice, so a pair that fits an empty batch (~48 % + ~33 %)
+        // looks like ~118 % to T4's grouping check and is split. Passes in Red by design (declared): before this
+        // task no test is a companion at all; its red is mutation (l).
+        // [RD3-D3] Measured in the third dry run: `lines_for(limit, p)` gives a function unit of ~1.22·p % and a
+        // `padded_test` unit of ~1.1·p % (50 → 60.9 %, 35 → 38.7 %), so the old 50/35 pair weighed ~101 % with its
+        // two hunks and failed «the pair stays together» in Red and with a correct Green. 40/30 is ~85 % together
+        // and ~118 % charged twice.
+        let limit = runner_limit(&pool());
+        // [CP2-5-C2] 40/30 rendered at ~85 % against ~86 % after T6 (under one point). 33/32 is ~40 % + ~35 %
+        // (≈ 78 % with headers: margin after T6) and ~113 % charged twice (still split under mutation (l) before T6,
+        // when the limit is whole). The dry run measures both limits.
+        // [RD6] Measured (sixth dry run): the pair takes 76.4 % of T5's planner limit and 89.3 % of T6's effective one
+        // (green at both); under mutation (l) the pair is split at both limits (red).
+        let code = python_function("parse", lines_for(limit, 33));
+        let filler = python_function("filler", lines_for(limit, 40));
+        let t_v1 = padded_test("app", "parse", lines_for(limit, 32));
+        let t_v2 = t_v1.replace("assert parse() is None", "assert parse() is None  # v2");
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", &code),
+                ("src/m.py", &filler),
+                ("tests/unit/test_app.py", &t_v1),
+            ],
+            &[
+                ("src/app.py", Some(&code.replacen("= 0", "= 1", 1))),
+                ("src/m.py", Some(&filler.replacen("= 0", "= 1", 1))),
+                ("tests/unit/test_app.py", Some(&t_v2)),
+            ],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            prompts.len() >= 2,
+            "fixture: the filler forces another batch"
+        );
+        let with_code = prompts
+            .iter()
+            .find(|p| p.contains("### src/app.py"))
+            .expect("code");
+        assert!(
+            with_code.contains("### tests/unit/test_app.py"),
+            "the pair stays together"
+        );
+    }
 }
