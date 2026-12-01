@@ -6779,4 +6779,185 @@ mod tests {
             "the pair stays together"
         );
     }
+
+    // ---- Task 5, fix round 1: the units of a batch follow `changed_units` and the unit-to-item rule ----
+
+    /// A Python class `Svc` with one method per `(name, prefix)`, each `lines` body lines of `{prefix}_{i:04} = {i}`.
+    fn python_class(methods: &[(&str, &str)], lines: usize) -> String {
+        let mut out = String::from("class Svc:\n");
+        for (name, prefix) in methods {
+            out.push_str(&format!("    def {name}(self):\n"));
+            for i in 0..lines {
+                out.push_str(&format!("        {prefix}_{i:04} = {i}\n"));
+            }
+            out.push_str("        return None\n\n");
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_method_of_a_python_class_gets_its_unchanged_test_as_context() {
+        // [T5 review C1] `changed_units` holds the class (top-level unit); a hunk inside one of its methods
+        // must reserve and send the class's tests, not look them up under the method.
+        let v1 = "class Svc:\n    def parse(self):\n        return 1\n";
+        let v2 = v1.replace("return 1", "return 2");
+        let test = "from app import Svc\n\ndef test_parse():\n    assert Svc().parse() == 2\n";
+        let (_t, ws) = two_commits(
+            &[("src/app.py", v1), ("tests/unit/test_app.py", test)],
+            &[("src/app.py", Some(&v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(prompts[0].matches(TEST_FRAME).count(), 1, "{}", prompts[0]);
+        assert!(prompts[0].contains("assert Svc().parse() == 2"));
+    }
+
+    #[tokio::test]
+    async fn a_method_of_a_rust_impl_gets_its_unchanged_test_as_context() {
+        // [T5 review C1] The `impl` block is the changed unit; a hunk in one of its methods sends its test.
+        let v1 = "pub struct Svc(pub u32);\n\nimpl Svc {\n    pub fn parse(&self) -> u32 {\n        1\n    }\n}\n";
+        let v2 = v1.replace("        1\n", "        2\n");
+        let test =
+            "use demo::svc::Svc;\n\n#[test]\nfn parses() {\n    assert_eq!(Svc(1).parse(), 2);\n}\n";
+        let (_t, ws) = two_commits(
+            &[("src/svc.rs", v1), ("tests/svc.rs", test)],
+            &[("src/svc.rs", Some(&v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(
+            prompts[0]
+                .matches("<<<context kind=test file=tests/svc.rs")
+                .count(),
+            1,
+            "{}",
+            prompts[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_method_of_a_java_class_gets_its_unchanged_test_as_context() {
+        // [T5 review C1] Every Java method lives in a class: the class is the changed unit.
+        let v1 = "public class Foo {\n    public int parse() {\n        return 1;\n    }\n}\n";
+        let v2 = v1.replace("return 1;", "return 2;");
+        let test = "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass FooTest {\n    @Test\n    void parses() {\n        assertEquals(2, new Foo().parse());\n    }\n}\n";
+        let (_t, ws) = two_commits(
+            &[("src/luhn/Foo.java", v1), ("src/luhn/FooTest.java", test)],
+            &[("src/luhn/Foo.java", Some(&v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(
+            prompts[0]
+                .matches("<<<context kind=test file=src/luhn/FooTest.java")
+                .count(),
+            1,
+            "{}",
+            prompts[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_reviewed_whole_gets_its_unchanged_test_as_context() {
+        // [T5 review C1] Changed-units rule (a): a file reviewed whole has every unit changed; D7 silences the fixed
+        // lines in this mode, not the test context (REQ-T10).
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", TEST_APP)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, prompts) = review_recording(
+            &ws,
+            ReviewInput::File(std::path::PathBuf::from("src/app.py")),
+            pool(),
+        )
+        .await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(prompts[0].matches(TEST_FRAME).count(), 1, "{}", prompts[0]);
+    }
+
+    #[tokio::test]
+    async fn a_class_changed_in_two_batches_sends_its_test_only_with_its_first_item() {
+        // [T5 review C1, CP2-3-C8] The unit-to-item rule: the class's item is its FIRST hunk, so its test is
+        // reserved and sent in that batch only, never again with the second hunk in another batch.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 55);
+        let v1 = python_class(&[("parse", "p"), ("render", "r")], n);
+        let v2 = v1
+            .replacen("p_0000 = 0", "p_0000 = 1", 1)
+            .replacen("r_0000 = 0", "r_0000 = 1", 1);
+        let test = "from app import Svc\n\ndef test_svc():\n    assert Svc().parse() is None\n";
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &v1), ("tests/unit/test_app.py", test)],
+            &[("src/app.py", Some(&v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 2, "fixture: one batch per method");
+        assert_eq!(prompts.concat().matches(TEST_FRAME).count(), 1);
+        let first = prompts
+            .iter()
+            .find(|p| p.contains("p_0000 = 1"))
+            .expect("first hunk reviewed");
+        assert!(first.contains(TEST_FRAME), "sent with the first item");
+    }
+
+    /// Ten production callers of `parse` in `src/callers.py`, whose only hunk is far from them, and `TEST_APP` at
+    /// `test_path`, changed in the same range.
+    fn ten_callers_and_a_changed_test(test_path: &str) -> (tempfile::TempDir, PathBuf) {
+        let callers: String = (0..10)
+            .map(|i| format!("def c{i:02}():\n    return parse()\n\n\n"))
+            .collect();
+        let tail = "TAIL_A = 0\nTAIL_B = 0\nTAIL_C = 0\nTAIL_D = 0\nTAIL_E = 0\n";
+        let v1 = format!("from app import parse\n\n\n{callers}{tail}");
+        let v2 = v1.replace("TAIL_E = 0", "TAIL_E = 1");
+        let t_v2 = TEST_APP.replace("== 2", "== 2  # v2");
+        two_commits(
+            &[
+                ("src/app.py", APP_V1),
+                ("src/callers.py", &v1),
+                (test_path, TEST_APP),
+            ],
+            &[
+                ("src/app.py", Some(APP_V2)),
+                ("src/callers.py", Some(&v2)),
+                (test_path, Some(&t_v2)),
+            ],
+        )
+    }
+
+    #[tokio::test]
+    async fn a_changed_test_never_takes_a_caller_slot() {
+        // [T5 review I1] T-S27, REQ-T10d: a changed test that calls `parse` is in the index; it must not count
+        // toward MAX_CALLERS_PER_NAME, so ten production callers enter and nothing is declared cut.
+        let (_t, ws) = ten_callers_and_a_changed_test("tests/unit/test_app.py");
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let all = prompts.concat();
+        assert_eq!(all.matches("<<<context kind=caller ").count(), 10, "{all}");
+        assert!(!all.contains("<<<context kind=caller file=tests/unit/test_app.py"));
+        let rendered = run.expect("the review runs");
+        let cut = rendered.json["trimmed"].as_array().map_or(0, |t| {
+            t.iter()
+                .filter(|i| {
+                    i["label"]
+                        .as_str()
+                        .is_some_and(|l| l.starts_with("parse: more than"))
+                })
+                .count()
+        });
+        assert_eq!(cut, 0, "{}", rendered.json["trimmed"]);
+    }
+
+    #[tokio::test]
+    async fn a_changed_test_sorted_before_the_callers_never_displaces_one() {
+        // [T5 review I1] The same with the test under `checks/`, which git orders before `src/`: it must not take the
+        // first caller slot and push a production caller out.
+        let (_t, ws) = ten_callers_and_a_changed_test("checks/test_app.py");
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let all = prompts.concat();
+        assert_eq!(
+            all.matches("<<<context kind=caller file=src/callers.py")
+                .count(),
+            10,
+            "{all}"
+        );
+    }
 }

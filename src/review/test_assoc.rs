@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::batching::new_side_hunks;
+use super::batching::{new_side_hunks, BatchItem};
 use super::context::file_extension;
 use super::filter::content_verdict;
 use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
@@ -296,6 +296,17 @@ impl TestAssociation {
     /// The `changed_units` `associate` was given, in that order (empty for [`Self::empty`]).
     pub fn changed_units(&self) -> &[UnitKey] {
         &self.units
+    }
+
+    /// Records where each changed unit's item starts (stub).
+    pub fn set_item_starts(&mut self, starts: Vec<Option<u32>>) {
+        let _ = starts;
+    }
+
+    /// The changed units `item` is the item of (stub).
+    pub fn units_placed_on(&self, item: &BatchItem) -> Vec<&UnitKey> {
+        let _ = item;
+        Vec::new()
     }
 
     /// The state of a unit. A unit `associate` was not given (every unit, for [`Self::empty`]) is
@@ -4058,5 +4069,33 @@ mod tests {
         let names: BTreeSet<&str> = sel.mandatory.iter().map(|t| t.label.as_str()).collect();
         assert_eq!(names.len(), MAX_TESTS_TOTAL, "no test twice");
         assert!(!names.iter().any(|n| n.starts_with("test_f4_")));
+    }
+
+    #[test]
+    fn a_unit_is_placed_on_its_first_item_only() {
+        // [T5 review C1, CP2-3-C8] The units of an item: those whose recorded item start the item has.
+        let (mut a, units) = associated(
+            &[(
+                "src/a.py",
+                "class Svc:\n    def a(self):\n        return 1\n",
+            )],
+            &[("src/a.py", "Svc", (1, 3))],
+        );
+        a.set_item_starts(vec![Some(2)]);
+        let hunk = |first: u32| BatchItem::Hunk {
+            file: "src/a.py".into(),
+            text: String::new(),
+            first_line: first,
+            last_line: first,
+            old_first_line: first,
+            old_last_line: first,
+        };
+        assert_eq!(a.units_placed_on(&hunk(2)), vec![&units[0]]);
+        assert!(a.units_placed_on(&hunk(3)).is_empty(), "not its first item");
+        a.set_item_starts(vec![None]);
+        assert!(
+            a.units_placed_on(&hunk(2)).is_empty(),
+            "a unit with no item"
+        );
     }
 }

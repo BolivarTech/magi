@@ -1771,8 +1771,10 @@ fn context_egress(item: ContextItem) -> ContextEgress {
 fn pay_for_growth(
     kept: &mut Vec<(ContextItem, Option<&'static str>)>,
     room: usize,
+    promised: &[(String, String)],
     summary: &mut ReviewSummary,
 ) -> usize {
+    let _ = promised;
     let mut sent: usize = kept.iter().map(|(item, _)| item_cost(item)).sum();
     while sent > room {
         let Some((item, _)) = kept
@@ -2150,7 +2152,7 @@ async fn prepare_contexts(
         );
         // MAGI FIX (S6 loop 17, R4): trimmed to the room the limit leaves, not to the source's
         // charge: a growth that still fits drops nothing optional.
-        let over_fit = pay_for_growth(&mut kept, fit, summary);
+        let over_fit = pay_for_growth(&mut kept, fit, &promised, summary);
         if over_fit > 0 {
             // MAGI FIX (v0.26.0): the error named no unit and numbered batches from 0.
             let sent: Vec<ContextItem> = kept
@@ -6450,10 +6452,108 @@ mod tests {
         let charged = item_cost(&unit).saturating_sub(2);
         let mut kept = vec![(unit, None)];
         let mut summary = ReviewSummary::default();
-        assert_eq!(pay_for_growth(&mut kept, charged, &mut summary), 2);
+        assert_eq!(pay_for_growth(&mut kept, charged, &[], &mut summary), 2);
         assert_eq!(kept.len(), 1, "the unit is mandatory and stays");
         let mut fits = kept.clone();
-        assert_eq!(pay_for_growth(&mut fits, charged + 2, &mut summary), 0);
+        assert_eq!(pay_for_growth(&mut fits, charged + 2, &[], &mut summary), 0);
+    }
+
+    #[test]
+    fn a_promised_test_is_never_trimmed_before_an_optional_caller() {
+        // [T5 review M1] `BatchTests::mandatory` is never trimmed for space: a growth is paid by the optional
+        // caller even though the promised test ranks after it.
+        use crate::review::rag::item_cost;
+        let unit = ctx(ContextKind::Unit, "a.rs", "f", Some((1, 3)));
+        let caller = ctx(ContextKind::Caller, "b.rs", "c", Some((1, 3)));
+        let test = ctx(ContextKind::Test, "tests/a.rs", "t", Some((1, 3)));
+        let promised = unit_identity([&unit, &test].into_iter());
+        let total = item_cost(&unit) + item_cost(&caller) + item_cost(&test);
+        let mut kept = vec![(unit, None), (caller, None), (test, None)];
+        let mut summary = ReviewSummary::default();
+        assert_eq!(
+            pay_for_growth(&mut kept, total - 1, &promised, &mut summary),
+            0
+        );
+        let kinds: Vec<ContextKind> = kept.iter().map(|(i, _)| i.kind.clone()).collect();
+        assert_eq!(kinds, vec![ContextKind::Unit, ContextKind::Test]);
+        assert_eq!(summary.trimmed.len(), 1);
+        assert_eq!(summary.trimmed[0].kind, ContextKind::Caller);
+    }
+
+    #[test]
+    fn a_promised_test_is_told_apart_from_a_same_named_one_by_its_lines_and_side() {
+        // [T5 review M3] Two tests of one file with one label (a redefinition, two `describe('parse')`, the two
+        // sides) are different tests: only the promised one is mandatory.
+        let promised_test = ctx(ContextKind::Test, "tests/a.py", "test_parse", Some((1, 3)));
+        let promised = unit_identity(std::iter::once(&promised_test));
+        assert!(is_promised_kind(&promised_test, &promised));
+        let elsewhere = ctx(
+            ContextKind::Test,
+            "tests/a.py",
+            "test_parse",
+            Some((10, 12)),
+        );
+        assert!(!is_promised_kind(&elsewhere, &promised));
+        let mut old_side = promised_test.clone();
+        old_side.old_side = true;
+        assert!(!is_promised_kind(&old_side, &promised));
+    }
+
+    #[tokio::test]
+    async fn a_test_item_with_a_key_shaped_path_or_key_block_is_withheld() {
+        // [T5 review I2] REQ-T11: a `Test` item leaves the process only through `context_egress`, like every other
+        // context item. The promised test has a key-shaped path; the optional one carries a private-key block.
+        // Neither is sent, both files are declared skipped for a secret, and the review goes on.
+        let key_path = concat!("tests/sk-ant-", "api03-", "AAAAAAAAAAAAAAAAAAAA", ".py"); // allow-secret-scan
+        let begin = concat!("-----", "BEGIN ", "PRIVATE KEY-----");
+        let end = concat!("-----", "END ", "PRIVATE KEY-----");
+        fn promised(path: &str) -> ContextItem {
+            ctx(ContextKind::Test, path, "test_parse", Some((1, 3)))
+        }
+        struct KeyedTests {
+            path: &'static str,
+            block: String,
+        }
+        #[async_trait::async_trait]
+        impl RagSource for KeyedTests {
+            async fn context_for(&self, _b: &ReviewBatch) -> Result<Assembled, ReviewError> {
+                let mut optional = ctx(ContextKind::Test, "tests/k.py", "test_k", Some((1, 4)));
+                optional.text = self.block.clone();
+                Ok(assembled(vec![promised(self.path), optional]))
+            }
+            fn units_for(&self, _b: &ReviewBatch) -> Result<Vec<ContextItem>, ReviewError> {
+                Ok(vec![promised(self.path)])
+            }
+        }
+        let rag = KeyedTests {
+            path: key_path,
+            block: format!("{begin}\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA\n{end}\n"),
+        };
+        let dir = workspace(1);
+        let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
+        let out = review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
+            .await
+            .expect("the review goes on");
+        let prompts = consult.prompts.lock().expect("lock");
+        assert!(!prompts[0].contains("kind=test"), "{}", prompts[0]);
+        assert!(
+            !prompts[0].contains("MIIBVQIBADANBgkqhkiG9w0"),
+            "a key body left"
+        );
+        assert!(
+            !prompts[0].contains("AAAAAAAAAAAAAAAAAAAA"),
+            "a key-shaped path left"
+        );
+        let secret: Vec<&str> = out
+            .summary
+            .skipped
+            .iter()
+            .filter(|s| s.cause == SkipCause::Secret)
+            .map(|s| s.path.as_str())
+            .collect();
+        assert_eq!(secret.len(), 2, "{secret:?}");
+        assert!(secret.contains(&"tests/k.py"), "{secret:?}");
+        assert!(secret.iter().all(|p| !p.contains("sk-ant-")), "{secret:?}");
     }
 
     #[test]

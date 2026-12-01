@@ -992,6 +992,28 @@ pub fn item_reviews(item: &BatchItem, file: &str, old_side: bool, lines: (u32, u
     item.file() == file && item_side_range(item, old_side).is_some_and(|r| intersects(r, lines))
 }
 
+/// The first line, on its side, of each changed unit's item under the unit-to-item rule, computed
+/// before any item exists (stub).
+///
+/// # Errors
+///
+/// A read or diff error of the review's content.
+pub fn unit_item_starts(
+    files: &[ReviewFile],
+    units: &[UnitKey],
+    source: &dyn ContentSource,
+    registry: &LanguageRegistry,
+) -> Result<Vec<Option<u32>>, ReviewError> {
+    let _ = (files, source, registry);
+    Ok(vec![None; units.len()])
+}
+
+/// Whether `item` is the item of `unit` whose item starts at `start` (stub).
+pub fn places_unit(item: &BatchItem, unit: &UnitKey, start: u32) -> bool {
+    let _ = (item, unit, start);
+    false
+}
+
 /// The unit-to-item rule: the first item, in item order, on `unit`'s file and side whose lines
 /// intersect it; `None` when no item does. `by_file` lists each file's item positions in order.
 fn unit_item(
@@ -3097,5 +3119,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- Task 5, fix round 1: the unit-to-item rule before planning ----
+
+    fn key(file: &str, lines: (u32, u32), old_side: bool) -> UnitKey {
+        UnitKey {
+            file: file.into(),
+            lines,
+            old_side,
+        }
+    }
+
+    #[test]
+    fn a_unit_touched_by_two_hunks_starts_at_its_first_hunk() {
+        // [T5 review C1, CP2-3-C8] The first hunk, in diff order, whose lines on the unit's side intersect it.
+        let files = vec![
+            ReviewFile {
+                path: "app.py".into(),
+                diff: Some("@@ -2,1 +2,1 @@\n-a\n+b\n@@ -30,1 +30,1 @@\n-c\n+d\n".into()),
+            },
+            ReviewFile {
+                path: "gone.py".into(),
+                diff: Some("@@ -1,3 +0,0 @@\n-x\n-y\n-z\n".into()),
+            },
+        ];
+        let units = vec![
+            key("app.py", (1, 40), false),
+            key("app.py", (25, 40), false),
+            key("app.py", (50, 60), false),
+            key("gone.py", (1, 3), true),
+        ];
+        let src = MapSource::new(&[], &[]);
+        let starts =
+            unit_item_starts(&files, &units, &src, &LanguageRegistry::new()).expect("starts");
+        assert_eq!(starts, vec![Some(2), Some(30), None, Some(1)]);
+    }
+
+    #[test]
+    fn a_unit_of_a_whole_file_starts_at_its_first_non_blank_piece() {
+        // [T5 review C1] A whole file's unit is its own item, or its first non-blank piece when it is split.
+        let text =
+            "class Svc:\n    def a(self):\n        return 1\n\n    def b(self):\n        return 2\n";
+        let files = vec![ReviewFile {
+            path: "app.py".into(),
+            diff: None,
+        }];
+        let src = MapSource::new(&[("app.py", text)], &[]);
+        let units = vec![key("app.py", (1, 6), false)];
+        let starts =
+            unit_item_starts(&files, &units, &src, &LanguageRegistry::new()).expect("starts");
+        assert_eq!(starts, vec![Some(1)]);
+    }
+
+    #[test]
+    fn only_the_first_item_of_a_unit_places_it() {
+        // [T5 review C1, CP2-3-C8] The rule `unit_item` applies to the planned items, read with the start
+        // `unit_item_starts` gives.
+        let hunk = |first: u32| BatchItem::Hunk {
+            file: "app.py".into(),
+            text: String::new(),
+            first_line: first,
+            last_line: first,
+            old_first_line: first,
+            old_last_line: first,
+        };
+        let unit = key("app.py", (1, 40), false);
+        assert!(places_unit(&hunk(2), &unit, 2));
+        assert!(
+            !places_unit(&hunk(30), &unit, 2),
+            "a later item of the unit"
+        );
+        assert!(
+            !places_unit(&hunk(50), &unit, 2),
+            "an item outside the unit"
+        );
+        let whole = BatchItem::WholeFile {
+            file: "app.py".into(),
+            text: String::new(),
+            lines: 60,
+        };
+        assert!(places_unit(&whole, &unit, 1));
+        assert!(
+            !places_unit(&whole, &key("app.py", (1, 40), true), 1),
+            "no old side"
+        );
+        assert!(
+            !places_unit(&hunk(2), &key("b.py", (1, 40), false), 2),
+            "another file"
+        );
     }
 }
