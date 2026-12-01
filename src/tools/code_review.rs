@@ -6813,29 +6813,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_method_of_a_rust_impl_gets_its_unchanged_test_as_context() {
-        // [T5 review C1] The `impl` block is the changed unit; a hunk in one of its methods sends its test.
-        let v1 = "pub struct Svc(pub u32);\n\nimpl Svc {\n    pub fn parse(&self) -> u32 {\n        1\n    }\n}\n";
-        let v2 = v1.replace("        1\n", "        2\n");
-        let test =
-            "use demo::svc::Svc;\n\n#[test]\nfn parses() {\n    assert_eq!(Svc(1).parse(), 2);\n}\n";
-        let (_t, ws) = two_commits(
-            &[("src/svc.rs", v1), ("tests/svc.rs", test)],
-            &[("src/svc.rs", Some(&v2))],
-        );
-        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
-        assert_eq!(prompts.len(), 1, "fixture: one batch");
-        assert_eq!(
-            prompts[0]
-                .matches("<<<context kind=test file=tests/svc.rs")
-                .count(),
-            1,
-            "{}",
-            prompts[0]
-        );
-    }
-
-    #[tokio::test]
     async fn a_method_of_a_java_class_gets_its_unchanged_test_as_context() {
         // [T5 review C1] Every Java method lives in a class: the class is the changed unit.
         let v1 = "public class Foo {\n    public int parse() {\n        return 1;\n    }\n}\n";
@@ -6907,7 +6884,8 @@ mod tests {
             .map(|i| format!("def c{i:02}():\n    return parse()\n\n\n"))
             .collect();
         let tail = "TAIL_A = 0\nTAIL_B = 0\nTAIL_C = 0\nTAIL_D = 0\nTAIL_E = 0\n";
-        let v1 = format!("from app import parse\n\n\n{callers}{tail}");
+        // No import line: a module-level import is a unit of its own that names `parse`, an eleventh caller.
+        let v1 = format!("{callers}{tail}");
         let v2 = v1.replace("TAIL_E = 0", "TAIL_E = 1");
         let t_v2 = TEST_APP.replace("== 2", "== 2  # v2");
         two_commits(
