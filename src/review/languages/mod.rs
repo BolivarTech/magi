@@ -2663,4 +2663,132 @@ void a() {
             vec!["pkg".to_string()]
         );
     }
+
+    /// The failure deadline of the scan-cost tests below. A linear scan of their inputs takes well under a second
+    /// even in a debug build under a loaded suite; a scan that rereads the rest of the text at every trigger takes
+    /// minutes. Generous on purpose: it waits on the scan's completion, it does not measure it.
+    const LINEAR_SCAN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Runs `scan` on its own thread and returns its result, failing the test when it has not finished within
+    /// [`LINEAR_SCAN_DEADLINE`] (a scan that is not linear in its input).
+    fn finishes_in_linear_time<T: Send + 'static>(
+        what: &str,
+        scan: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(scan());
+        });
+        match rx.recv_timeout(LINEAR_SCAN_DEADLINE) {
+            Ok(value) => value,
+            Err(_) => panic!("{what}: the scan did not finish within {LINEAR_SCAN_DEADLINE:?}; it rereads the text"),
+        }
+    }
+
+    #[test]
+    fn many_rust_use_words_without_a_semicolon_are_read_in_linear_time() {
+        // C2: one million `use` words and no `;` (4 MB). Each `use` that searched to the end for its `;` reread
+        // the rest of the text: about 2·10^12 bytes, minutes. Read once, it is a few milliseconds per megabyte.
+        let text = "use ".repeat(1_000_000);
+        let found = finishes_in_linear_time("rust use", move || {
+            LanguageRegistry::new()
+                .get("tests/x.rs")
+                .expect("known")
+                .imported_modules(&text)
+        });
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn many_rust_mod_words_on_one_unterminated_line_are_read_in_linear_time() {
+        // C2: one million `mod` words on one line with no line break (4 MB). Each `mod` that searched to the end
+        // for its line break reread the rest: about 2·10^12 bytes, minutes.
+        let text = "mod ".repeat(1_000_000);
+        let found = finishes_in_linear_time("rust mod", move || {
+            LanguageRegistry::new()
+                .get("tests/x.rs")
+                .expect("known")
+                .imported_modules(&text)
+        });
+        assert!(found.is_empty());
+        // A declaration still counts on its own line, at the end of the text, and after an unterminated one.
+        let reg = LanguageRegistry::new();
+        let rust = reg.get("tests/x.rs").expect("known");
+        assert_eq!(
+            rust.imported_modules("mod a;\nuse b::c;\nmod d;\n"),
+            vec!["a".to_string(), "b/c".to_string(), "d".to_string()]
+        );
+    }
+
+    #[test]
+    fn many_unclosed_disabled_java_classes_are_scoped_in_linear_time() {
+        // C2: 50 000 lines `@Disabled class A {` whose blocks never close (1 MB). Each class that followed braces to
+        // the end of the file, and counted every annotation line above it, reread the rest: about 2.5·10^10
+        // characters, minutes.
+        let mut text = "@Disabled class A {\n".repeat(50_000);
+        text.push_str("@Test void t() { assertTrue(true); }\n");
+        let scopes = finishes_in_linear_time("java classes", move || {
+            LanguageRegistry::new()
+                .get("src/test/java/ATest.java")
+                .expect("known")
+                .skipped_scopes(&text)
+        });
+        assert_eq!(scopes.len(), 50_000);
+        assert_eq!(scopes.first(), Some(&(1, 50_001)));
+    }
+
+    #[test]
+    fn many_unclosed_pytestmark_assignments_are_read_in_linear_time() {
+        // C2: 50 000 lines `pytestmark = (` whose bracket never closes (750 KB). Each one read and copied every line
+        // after it: about 2·10^10 characters, minutes.
+        let mut text = "pytestmark = (\n".repeat(50_000);
+        text.push_str("def test_a():\n    assert True\n");
+        let scopes = finishes_in_linear_time("pytestmark", move || {
+            LanguageRegistry::new()
+                .get("tests/test_a.py")
+                .expect("known")
+                .skipped_scopes(&text)
+        });
+        assert!(scopes.is_empty());
+    }
+
+    #[test]
+    fn deeply_nested_skipped_python_classes_are_scoped_in_linear_time() {
+        // C2: 3 000 decorated classes, each nested in the one before (one tab of indentation per level, 4.5 MB).
+        // Each class that walked its body to the end of the file reread every deeper line: about 4.5·10^9
+        // characters, minutes.
+        const LEVELS: usize = 3_000;
+        let mut text = String::new();
+        for level in 0..LEVELS {
+            let indent = "\t".repeat(level);
+            text.push_str(&format!("{indent}@unittest.skip\n{indent}class A:\n"));
+        }
+        text.push_str(&format!("{}def test_a(self):\n", "\t".repeat(LEVELS)));
+        let scopes = finishes_in_linear_time("python classes", move || {
+            LanguageRegistry::new()
+                .get("tests/test_a.py")
+                .expect("known")
+                .skipped_scopes(&text)
+        });
+        assert_eq!(scopes.len(), LEVELS);
+        let last_line = u32::try_from(2 * LEVELS + 1).expect("small");
+        assert_eq!(scopes.first(), Some(&(1, last_line)));
+        assert_eq!(scopes.last(), Some(&(last_line - 2, last_line)));
+    }
+
+    #[test]
+    fn many_unclosed_js_import_specifiers_are_read_in_linear_time() {
+        // C2 (to verify): 50 000 lines `import x from '` whose string never closes, for each quote kind. A
+        // specifier read that searched the rest of the text for its closing quote at every `from` would reread it.
+        for quote in ['\'', '"', '`'] {
+            let text = format!("import x from {quote}\n").repeat(50_000);
+            let found = finishes_in_linear_time("js imports", move || {
+                LanguageRegistry::new()
+                    .get("src/a.test.ts")
+                    .expect("known")
+                    .imported_modules(&text)
+            });
+            assert!(found.is_empty(), "{quote}");
+        }
+    }
 }
