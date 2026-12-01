@@ -142,6 +142,17 @@ const LANGUAGE_GROUPS: [(&str, &str); 4] = [
 /// The opener of a Rust turbofish (`parse::<u32>(`), skipped before the call's `(`.
 const TURBOFISH_OPENER: &str = "::<";
 
+/// The bytes of a turbofish's type arguments scanned before giving up: a security bound, since the
+/// text under review is untrusted and an unclosed `name::<` must not be scanned to the end of the
+/// test for every occurrence. 256 bytes hold any type argument list a test realistically writes
+/// (`Vec<HashMap<String, u32>>` is 25); a longer one is read as no call, the safe side for a single
+/// test (its unit at worst reads as untested, never as falsely tested).
+const MAX_TURBOFISH_BYTES: usize = 256;
+
+/// Characters a list of type arguments never holds: the scan stops at the first one (a statement
+/// end, a block, a call's own `(` or a line break).
+const TURBOFISH_STOPS: [char; 5] = [';', '{', '}', '(', '\n'];
+
 /// The prefix of a relative import, resolved against the test's folder only.
 const RELATIVE_CURRENT: &str = "./";
 
@@ -380,14 +391,19 @@ fn calls(view: &str, name: &str) -> bool {
     })
 }
 
-/// `rest` past a leading turbofish (`::<…>`, nested angle brackets balanced), or `rest` itself
-/// when it opens with none. O(length of the turbofish).
+/// `rest` past a leading turbofish (`::<…>`, nested angle brackets balanced), `rest` itself when
+/// it opens with none, or `""` when the turbofish does not close within [`MAX_TURBOFISH_BYTES`] or
+/// meets one of [`TURBOFISH_STOPS`] first. The text is untrusted, so the scan is bounded: each
+/// occurrence costs O([`MAX_TURBOFISH_BYTES`]), whatever follows it.
 fn skip_turbofish(rest: &str) -> &str {
     let Some(args) = rest.strip_prefix(TURBOFISH_OPENER) else {
         return rest;
     };
     let mut depth = 1usize;
     for (at, c) in args.char_indices() {
+        if at >= MAX_TURBOFISH_BYTES || TURBOFISH_STOPS.contains(&c) {
+            return "";
+        }
         match c {
             '<' => depth = depth.saturating_add(1),
             '>' => {
@@ -1254,7 +1270,9 @@ impl<'a> Search<'a> {
                 }
                 continue;
             }
-            let places: Vec<(usize, usize)> = self
+            // Each test unit is checked for the call once, however many lines of it name the
+            // unit: checking per occurrence scanned a long test once per line (quadratic).
+            let candidates: BTreeSet<(usize, usize)> = self
                 .index
                 .occurrences(&name)
                 .filter_map(|(file, line)| {
@@ -1263,10 +1281,17 @@ impl<'a> Search<'a> {
                     if range_file.role == TestPathRole::Infrastructure {
                         return None;
                     }
-                    let tests = range_file.file.as_ref()?;
-                    let t = tests.test_at(line)?;
-                    let test = tests.tests.get(t)?;
-                    calls(tests.view_of(test), &name).then_some((pos, t))
+                    Some((pos, range_file.file.as_ref()?.test_at(line)?))
+                })
+                .collect();
+            let places: Vec<(usize, usize)> = candidates
+                .into_iter()
+                .filter(|&(pos, t)| {
+                    self.range
+                        .get(pos)
+                        .and_then(|r| r.file.as_ref())
+                        .and_then(|f| f.tests.get(t).map(|test| calls(f.view_of(test), &name)))
+                        .unwrap_or(false)
                 })
                 .collect();
             for (pos, t) in places {
