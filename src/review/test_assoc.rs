@@ -3462,4 +3462,69 @@ mod tests {
         );
         assert_eq!(a.state(&u[0]), UnitTestState::Untested);
     }
+    // ---- Fix round 2 (re-review of task 3) ----
+
+    #[test]
+    fn one_test_calling_thousands_of_changed_units_associates_each_of_them() {
+        // I-N1: the identifiers a test unit calls are computed once per review, so a single test that
+        // calls thousands of changed units costs one pass over its text, not one pass per unit.
+        // Structural, not timed (timing asserts are flaky under the suite's Argon2 load): the test
+        // must finish and associate every unit.
+        const UNITS: usize = 5_000;
+        let code: String = (0..UNITS)
+            .map(|i| format!("pub fn f{i}() {{}}\n"))
+            .collect();
+        let calls: String = (0..UNITS).map(|i| format!("    f{i}();\n")).collect();
+        let test = format!("#[test]\nfn t() {{\n{calls}    assert!(true);\n}}\n");
+        let mut changed: Vec<(String, String, (u32, u32))> = (0..UNITS)
+            .map(|i| {
+                let line = u32::try_from(i + 1).expect("small");
+                ("src/a.rs".to_string(), format!("f{i}"), (line, line))
+            })
+            .collect();
+        changed.push(("checks/x.rs".into(), String::new(), (1, 5_003)));
+        let refs: Vec<(&str, &str, (u32, u32))> = changed
+            .iter()
+            .map(|(p, l, r)| (p.as_str(), l.as_str(), *r))
+            .collect();
+        let (a, u) = associated(&[("src/a.rs", &code), ("checks/x.rs", &test)], &refs);
+        assert_eq!(u.len(), UNITS);
+        assert!(u.iter().all(|unit| a.state(unit) == UnitTestState::Tested));
+        assert!(u.iter().all(|unit| a.tests_of(unit).len() == 1));
+    }
+
+    #[test]
+    fn a_test_container_whose_members_are_all_skipped_is_all_skipped() {
+        // m1: with tests decided per member (C1), every member's own mark must still reach the state.
+        let rust = "pub fn parse() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    #[ignore]\n    fn a() { super::parse(); assert!(true); }\n    #[test]\n    #[ignore]\n    fn b() { super::parse(); assert!(true); }\n}\n";
+        let (a, u) = associated(&[("src/a.rs", rust)], &[("src/a.rs", "parse", (1, 1))]);
+        assert_eq!(a.state(&u[0]), UnitTestState::AllSkipped, "rust");
+        let python = "import pytest\nfrom pay import pay\n\n\nclass TestPay:\n    @pytest.mark.skip\n    def test_a(self):\n        assert pay(1) == 1\n\n    @pytest.mark.skip\n    def test_b(self):\n        assert pay(2) == 2\n";
+        let (a, u) = associated(
+            &[
+                ("src/pay.py", "def pay(x):\n    return x\n"),
+                ("tests/test_pay.py", python),
+            ],
+            &[
+                ("src/pay.py", "pay", (1, 2)),
+                ("tests/test_pay.py", "", (1, 12)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::AllSkipped, "python");
+        let java = "class PayTest {\n    @Test\n    @Disabled\n    void a() { assertEquals(1, Pay.pay(1)); }\n\n    @Test\n    @Disabled\n    void b() { assertEquals(2, Pay.pay(2)); }\n}\n";
+        let (a, u) = associated(
+            &[
+                (
+                    "src/main/java/a/Pay.java",
+                    "class Pay {\n    static int pay(int x) { return x; }\n}\n",
+                ),
+                ("src/test/java/a/PayTest.java", java),
+            ],
+            &[
+                ("src/main/java/a/Pay.java", "pay", (2, 2)),
+                ("src/test/java/a/PayTest.java", "", (1, 9)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::AllSkipped, "java");
+    }
 }
