@@ -42,7 +42,9 @@ use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
-use super::source::{CachedSource, ContentSource, GitCommand, RevisionSource, WorktreeSource};
+use super::source::{
+    CachedSource, ContentSource, Face, GitCommand, RevisionSource, WorktreeSource,
+};
 use super::test_assoc::{AssociatedTest, TestAssociation, UnitKey, UnitTestState};
 use super::validate::validate_batch;
 use super::window::estimate_tokens;
@@ -844,7 +846,7 @@ pub async fn run_review(
             ensure_bound_reserve(given, rag, planned)?;
             // REQ-T08b: in a diff review the context keeps the room of the notes, as the planner did.
             let room = plan_limit(limit, by_diff, false);
-            prepare_contexts_tracked(rag, given, &batches, room, &mut summary).await?
+            prepare_contexts_tracked(rag, given, &source, &batches, room, &mut summary).await?
         }
         None => (
             vec![Vec::new(); batches.len()],
@@ -2385,6 +2387,18 @@ fn masked_store_item(item: &ContextItem) -> Option<&'static str> {
     }
 }
 
+/// The pattern `sources` masked in the side a test item was read from, if any: a test may come from
+/// outside the range (REQ-T15), so no filter declared its file; every other kind is `None` here
+/// ([`masked_store_item`] covers the store's kinds, the filter the reviewed files). O(1) beyond the
+/// source's lookup.
+fn masked_test_item(item: &ContextItem, sources: &dyn ContentSource) -> Option<&'static str> {
+    if item.kind != ContextKind::Test {
+        return None;
+    }
+    let face = if item.old_side { Face::Old } else { Face::New };
+    sources.masked(face, &item.file).map(|mask| mask.pattern)
+}
+
 /// What a batch's source promised ([`RagSource::units_for`]): the units as they may leave the
 /// process, and their sorted identities ([`unit_identity`]).
 type PromisedUnits = (Vec<ContextEgress>, Vec<PromisedId>);
@@ -2628,6 +2642,7 @@ fn units_over_limit(batch_index: usize, units: &[ContextItem]) -> String {
 async fn prepare_contexts_tracked(
     rag: &dyn RagSource,
     given: &dyn RagSource,
+    sources: &dyn ContentSource,
     batches: &[ReviewBatch],
     limit: usize,
     summary: &mut ReviewSummary,
@@ -2792,7 +2807,12 @@ async fn prepare_contexts_tracked(
         for (item, pattern) in &kept {
             // MAGI FIX (MS3 §6 loop1): RV22 amended declares a file sent masked, the
             // documentation and history included.
-            if let Some(pattern) = pattern.or_else(|| masked_store_item(item)) {
+            // A test may come from outside the range (REQ-T15), a file the filter never saw: the
+            // review's source declares what it masked in it.
+            let pattern = pattern
+                .or_else(|| masked_store_item(item))
+                .or_else(|| masked_test_item(item, sources));
+            if let Some(pattern) = pattern {
                 declare_masked(summary, display_path(&item.file), pattern);
             }
         }
@@ -2825,7 +2845,9 @@ async fn prepare_contexts(
     limit: usize,
     summary: &mut ReviewSummary,
 ) -> Result<Vec<Vec<ContextItem>>, ReviewError> {
-    prepare_contexts_tracked(rag, given, batches, limit, summary)
+    // These callers declare no masked test: an empty source masks nothing.
+    let no_source = crate::review::test_support::MapSource::new(&[], &[]);
+    prepare_contexts_tracked(rag, given, &no_source, batches, limit, summary)
         .await
         .map(|(contexts, _)| contexts)
 }
