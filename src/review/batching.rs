@@ -534,7 +534,7 @@ impl<'a> Iterator for HunkLines<'a> {
 /// Whether `line` is a hunk header of a two-sided diff (`@@`), never a combined diff's (`@@@`).
 /// The one test [`HunkLines`] applies, so no reader of a hunk numbers a body differently. O(1).
 // MAGI FIX (MS3 §6 loop2): `hunk_change` tested `@@` alone, `number_hunk` excluded `@@@`.
-pub(crate) fn is_hunk_header(line: &str) -> bool {
+fn is_hunk_header(line: &str) -> bool {
     line.starts_with(HUNK_MARKER) && !line.starts_with(COMBINED_HUNK_MARKER)
 }
 
@@ -831,12 +831,25 @@ fn hunk_items(path: &str, diff: &str) -> Result<Vec<BatchItem>, ReviewError> {
     Ok(items)
 }
 
+/// The new-side `(first, last)` ranges of a diff's hunks, in diff order; a hunk with an empty new
+/// side (a pure deletion) is left out, and a malformed or combined (`@@@`) header is skipped. The
+/// same reading of a hunk header as [`hunk_items`], for a caller that needs only the lines a diff
+/// touches on the new side. O(bytes of `diff`).
+pub(crate) fn new_side_hunks(diff: &str) -> Vec<(u32, u32)> {
+    diff.lines()
+        .filter(|l| is_hunk_header(l))
+        .filter_map(hunk_ranges)
+        .map(|(_, new)| new)
+        .filter(|(first, last)| first <= last)
+        .collect()
+}
+
 /// The `(first, last)` ranges of the old and new sides of a `@@ -a,b +c,d @@` line.
 ///
 /// A side `s,n` gives `(s, s + n − 1)`; an omitted count is 1. An empty side (`n = 0`, where git
 /// writes the line BEFORE the change) gives `(s + 1, s)`. `None` on a malformed line or an
 /// overflow.
-pub(crate) fn hunk_ranges(line: &str) -> Option<((u32, u32), (u32, u32))> {
+fn hunk_ranges(line: &str) -> Option<((u32, u32), (u32, u32))> {
     let mut parts = line.strip_prefix(HUNK_MARKER)?.split_whitespace();
     let old = side_range(parts.next()?.strip_prefix('-')?)?;
     let new = side_range(parts.next()?.strip_prefix('+')?)?;

@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::batching::{hunk_ranges, is_hunk_header};
+use super::batching::new_side_hunks;
 use super::context::file_extension;
 use super::filter::content_verdict;
 use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
@@ -1560,16 +1560,6 @@ impl<'a> Search<'a> {
             anchors,
         }
     }
-}
-
-/// The new-side ranges of a diff's hunks; an empty new side (a pure deletion) is left out.
-fn new_side_hunks(diff: &str) -> Vec<(u32, u32)> {
-    diff.lines()
-        .filter(|l| is_hunk_header(l))
-        .filter_map(hunk_ranges)
-        .map(|(_, new)| new)
-        .filter(|(first, last)| first <= last)
-        .collect()
 }
 
 #[cfg(test)]
