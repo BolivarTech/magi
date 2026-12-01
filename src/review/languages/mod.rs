@@ -2614,4 +2614,53 @@ void a() {
             }
         }
     }
+
+    /// Nesting depth far past any bound on import groups: an unbounded recursion overflows the small stack below.
+    const HOSTILE_IMPORT_DEPTH: usize = 100_000;
+    /// A deliberately small stack: a bounded expansion fits, one frame per nesting level does not.
+    const SMALL_IMPORT_STACK_BYTES: usize = 256 * 1024;
+
+    /// Runs `imported_modules` of the extractor of `path` over `text` on a thread with [`SMALL_IMPORT_STACK_BYTES`]
+    /// of stack and returns its result; a stack overflow aborts the test process, which fails the test.
+    fn imports_on_small_stack(path: &'static str, text: String) -> Vec<String> {
+        std::thread::Builder::new()
+            .stack_size(SMALL_IMPORT_STACK_BYTES)
+            .spawn(move || {
+                LanguageRegistry::new()
+                    .get(path)
+                    .expect("known")
+                    .imported_modules(&text)
+            })
+            .expect("spawn")
+            .join()
+            .expect("join")
+    }
+
+    #[test]
+    fn deeply_nested_rust_use_groups_are_ignored_without_overflowing_the_stack() {
+        // C1: a hostile `use a::{{{…b…}}};` nested far past the bound must not recurse once per level (a stack
+        // overflow aborts the review); past the bound the import is ignored.
+        let open = "{".repeat(HOSTILE_IMPORT_DEPTH);
+        let close = "}".repeat(HOSTILE_IMPORT_DEPTH);
+        let text = format!("use a::{open}b{close};\n");
+        assert!(imports_on_small_stack("tests/x.rs", text).is_empty());
+        // A real nested group still expands.
+        assert_eq!(
+            imports_on_small_stack("tests/x.rs", "use a::{b::{c::{d}}};\n".to_string()),
+            vec!["a/b/c/d".to_string()]
+        );
+    }
+
+    #[test]
+    fn deeply_nested_python_import_parentheses_are_ignored_without_overflowing_the_stack() {
+        // C1: `import ((((…a…))))` nested far past the bound is ignored, never recursed once per level.
+        let open = "(".repeat(HOSTILE_IMPORT_DEPTH);
+        let close = ")".repeat(HOSTILE_IMPORT_DEPTH);
+        let text = format!("import {open}pkg{close}\n");
+        assert!(imports_on_small_stack("tests/test_x.py", text).is_empty());
+        assert_eq!(
+            imports_on_small_stack("tests/test_x.py", "import (pkg)\n".to_string()),
+            vec!["pkg".to_string()]
+        );
+    }
 }
