@@ -6962,4 +6962,520 @@ mod tests {
             "{all}"
         );
     }
+
+    // ---- Task 6: fixed notes ----
+
+    /// Mirrors `MAX_NOTES_PER_BATCH` (CP1-1). [RD-D7]
+    const MAX_NOTES_PER_BATCH_FOR_TEST: usize = 8;
+    const NO_TEST: &str = "No test associated with this unit was found in the reviewed files or at the conventional test paths.";
+    const NO_ASSERT: &str = "Tests named for this unit contain no assertion.";
+    const JUDGE: &str = "Judge whether the associated tests actually exercise this unit; report a test that asserts nothing meaningful or only exercises test doubles.";
+    const ALL_SKIPPED: &str = "Tests named for this unit are all marked skipped or disabled."; // [CP2-2-C24]
+
+    #[tokio::test]
+    async fn a_unit_with_no_test_found_gets_the_no_test_line() {
+        // T-S13 (line half), REQ-T14
+        let (_t, ws) = two_commits(&[("src/app.py", APP_V1)], &[("src/app.py", Some(APP_V2))]);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(prompts[0].contains(NO_TEST));
+        assert!(!prompts[0].contains(JUDGE));
+        // [PM-P-C16] REQ-T14: the line names the unit by its label and the file by its path.
+        let line = prompts[0]
+            .lines()
+            .find(|l| l.ends_with(NO_TEST))
+            .expect("the line");
+        assert!(
+            line.contains("src/app.py") && line.contains("parse"),
+            "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_test_left_out_for_space_gets_the_left_out_line_not_the_no_test_line() {
+        // T-S21, T-S42 (line), REQ-T14b. [PM-P-C14] Moved here from T5, over T5's own fixture: T6 listed T-S21
+        // and had no test for it.
+        let limit = runner_limit(&pool());
+        let huge = padded_test("app", "parse", lines_for(limit, 150)); // [RD2-D6] the test unit itself is huge
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", &huge)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(prompts[0].contains("Tests for this unit exist but were left out for space."));
+        assert!(
+            !prompts[0]
+                .contains("Tests for this unit exist but were left out by the test-count limit."),
+            "[CP2-6-C10] a space cut is no cap cut"
+        );
+        assert!(!prompts[0].contains(NO_TEST));
+    }
+
+    #[tokio::test]
+    async fn a_test_of_two_units_names_the_reviewing_batch_in_the_other_one() {
+        // T-S22, T-S23 (note), REQ-T09. [PM-P-C14] Moved here from T5, over T5's own fixture: T6 listed both
+        // scenarios and had no test for them.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 45);
+        let parse = python_function("parse", n);
+        let render = python_function("render", n);
+        let t_v1 = "from parse import parse\nfrom render import render\n\ndef test_api():\n    assert parse() is None\n    assert render() is None\n";
+        let t_v2 = t_v1.replace(
+            "is None\n    assert render",
+            "is None\n    assert parse() is None\n    assert render",
+        );
+        let (_t, ws) = two_commits(
+            &[
+                ("src/parse.py", &parse),
+                ("src/render.py", &render),
+                ("tests/unit/test_api.py", t_v1),
+            ],
+            &[
+                ("src/parse.py", Some(&parse.replacen("= 0", "= 1", 1))),
+                ("src/render.py", Some(&render.replacen("= 0", "= 1", 1))),
+                ("tests/unit/test_api.py", Some(&t_v2)),
+            ],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let reviewed = prompts
+            .iter()
+            .position(|p| p.contains("### tests/unit/test_api.py"))
+            .expect("reviewed");
+        let as_context = prompts
+            .iter()
+            .position(|p| p.contains("<<<context kind=test file=tests/unit/test_api.py"))
+            .expect("context");
+        let note = format!(
+            "The tests of this code are reviewed in batch {}; do not report them as missing.",
+            reviewed + 1
+        );
+        assert!(prompts[as_context].contains(&note));
+        assert!(
+            !prompts[reviewed].contains("The tests of this code are reviewed in batch"),
+            "no note where it is reviewed"
+        );
+        // [CP2-2-C10] REQ-T09, the other half: the batch reviewing the test names render's batch.
+        let code_note = format!("The code associated with these tests is reviewed in batch {}; do not report it as unseen.", as_context + 1);
+        assert!(
+            prompts[reviewed].contains(&code_note),
+            "the test side names the code's batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_unit_whose_tests_are_reviewed_in_two_other_batches_names_the_first() {
+        // [CP2-7-C3] Melchior CP2-7: with tests reviewed in two other batches the {n} of TESTS_ELSEWHERE_NOTE was
+        // unpinned. It names the first, once.
+        let limit = runner_limit(&pool());
+        let parse = python_function("parse", lines_for(limit, 45));
+        let t = padded_test("app", "parse", lines_for(limit, 60));
+        let t2 = t.replacen("is None\n", "is None  # v2\n", 1);
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", &parse),
+                ("tests/unit/test_a.py", &t),
+                ("tests/unit/test_b.py", &t),
+            ],
+            &[
+                ("src/app.py", Some(&parse.replacen("= 0", "= 1", 1))),
+                ("tests/unit/test_a.py", Some(&t2)),
+                ("tests/unit/test_b.py", Some(&t2)),
+            ],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let at = |needle: &str| {
+            prompts
+                .iter()
+                .position(|p| p.contains(needle))
+                .expect(needle)
+        };
+        let (code, a, b) = (
+            at("### src/app.py"),
+            at("### tests/unit/test_a.py"),
+            at("### tests/unit/test_b.py"),
+        );
+        assert!(code != a && code != b && a != b, "fixture: three batches");
+        let (first, second) = (a.min(b) + 1, a.max(b) + 1);
+        assert_eq!(
+            prompts[code]
+                .matches("The tests of this code are reviewed in batch")
+                .count(),
+            1,
+            "one line per unit"
+        );
+        assert!(prompts[code].contains(&format!(
+            "The tests of this code are reviewed in batch {first}; do not report them as missing."
+        )));
+        assert!(!prompts[code].contains(&format!("reviewed in batch {second};")));
+    }
+
+    #[tokio::test]
+    async fn a_range_of_only_changed_tests_gets_no_test_notes() {
+        // Review Focus 4 [PM-P-C3]: a changed test is not a «changed unit without tests». A tests-only refactor
+        // carries no fixed line at all.
+        let v2 = TEST_APP.replace("== 2", "== 2  # v2");
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V2), ("tests/unit/test_app.py", TEST_APP)],
+            &[("tests/unit/test_app.py", Some(&v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let all = prompts.concat();
+        assert!(!all.contains(NO_TEST) && !all.contains(NO_ASSERT) && !all.contains(JUDGE));
+        assert!(!all.contains("The tests of this code are reviewed in batch"));
+    }
+
+    #[tokio::test]
+    async fn an_undetermined_unit_gets_no_line() {
+        // T-S4, T-S25 line half, D3: src/app.py and lib/app.py both match tests/test_app.py, no reference.
+        let t = "def test_x():\n    assert True\n";
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", APP_V1),
+                ("lib/app.py", APP_V1),
+                ("tests/test_app.py", t),
+            ],
+            &[("src/app.py", Some(APP_V2)), ("lib/app.py", Some(APP_V2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let all = prompts.concat();
+        assert!(!all.contains(NO_TEST) && !all.contains(NO_ASSERT) && !all.contains(JUDGE));
+        // [CP2-1-C22] Undetermined is silence for every per-unit text. [CP2-6-C23] Melchior CP2-6: the comment said
+        // five and only five were asserted; the skipped, test-side and cap texts are silent too.
+        assert!(!all.contains("The tests of this code are reviewed in batch"));
+        assert!(!all.contains("Tests for this unit exist but were left out for space."));
+        assert!(
+            !all.contains("Tests for this unit exist but were left out by the test-count limit.")
+        );
+        assert!(!all.contains("Tests named for this unit are all marked skipped or disabled."));
+        assert!(!all.contains("The code associated with these tests is reviewed in batch"));
+        // [CP2-1-C22] And the ambiguous path sends no test context to either unit (no companion either).
+        assert!(!all.contains("<<<context kind=test file=tests/test_app.py"));
+    }
+
+    #[tokio::test]
+    async fn a_test_without_assertions_gets_its_line_and_a_real_test_gets_the_judge_instruction() {
+        // T-S38 (line), T-S40, REQ-T16b, T16c
+        let no_assert = "from app import parse\n\ndef test_parse():\n    parse()\n";
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", APP_V1),
+                ("tests/unit/test_app.py", no_assert),
+            ],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, p1) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(p1[0].contains(NO_ASSERT) && !p1[0].contains(NO_TEST) && !p1[0].contains(JUDGE));
+        let (_t2, ws2) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", TEST_APP)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, p2) = review_recording(&ws2, ReviewInput::Commit(None), pool()).await;
+        assert!(p2[0].contains(JUDGE) && !p2[0].contains(NO_ASSERT));
+    }
+
+    #[tokio::test]
+    async fn a_pair_split_across_batches_names_the_other_batch_from_one() {
+        // T-S6: code and test do not fit together; each prompt names the other's batch.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 60);
+        let code = python_function("parse", n);
+        let t_v1 = format!(
+            "from app import parse\n\ndef test_parse():\n    assert parse() is None\n{}",
+            python_function("pad", lines_for(limit, 20)) /* [RD-D8] the rewritten hunk shows each line twice */
+        );
+        let t_v2 = t_v1.replace(" = ", " =  "); // [RD-D8] every body line changes: the test hunk is large
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &code), ("tests/unit/test_app.py", &t_v1)],
+            &[
+                ("src/app.py", Some(&code.replacen("= 0", "= 1", 1))),
+                ("tests/unit/test_app.py", Some(&t_v2)),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(run.is_ok() || !matches!(run, Err(ReviewError::TooLargeForBatch { .. })));
+        let code_b = prompts
+            .iter()
+            .position(|p| p.contains("### src/app.py"))
+            .expect("code");
+        let test_b = prompts
+            .iter()
+            .position(|p| p.contains("### tests/unit/test_app.py"))
+            .expect("test");
+        assert_ne!(code_b, test_b);
+        let note = |n: usize| {
+            format!(
+                "The tests of this code are reviewed in batch {n}; do not report them as missing."
+            )
+        };
+        assert!(prompts[code_b].contains(&note(test_b + 1)));
+        // [CP2-2-C20] Melchior CP2-2: the comment above says «each prompt names the other's batch» and only the code
+        // side was asserted. [CP2-2-C10] The test side, with its own text:
+        let code_note = |n: usize| {
+            format!("The code associated with these tests is reviewed in batch {n}; do not report it as unseen.")
+        };
+        assert!(prompts[test_b].contains(&code_note(code_b + 1)));
+    }
+
+    #[tokio::test]
+    async fn a_unit_with_some_tests_past_the_cap_gets_the_left_out_line() {
+        // [CP2-2-C8] Caspar CP2-2: a unit with three tests sent and one cut by MAX_TESTS_PER_UNIT (T-S19, T-S30) must
+        // get REQ-T14b, and one whose tests were all sent must not (`reserved_tests_arrive…`, T5). Only the shared
+        // selection result tells them apart; placement and the association alone do not.
+        let tests = "from app import parse\n\ndef test_u1():\n    assert parse()\n\ndef test_u2():\n    assert parse()\n\ndef test_u3():\n    assert parse()\n\ndef test_u4():\n    assert parse()\n";
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", tests)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(
+            prompts[0].matches(TEST_FRAME).count(),
+            3,
+            "fixture: three sent, one cut by the cap"
+        );
+        // [CP2-6-C10] U20: a cap cut gets the cap text, never «for space».
+        assert!(prompts[0]
+            .contains("Tests for this unit exist but were left out by the test-count limit."));
+        assert!(!prompts[0].contains("Tests for this unit exist but were left out for space."));
+        assert!(
+            prompts[0].contains(JUDGE),
+            "the sent tests are still judged"
+        );
+        assert!(!prompts[0].contains(NO_TEST));
+    }
+
+    #[tokio::test]
+    async fn both_units_of_a_capped_shared_test_get_the_capped_line() {
+        // [CP2-8-C6] Melchior CP2-8: `left_out` names one unit per test (first encounter). `test_both` is the costliest
+        // test of both `parse` and `render`, so it falls past both windows; both units must say so.
+        let code = format!(
+            "{}\n{}",
+            python_function("parse", 2),
+            python_function("render", 2)
+        );
+        let code_v2 = code.replace("= 0", "= 1");
+        let mut tests = String::from("from app import parse, render\n\n");
+        for f in ["parse", "render"] {
+            for i in 1..=3 {
+                tests.push_str(&format!("def test_{f}{i}():\n    assert {f}() is None\n\n"));
+            }
+        }
+        tests.push_str(
+            "def test_both():\n    assert parse() is None\n    assert render() is None\n",
+        );
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &code), ("tests/unit/test_app.py", &tests)],
+            &[("src/app.py", Some(&code_v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        assert_eq!(
+            prompts[0]
+                .matches("Tests for this unit exist but were left out by the test-count limit.")
+                .count(),
+            2,
+            "one line per unit"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_secret_shaped_unit_name_gets_no_line_and_a_long_one_is_cut() {
+        // T-S29, [PM-C7]
+        let secret_name = "sk_live_AAAAAAAAAAAAAAAAAAAAAAAA"; // allow-secret-scan
+        let v1 = format!("def {secret_name}():\n    return 1\n");
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &v1)],
+            &[("src/app.py", Some(&v1.replace("1\n", "2\n")))],
+        );
+        let (_, p) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(!p[0].contains(secret_name));
+        // [CP2-1-C22] Not a line with the label masked: no line at all for that unit (the fixture has one unit).
+        assert!(
+            !p[0].contains(NO_TEST),
+            "a secret-shaped label leaves its unit without a line"
+        );
+        let long = "x".repeat(600);
+        let v1 = format!("def {long}():\n    return 1\n");
+        let (_t2, ws2) = two_commits(
+            &[("src/app.py", &v1)],
+            &[("src/app.py", Some(&v1.replace("1\n", "2\n")))],
+        );
+        let (_, p2) = review_recording(&ws2, ReviewInput::Commit(None), pool()).await;
+        let line = p2[0]
+            .lines()
+            .find(|l| l.ends_with(NO_TEST))
+            .expect("the line");
+        assert!(
+            line.chars().count() < 300,
+            "label cut to MAX_NOTE_LABEL_CHARS"
+        );
+    }
+
+    #[tokio::test]
+    async fn notes_past_the_cap_collapse_into_one_count_line() {
+        // T-S28, T-S34, REQ-T08b
+        let k = MAX_NOTES_PER_BATCH_FOR_TEST + 5;
+        let v1: String = (0..k)
+            .map(|i| format!("def f{i:03}():\n    return 1\n\n"))
+            .collect();
+        let v2 = v1.replace("return 1", "return 2");
+        let (_t, ws) = two_commits(&[("src/app.py", &v1)], &[("src/app.py", Some(&v2))]);
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(!matches!(run, Err(ReviewError::TooLargeForBatch { .. })));
+        let all = prompts.concat();
+        assert_eq!(all.matches(NO_TEST).count(), MAX_NOTES_PER_BATCH_FOR_TEST);
+        assert!(all.contains("Notes for 5 more units were left out for space."));
+    }
+
+    #[tokio::test]
+    async fn a_whole_file_review_gets_no_test_notes() {
+        // D7
+        let (_t, ws) = two_commits(&[("src/app.py", APP_V1)], &[("src/app.py", Some(APP_V2))]);
+        let (_, prompts) =
+            review_recording(&ws, ReviewInput::File("src/app.py".into()), pool()).await;
+        assert!(!prompts.concat().contains(NO_TEST));
+    }
+
+    #[tokio::test]
+    async fn a_whole_file_review_is_packed_without_the_notes_reserve() {
+        // [CP2-2-C25] U-b, wiring half: `plan_limit` is what the File mode plans with. A file of two functions that
+        // fill one batch to within the reserve of its limit (~97 %; the dry run measures the size, PM-P-3) is one
+        // batch; taking the reserve off in this mode too would split it. Passes in Red by design (declared): in Red
+        // no reserve is taken off anywhere; its red is mutation (q), which the dry run confirms on this fixture.
+        let limit = runner_limit(&pool());
+        // [RD3-D5] Measured in the third dry run: two `lines_for(limit, 48)` functions render at ~117 % (lines_for
+        // targets the unit cost; the whole file is rendered with line numbers), so they were two batches with or
+        // without the reserve and the test failed in Red. The file is one batch up to `lines_for(limit, 41)` each and
+        // two from 36 on when the reserve (~14 % of the limit) is taken off: 39 sits in the middle of that window.
+        let text = format!(
+            "{}{}",
+            python_function("fa", lines_for(limit, 39)),
+            python_function("fb", lines_for(limit, 39))
+        );
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &text)],
+            &[("src/app.py", Some(&text.replacen("= 0", "= 1", 1)))],
+        );
+        let (run, prompts) =
+            review_recording(&ws, ReviewInput::File("src/app.py".into()), pool()).await;
+        assert!(
+            !matches!(run, Err(ReviewError::TooLargeForBatch { .. })),
+            "{:?}",
+            run.as_ref().err()
+        );
+        assert_eq!(
+            prompts.len(),
+            1,
+            "the whole file keeps the room of the notes reserve"
+        );
+    }
+
+    #[tokio::test]
+    async fn tests_all_marked_skipped_get_their_own_line() {
+        // [CP2-2-C24] T-S44 (line half), REQ-T16d. Fails in Red by assertion (no fixed line reaches the prompt).
+        let skipped = "import pytest\nfrom app import parse\n\n@pytest.mark.skip\ndef test_parse():\n    assert parse() == 2\n";
+        let (_t, ws) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", skipped)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, p1) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            p1[0].contains(ALL_SKIPPED),
+            "the unit's tests are all marked"
+        );
+        assert!(!p1[0].contains(NO_TEST) && !p1[0].contains(JUDGE));
+        assert!(
+            p1[0].contains("@pytest.mark.skip"),
+            "the marked test travels with its text (REQ-T16c 2)"
+        );
+        // A second, unmarked test with an assertion: the unit is tested, the line goes away.
+        let both = format!("{skipped}\ndef test_more():\n    assert parse() == 2\n");
+        let (_t2, ws2) = two_commits(
+            &[("src/app.py", APP_V1), ("tests/unit/test_app.py", &both)],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, p2) = review_recording(&ws2, ReviewInput::Commit(None), pool()).await;
+        assert!(!p2[0].contains(ALL_SKIPPED) && p2[0].contains(JUDGE));
+        // The mark inside a comment does not count.
+        let commented = skipped.replace("@pytest.mark.skip", "# @pytest.mark.skip");
+        let (_t3, ws3) = two_commits(
+            &[
+                ("src/app.py", APP_V1),
+                ("tests/unit/test_app.py", &commented),
+            ],
+            &[("src/app.py", Some(APP_V2))],
+        );
+        let (_, p3) = review_recording(&ws3, ReviewInput::Commit(None), pool()).await;
+        assert!(!p3[0].contains(ALL_SKIPPED) && p3[0].contains(JUDGE));
+    }
+
+    #[tokio::test]
+    async fn every_prompt_with_notes_stays_within_the_batch_limit() {
+        // REQ-T08b: the notes reserve is charged once; no prompt passes the limit.
+        let k = MAX_NOTES_PER_BATCH_FOR_TEST + 5;
+        let v1: String = (0..k)
+            .map(|i| format!("def f{i:03}():\n    return 1\n\n"))
+            .collect();
+        let v2 = v1.replace("return 1", "return 2");
+        let (_t, ws) = two_commits(&[("src/app.py", &v1)], &[("src/app.py", Some(&v2))]);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        let cap = runner_limit(&pool())
+            + magi_rs::review::window::estimate_tokens(
+                magi_rs::review::batching::LINE_NUMBER_LEGEND,
+            );
+        for p in &prompts {
+            assert!(magi_rs::review::window::estimate_tokens(p) <= cap);
+        }
+    }
+
+    #[tokio::test]
+    async fn notes_on_full_batches_stay_within_the_batch_limit() {
+        // REQ-T08b, T-S28. [PM-P-C18] The test above reviews a few tiny functions: its batch is far from the
+        // limit, so it stays green with NO reserve at all. Here every batch is packed to the limit with many
+        // small untested units (one file each, ~1 % of the limit, long names: [RD3-D8]), so the notes only fit if their reserve was
+        // taken off the planner's limit.
+        // [RD3-D8] Measured in the third dry run: with 60 units of ~4 % and short names, the eight notes (~270 tokens)
+        // fit in the slack the packer leaves at the end of each batch, so mutations (b) and (r) stayed green. Units of
+        // ~1 % with ~100-character paths and names make the notes (~600 tokens) larger than any item, so they only fit
+        // through the reserve: with it every prompt is at most 14 332 tokens (cap 16 384); without it, 16 752 (red).
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 1);
+        let long = "x".repeat(100);
+        let mut before: Vec<(String, String)> = Vec::new();
+        let mut after: Vec<(String, String)> = Vec::new();
+        for i in 0..90 {
+            let f = python_function(&format!("f_{long}_{i:03}"), n);
+            before.push((format!("src/m_{long}_{i:03}.py"), f.clone()));
+            after.push((
+                format!("src/m_{long}_{i:03}.py"),
+                f.replacen("= 0", "= 1", 1),
+            ));
+        }
+        let b: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let a: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|(p, c)| (p.as_str(), Some(c.as_str())))
+            .collect();
+        let (_t, ws) = two_commits(&b, &a);
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(
+            !matches!(run, Err(ReviewError::TooLargeForBatch { .. })),
+            "{:?}",
+            run.as_ref().err()
+        );
+        assert!(prompts.len() >= 2, "fixture: several full batches");
+        assert!(
+            prompts[0].matches(NO_TEST).count() == MAX_NOTES_PER_BATCH_FOR_TEST,
+            "fixture: the cap is reached"
+        );
+        let cap = limit
+            + magi_rs::review::window::estimate_tokens(
+                magi_rs::review::batching::LINE_NUMBER_LEGEND,
+            );
+        for p in &prompts {
+            assert!(magi_rs::review::window::estimate_tokens(p) <= cap);
+        }
+    }
 }
