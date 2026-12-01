@@ -38,7 +38,7 @@
 //! the closure is asked, since the whole-file split decision and the packer both ask it; and its
 //! text, built outside this module, must pass [`find_secret`] before it joins a prompt.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::review::context::detect_language;
 use crate::review::error::ReviewError;
@@ -47,7 +47,7 @@ use crate::review::input::ReviewFile;
 use crate::review::languages::{ChangedLines, LanguageExtractor, LanguageRegistry, SemanticUnit};
 use crate::review::secrets::{display_path, find_secret};
 use crate::review::source::ContentSource;
-use crate::review::test_assoc::TestAssociation;
+use crate::review::test_assoc::{TestAssociation, UnitKey};
 use crate::review::window::{batch_limit_tokens, estimate_tokens, PoolWindow};
 
 /// The language name [`detect_language`] gives a file it does not recognise.
@@ -749,7 +749,68 @@ pub fn plan_batches_with(
     limit_tokens: usize,
     companion: &dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
 ) -> Result<Vec<ReviewBatch>, ReviewError> {
-    let mut packer = Packer::new(limit_tokens, companion);
+    plan_batches_grouped(
+        files,
+        source,
+        registry,
+        limit_tokens,
+        companion,
+        &TestAssociation::empty(),
+    )
+}
+
+/// Like `plan_batches_with`, with each changed test item moved right after the first item of the
+/// unit `tests` anchors it to (REQ-T06). With no anchor anywhere, the item order and the batches
+/// are exactly `plan_batches_with`'s (REQ-T06b). Packing, companions and errors are unchanged.
+///
+/// Two passes (DD1): every item of every file is built first, in range order; then each changed
+/// test item asks its anchor with its new-side range ([`TestAssociation::anchor_of`]) and is moved
+/// behind the anchor unit's item, found by the unit-to-item rule: the first item, in item order,
+/// on the unit's file and side whose lines intersect the unit. A move goes either way: a test that
+/// precedes its code in range order still joins it. An item that is itself an anchor is never
+/// moved, and an item is never moved behind itself.
+///
+/// A test is moved only while its anchor item, the tests already moved to it and itself fit an
+/// EMPTY batch under the packer's own rule (`fits_empty`), taken in the order of
+/// [`TestAssociation::tests_of`]; a test that would not fit stays where it is today (REQ-T07). The
+/// anchor and its moved tests reach the packer as one indivisible group: when the group does not
+/// fit what is left of the open batch, that batch is closed and the group opens the next one, so a
+/// pair that fits a batch is never cut at a batch boundary. The packer learns nothing about tests:
+/// it only receives groups of items to keep together, and test companions are opaque
+/// `(key, tokens)` pairs to it.
+///
+/// `companion` is asked once per item to plan and pack it (the grouping check and the packer read
+/// the same answer), plus the sizing call of a whole file's items (`Fit::alone`), as in
+/// [`plan_batches_with`].
+///
+/// O(n log n) in items plus O(bytes) for rendering and the egress scan; each changed test item's
+/// anchor lookup costs O(log t + k) and the unit-to-item rule scans the items of one file.
+///
+/// # Arguments
+///
+/// * `files` - The files to review, in review order.
+/// * `source` - The single content source of the review (the one the filters read).
+/// * `registry` - The language extractors, to split a whole file that does not fit.
+/// * `limit_tokens` - The per-batch limit in tokens.
+/// * `companion` - What an item drags into its batch, as `(key, tokens)` pairs, possibly none.
+/// * `tests` - The review's association of changed units with their tests.
+///
+/// # Returns
+///
+/// The batches, numbered from 0, never empty.
+///
+/// # Errors
+///
+/// As [`plan_batches_with`]. Grouping never adds an error of its own.
+pub fn plan_batches_grouped(
+    files: &[ReviewFile],
+    source: &dyn ContentSource,
+    registry: &LanguageRegistry,
+    limit_tokens: usize,
+    companion: &dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
+    tests: &TestAssociation,
+) -> Result<Vec<ReviewBatch>, ReviewError> {
+    let mut slots = Vec::new();
     for file in files {
         let header = file_header(&file.path);
         let header_tokens = estimate_tokens(&header);
@@ -774,28 +835,186 @@ pub fn plan_batches_with(
         scan(&file.path, &file.path)?;
         scan(&file.path, &header)?;
         for item in items {
-            packer.add(item, header_tokens)?;
+            scan(item.file(), item.text())?;
+            // MAGI FIX (T3.7): the limit measures the numbered text, which is what the trio receives.
+            let tokens = item.rendered_tokens();
+            let companions = companion(&item)?;
+            slots.push(Slot {
+                item,
+                tokens,
+                header_tokens,
+                companions,
+            });
         }
+    }
+    let groups = group_order(&slots, tests, limit_tokens);
+    let mut taken: Vec<Option<Slot>> = slots.into_iter().map(Some).collect();
+    let mut packer = Packer::new(limit_tokens);
+    for group in groups {
+        let group: Vec<Slot> = group
+            .into_iter()
+            .filter_map(|i| taken.get_mut(i).and_then(Option::take))
+            .collect();
+        packer.add(group)?;
     }
     packer.finish()
 }
 
-/// Like [`plan_batches_with`], with each changed test item moved right after the first item of
-/// the unit `tests` anchors it to (REQ-T06). Not implemented yet.
-///
-/// # Errors
-///
-/// As [`plan_batches_with`].
-pub fn plan_batches_grouped(
-    files: &[ReviewFile],
-    source: &dyn ContentSource,
-    registry: &LanguageRegistry,
-    limit_tokens: usize,
-    companion: &dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
-    tests: &TestAssociation,
-) -> Result<Vec<ReviewBatch>, ReviewError> {
-    let _ = (files, source, registry, limit_tokens, companion, tests);
-    todo!()
+/// One planned item with what the packer charges for it, each computed once: its rendered tokens,
+/// its file's header tokens and its companions.
+struct Slot {
+    item: BatchItem,
+    tokens: usize,
+    header_tokens: usize,
+    companions: Vec<Companion>,
+}
+
+/// The tokens `slots` take in an empty batch: their rendered tokens, each distinct file's header
+/// once and each distinct companion key once. The packer's single empty-batch rule.
+/// O(slots + companions).
+fn empty_batch_tokens(slots: &[&Slot]) -> usize {
+    added_tokens(slots, &HashSet::new(), &HashSet::new())
+}
+
+/// The tokens `slots` add to a batch that already holds the headers of `files` and the
+/// companions of `keys`: their rendered tokens, the header of each distinct file not in `files`
+/// and each distinct companion key not in `keys`. O(slots + companions).
+fn added_tokens(slots: &[&Slot], files: &HashSet<String>, keys: &HashSet<String>) -> usize {
+    let mut new_files: HashSet<&str> = HashSet::new();
+    let mut new_keys: HashSet<&str> = HashSet::new();
+    let mut total = 0usize;
+    for slot in slots {
+        total = total.saturating_add(slot.tokens);
+        let file = slot.item.file();
+        if !files.contains(file) && new_files.insert(file) {
+            total = total.saturating_add(slot.header_tokens);
+        }
+        for (key, tokens) in &slot.companions {
+            if !keys.contains(key) && new_keys.insert(key.as_str()) {
+                total = total.saturating_add(*tokens);
+            }
+        }
+    }
+    total
+}
+
+/// Whether `slots` fit an empty batch of `limit` tokens ([`empty_batch_tokens`]).
+fn fits_empty(slots: &[&Slot], limit: usize) -> bool {
+    empty_batch_tokens(slots) <= limit
+}
+
+/// The new-side `(first, last)` lines of an item: a hunk's new side (empty for a pure deletion),
+/// a unit's lines, or a whole file's `1..=lines`.
+fn new_range(item: &BatchItem) -> (u32, u32) {
+    match item {
+        BatchItem::Hunk {
+            first_line,
+            last_line,
+            ..
+        }
+        | BatchItem::Unit {
+            first_line,
+            last_line,
+            ..
+        } => (*first_line, *last_line),
+        BatchItem::WholeFile { lines, .. } => (1, *lines),
+    }
+}
+
+/// The `(first, last)` lines of an item on one side; only a hunk has an old side.
+fn item_side_range(item: &BatchItem, old_side: bool) -> Option<(u32, u32)> {
+    match item {
+        BatchItem::Hunk {
+            old_first_line,
+            old_last_line,
+            ..
+        } if old_side => Some((*old_first_line, *old_last_line)),
+        _ if old_side => None,
+        _ => Some(new_range(item)),
+    }
+}
+
+/// Whether two non-empty `(first, last)` ranges share a line.
+fn intersects(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0 <= a.1 && b.0 <= b.1 && a.0 <= b.1 && b.0 <= a.1
+}
+
+/// The unit-to-item rule: the first item, in item order, on `unit`'s file and side whose lines
+/// intersect it; `None` when no item does. `by_file` lists each file's item positions in order.
+fn unit_item(
+    slots: &[Slot],
+    by_file: &BTreeMap<&str, Vec<usize>>,
+    unit: &UnitKey,
+) -> Option<usize> {
+    by_file.get(unit.file.as_str())?.iter().copied().find(|&i| {
+        slots
+            .get(i)
+            .and_then(|s| item_side_range(&s.item, unit.old_side))
+            .is_some_and(|r| intersects(r, unit.lines))
+    })
+}
+
+/// The order the packer receives the items in, as groups of positions in `slots`: each anchor item
+/// followed by the changed test items moved to it, every other item alone, in range order. With no
+/// anchor, one group per item in range order (REQ-T06b). O(n log n) in items.
+fn group_order(slots: &[Slot], tests: &TestAssociation, limit: usize) -> Vec<Vec<usize>> {
+    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, slot) in slots.iter().enumerate() {
+        by_file.entry(slot.item.file()).or_default().push(i);
+    }
+    // Each test item's anchor item and anchor unit, never the item itself.
+    let mut wanted: Vec<(usize, usize, &UnitKey)> = Vec::new();
+    for (i, slot) in slots.iter().enumerate() {
+        let Some(unit) = tests.anchor_of(slot.item.file(), new_range(&slot.item)) else {
+            continue;
+        };
+        if let Some(j) = unit_item(slots, &by_file, unit).filter(|&j| j != i) {
+            wanted.push((i, j, unit));
+        }
+    }
+    // An anchor item is never moved itself.
+    let anchors: BTreeSet<usize> = wanted.iter().map(|&(_, j, _)| j).collect();
+    wanted.retain(|(i, _, _)| !anchors.contains(i));
+    // Per anchor, its candidates in the order of `tests_of`, then in item order.
+    let mut per_anchor: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for &(i, j, unit) in &wanted {
+        let rank = slots
+            .get(i)
+            .map_or(usize::MAX, |s| test_rank(tests, unit, &s.item));
+        per_anchor.entry(j).or_default().push((rank, i));
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut moved: BTreeSet<usize> = BTreeSet::new();
+    for (j, mut candidates) in per_anchor {
+        candidates.sort_unstable();
+        let mut group = vec![j];
+        for (_, i) in candidates {
+            let mut trial: Vec<&Slot> = group.iter().filter_map(|&k| slots.get(k)).collect();
+            trial.extend(slots.get(i));
+            if fits_empty(&trial, limit) {
+                group.push(i);
+                moved.insert(i);
+            }
+        }
+        groups.insert(j, group);
+    }
+    (0..slots.len())
+        .filter(|i| !moved.contains(i))
+        .map(|i| groups.remove(&i).unwrap_or_else(|| vec![i]))
+        .collect()
+}
+
+/// The position, in `tests.tests_of(unit)`, of the first changed new-side test of `item`'s file
+/// whose lines intersect the item; `usize::MAX` when none does.
+fn test_rank(tests: &TestAssociation, unit: &UnitKey, item: &BatchItem) -> usize {
+    let range = new_range(item);
+    tests
+        .tests_of(unit)
+        .iter()
+        .position(|t| {
+            t.changed && !t.old_side && t.file == item.file() && intersects(t.lines, range)
+        })
+        .unwrap_or(usize::MAX)
 }
 
 /// Fails with [`ReviewError::EgressSecret`] when `text`, about to leave in a batch, holds a
@@ -1010,9 +1229,8 @@ fn whole_file_items(
 }
 
 /// The greedy packer: the open batch, the finished ones, and what the open batch already holds.
-struct Packer<'c> {
+struct Packer {
     limit: usize,
-    companion: &'c dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
     done: Vec<ReviewBatch>,
     items: Vec<BatchItem>,
     tokens: usize,
@@ -1021,15 +1239,11 @@ struct Packer<'c> {
     keys: HashSet<String>,
 }
 
-impl<'c> Packer<'c> {
+impl Packer {
     /// An empty packer for batches of at most `limit` tokens.
-    fn new(
-        limit: usize,
-        companion: &'c dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
-    ) -> Self {
+    fn new(limit: usize) -> Self {
         Self {
             limit,
-            companion,
             done: Vec::new(),
             items: Vec::new(),
             tokens: 0,
@@ -1039,44 +1253,45 @@ impl<'c> Packer<'c> {
         }
     }
 
-    /// Scans `item` and adds it to the open batch, or to a new one when it does not fit.
+    /// Adds `group` to the open batch, or, when the whole group does not fit what is left of it,
+    /// closes that batch and opens the next one with the group: a group is never cut at a batch
+    /// boundary. A group of one is a single item, packed as before grouping existed. Its items were
+    /// scanned when they were planned.
     ///
     /// # Errors
     ///
-    /// [`ReviewError::EgressSecret`], [`ReviewError::TooLargeForBatch`], or the companion's.
-    fn add(&mut self, item: BatchItem, header_tokens: usize) -> Result<(), ReviewError> {
-        scan(item.file(), item.text())?;
-        // MAGI FIX (T3.7): the limit measures the numbered text, which is what the trio receives.
-        let item_tokens = item.rendered_tokens();
-        let companions = (self.companion)(&item)?;
-        let alone = item_tokens
-            .saturating_add(header_tokens)
-            .saturating_add(new_companion_tokens(&companions, &HashSet::new()));
+    /// [`ReviewError::TooLargeForBatch`] when the group does not fit an empty batch (naming its
+    /// first item); an empty group adds nothing.
+    fn add(&mut self, group: Vec<Slot>) -> Result<(), ReviewError> {
+        let Some(first) = group.first() else {
+            return Ok(());
+        };
+        let refs: Vec<&Slot> = group.iter().collect();
+        let alone = empty_batch_tokens(&refs);
         if alone > self.limit {
             return Err(ReviewError::TooLargeForBatch {
-                what: item.describe(),
+                what: first.item.describe(),
                 tokens: alone,
                 limit: self.limit,
             });
         }
-        let new_file = !self.files.contains(item.file());
-        let need = item_tokens
-            .saturating_add(if new_file { header_tokens } else { 0 })
-            .saturating_add(new_companion_tokens(&companions, &self.keys));
+        let need = added_tokens(&refs, &self.files, &self.keys);
         let used = self.tokens.saturating_add(self.companion_tokens);
         if used.saturating_add(need) > self.limit {
             self.close();
         }
-        if self.files.insert(item.file().to_string()) {
-            self.tokens = self.tokens.saturating_add(header_tokens);
-        }
-        for (key, tokens) in companions {
-            if self.keys.insert(key) {
-                self.companion_tokens = self.companion_tokens.saturating_add(tokens);
+        for slot in group {
+            if self.files.insert(slot.item.file().to_string()) {
+                self.tokens = self.tokens.saturating_add(slot.header_tokens);
             }
+            for (key, tokens) in slot.companions {
+                if self.keys.insert(key) {
+                    self.companion_tokens = self.companion_tokens.saturating_add(tokens);
+                }
+            }
+            self.tokens = self.tokens.saturating_add(slot.tokens);
+            self.items.push(slot.item);
         }
-        self.tokens = self.tokens.saturating_add(item_tokens);
-        self.items.push(item);
         Ok(())
     }
 

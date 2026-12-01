@@ -19,8 +19,9 @@ use magi_core::reporting::MagiReport;
 use sha2::{Digest, Sha256};
 
 use super::batching::{
-    file_header, plan_batches, plan_batches_with, prompt_limit_tokens, BatchItem, BodyLine,
-    Companion, HunkChange, HunkLine, HunkLines, ReviewBatch, LINE_NUMBER_LEGEND,
+    file_header, new_side_hunks, plan_batches, plan_batches_grouped, prompt_limit_tokens,
+    BatchItem, BodyLine, Companion, HunkChange, HunkLine, HunkLines, ReviewBatch,
+    LINE_NUMBER_LEGEND,
 };
 use super::clock::{batch_wall_clock_secs, pre_budget};
 use super::consolidate::{
@@ -33,13 +34,18 @@ use super::index::{LexicalIndex, Reviewed};
 use super::input::{
     ensure_diff_current, renamed_from, resolve_input, ReviewFile, ReviewInput, SourceKind,
 };
-use super::languages::LanguageRegistry;
+use super::languages::{
+    ChangedLines, LanguageExtractor, LanguageRegistry, SemanticUnit, TestPathRole, UnitKind,
+};
 use super::rag::{dedup_key, item_cost, Assembled, ContextItem, ContextKind, DedupKey};
 use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
-use super::source::{CachedSource, ContentSource, GitCommand, RevisionSource, WorktreeSource};
+use super::source::{
+    is_never_reviewed, CachedSource, ContentSource, GitCommand, RevisionSource, WorktreeSource,
+};
+use super::test_assoc::{TestAssociation, UnitKey};
 use super::validate::validate_batch;
 use super::window::estimate_tokens;
 use super::window::{pool_window, PoolWindow};
@@ -985,18 +991,33 @@ fn filter_and_plan_with(
     // With RAG the lexical index is built first: binding the context source to the review needs
     // it, and planning charges each item's containing unit (`companion`) against the limit less
     // the context heading, so a batch is planned with its units already counted.
+    // With RAG the changed units are associated with their tests once per review (DD3), from the
+    // same index and source, and the planner keeps each changed test next to its code (REQ-T06).
     let (index, planned) = match rag {
         Some(rag) => {
             let index = build_index(&filtered.kept, source, registry)?;
+            let units = changed_units(&filtered.kept, source, registry)?;
+            let readable = |path: &str| {
+                !is_never_reviewed(path) && !is_ignored(path) && find_secret(path).is_none()
+            };
+            let tests = TestAssociation::associate(
+                &filtered.kept,
+                &units,
+                &index,
+                source,
+                registry,
+                &readable,
+            );
             let planned = {
                 let bound = bind(rag, &index, source);
                 let rag = bound.as_deref().unwrap_or(rag);
-                plan_batches_with(
+                plan_batches_grouped(
                     &filtered.kept,
                     source,
                     registry,
                     limit.saturating_sub(estimate_tokens(CONTEXT_HEADING)),
                     &|item| rag.companion(item),
+                    &tests,
                 )
             };
             (Some(index), planned)
@@ -1012,6 +1033,76 @@ fn filter_and_plan_with(
         batches,
         index,
     })
+}
+
+/// The changed units of a review, in range order and, within a file, by line, without duplicates:
+/// what [`TestAssociation::associate`] associates with tests (the rule `changed_units` of the
+/// plan). For each file with an extractor whose path is production code ([`TestPathRole::Code`]),
+/// the units of its extractor that are neither a `TopLevel` filler nor a test unit:
+///
+/// * a file reviewed whole: every unit of its new text, on the new side;
+/// * a file with a diff that still exists: the units its hunks' new-side lines touch, on the new
+///   side (a pure deletion inside the file adds no unit: what was removed has no test to
+///   associate);
+/// * a deleted file: every unit of its old text, on the old side;
+/// * a renamed file: under its new path.
+///
+/// O(bytes of the code files) for the extraction.
+///
+/// # Errors
+///
+/// The read errors of `source`: an `Err` reading a range file fails the review as it does today,
+/// never an empty list derived in silence.
+fn changed_units(
+    files: &[ReviewFile],
+    source: &dyn ContentSource,
+    registry: &LanguageRegistry,
+) -> Result<Vec<UnitKey>, ReviewError> {
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    let mut seen: BTreeSet<UnitKey> = BTreeSet::new();
+    let mut units = Vec::new();
+    for file in files {
+        let Some(extractor) = registry.get(&file.path) else {
+            continue;
+        };
+        if extractor.test_path_role(&file.path) != TestPathRole::Code {
+            continue;
+        }
+        let new = source.read(&file.path)?.map(text);
+        let (found, old_side) = match (&file.diff, new) {
+            (None, Some(new)) => (
+                extractor.extract_units(&new, &file.path, ChangedLines::All),
+                false,
+            ),
+            (Some(diff), Some(new)) => {
+                let lines: HashSet<u32> = new_side_hunks(diff)
+                    .into_iter()
+                    .flat_map(|(first, last)| first..=last)
+                    .collect();
+                (extractor.extract_units(&new, &file.path, &lines), false)
+            }
+            (Some(_), None) => match source.read_old(&old_path(file))? {
+                Some(old) => (
+                    extractor.extract_units(&text(old), &file.path, ChangedLines::All),
+                    true,
+                ),
+                None => continue,
+            },
+            (None, None) => continue,
+        };
+        let mut keys: Vec<UnitKey> = found
+            .iter()
+            .filter(|u: &&SemanticUnit| u.kind != UnitKind::TopLevel && !extractor.is_test_unit(u))
+            .map(|u| UnitKey {
+                file: file.path.clone(),
+                lines: (u.start_line, u.end_line),
+                old_side,
+            })
+            .collect();
+        keys.sort();
+        units.extend(keys.into_iter().filter(|k| seen.insert(k.clone())));
+    }
+    Ok(units)
 }
 
 /// `e` with a `NothingToReview` naming what the filter left out (`filtered`) first, then each
