@@ -541,7 +541,48 @@ impl MarkRuns {
 }
 
 /// The named units of one side of a file, with [`narrowest_by_line`] over them.
-type NamedUnits = (Vec<SemanticUnit>, Vec<Option<u32>>);
+type NamedUnits = (Vec<SemanticUnit>, Vec<Option<u32>>, Vec<ImplNames>);
+
+/// The lines of an `impl` block of a file and the names it answers to ([`impl_names`]).
+type ImplNames = ((u32, u32), Vec<String>);
+
+/// Each `impl` block of `text` with its names: its type's name, then the names of its methods
+/// (the functions [`LanguageExtractor::split_block`] cuts from it), each once, in that order. An
+/// `impl` is no definition of its own ([`definition_units`] leaves it out), so its first line holds
+/// no named unit; a test reaches it by calling one of its methods or its type. O(bytes of `text`)
+/// for the extraction plus the bytes of the impl blocks for their split.
+fn impl_names(extractor: &ExtractorKind, file: &str, text: &str) -> Vec<ImplNames> {
+    extractor
+        .extract_units(text, file, ChangedLines::All)
+        .into_iter()
+        .filter(|unit| unit.kind == UnitKind::Impl)
+        .map(|unit| {
+            let mut names: Vec<String> = Vec::new();
+            let methods = extractor
+                .split_block(&unit)
+                .into_iter()
+                .filter(|piece| matches!(piece.kind, UnitKind::Function | UnitKind::Method))
+                .map(|piece| piece.name);
+            for name in std::iter::once(unit.name.clone()).chain(methods) {
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            ((unit.start_line, unit.end_line), names)
+        })
+        .collect()
+}
+
+/// The named units of `text` ([`definition_units`]), their narrowest by line, and its `impl` blocks
+/// with their names ([`impl_names`]); all empty when there is no text. O(bytes of `text`).
+fn named(extractor: &ExtractorKind, file: &str, text: Option<&str>) -> NamedUnits {
+    let Some(text) = text else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let units = definition_units(extractor, file, text);
+    let by_line = narrowest_by_line(&units);
+    (units, by_line, impl_names(extractor, file, text))
+}
 
 /// For each line (1-based, at position line − 1), the position in `units` of the narrowest unit
 /// that holds it; on a tie the first in `units`. Built once per file so naming a unit is a lookup,
@@ -1013,8 +1054,9 @@ struct Search<'a> {
     candidates: Vec<TestFile>,
     /// What each `(path, side)` read gave.
     memo: BTreeMap<(String, bool), Candidate>,
-    /// By unit, its name, when it resolves.
-    names: Vec<Option<String>>,
+    /// By unit, the names it answers to: one for a definition, the type and its methods for an
+    /// `impl` ([`impl_names`]); empty when none resolves.
+    names: Vec<Vec<String>>,
     /// By unit, whether its search could not complete.
     incomplete: Vec<bool>,
     /// By unit, its relations.
@@ -1062,7 +1104,7 @@ impl<'a> Search<'a> {
             range_pos: BTreeMap::new(),
             candidates: Vec::new(),
             memo: BTreeMap::new(),
-            names: vec![None; units.len()],
+            names: vec![Vec::new(); units.len()],
             incomplete: vec![false; units.len()],
             found: units.iter().map(|_| Vec::new()).collect(),
             seen: BTreeSet::new(),
@@ -1157,8 +1199,9 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Resolves each unit's name: the narrowest named unit of its file, on its side, that holds
-    /// its first line. A unit with no name cannot be searched by call: it is incomplete. The old
+    /// Resolves each unit's names: an `impl` block answers to its type and its methods
+    /// ([`impl_names`]); any other unit to the narrowest named unit of its file, on its side, that
+    /// holds its first line. A unit with no name cannot be searched by call: it is incomplete. The old
     /// side read for an old-side unit is released when the search ends, like a candidate it does
     /// not keep.
     fn resolve_names(&mut self) {
@@ -1176,35 +1219,38 @@ impl<'a> Search<'a> {
                     if bytes.is_some() {
                         read.push((Face::Old, file.to_string(), false));
                     }
-                    let units = bytes
-                        .and_then(|b| String::from_utf8(b).ok())
-                        .map_or_else(Vec::new, |t| definition_units(extractor, file, &t));
-                    let by_line = narrowest_by_line(&units);
-                    (units, by_line)
+                    let text = bytes.and_then(|b| String::from_utf8(b).ok());
+                    named(extractor, file, text.as_deref())
                 } else {
-                    let units = range_pos
+                    let text = range_pos
                         .get(file)
                         .and_then(|&p| range.get(p))
-                        .and_then(|r| r.text.as_deref())
-                        .map_or_else(Vec::new, |t| definition_units(extractor, file, t));
-                    let by_line = narrowest_by_line(&units);
-                    (units, by_line)
+                        .and_then(|r| r.text.as_deref());
+                    named(extractor, file, text)
                 }
             });
             let line = unit.lines.0;
-            let name = defs
+            let names = defs
                 .get(&(file, unit.old_side))
-                .and_then(|(units, by_line)| {
-                    let at = (*by_line.get(line.saturating_sub(1) as usize)?)?;
-                    units.get(at as usize)
+                .map(|(units, by_line, impls)| {
+                    if let Some((_, names)) = impls.iter().find(|(lines, _)| *lines == unit.lines) {
+                        return names.clone();
+                    }
+                    by_line
+                        .get(line.saturating_sub(1) as usize)
+                        .copied()
+                        .flatten()
+                        .and_then(|at| units.get(at as usize))
+                        .map(|u| vec![u.name.clone()])
+                        .unwrap_or_default()
                 })
-                .map(|u| u.name.clone());
+                .unwrap_or_default();
             if let Some(slot) = self.names.get_mut(i) {
-                *slot = name;
+                *slot = names;
             }
         }
-        for (name, flag) in self.names.iter().zip(self.incomplete.iter_mut()) {
-            if name.is_none() {
+        for (names, flag) in self.names.iter().zip(self.incomplete.iter_mut()) {
+            if names.is_empty() {
                 *flag = true;
             }
         }
@@ -1213,14 +1259,21 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The units of `file` on `old_side` whose name resolved, with their names, borrowed.
+    /// The units of `file` on `old_side` whose names resolved, one entry per name (an `impl` has
+    /// several), borrowed.
     fn units_of(&self, file: &str, old_side: bool) -> Vec<(usize, &str)> {
         self.unit_index
             .get(file)
             .and_then(|sides| sides.get(usize::from(old_side)))
             .into_iter()
             .flatten()
-            .filter_map(|&i| self.names.get(i).and_then(|n| n.as_deref()).map(|n| (i, n)))
+            .flat_map(|&i| {
+                self.names
+                    .get(i)
+                    .into_iter()
+                    .flatten()
+                    .map(move |n| (i, n.as_str()))
+            })
             .collect()
     }
 
@@ -1319,7 +1372,7 @@ impl<'a> Search<'a> {
         } else {
             Vec::new()
         };
-        let calls_by_test: Vec<Vec<usize>> = {
+        let calls_by_test: Vec<BTreeSet<usize>> = {
             let file = match origin.checked_sub(self.range.len()) {
                 None => self.range.get(origin).and_then(|r| r.file.as_ref()),
                 Some(c) => self.candidates.get(c),
@@ -1330,7 +1383,7 @@ impl<'a> Search<'a> {
             file.tests
                 .iter()
                 .map(|test| {
-                    let called: Vec<usize> = units
+                    let called: BTreeSet<usize> = units
                         .iter()
                         .filter(|(_, name)| file.calls(test, name))
                         .map(|(i, _)| *i)
@@ -1524,8 +1577,10 @@ impl<'a> Search<'a> {
         common
     }
 
-    /// Associates by reference (REQ-T04): each new-side unit whose name is not common with the
-    /// range test units that call it.
+    /// Associates by reference (REQ-T04): each new-side unit, through each of its names that is not
+    /// common, with the range test units that call that name. A name cut as common leaves the unit
+    /// incomplete (never Untested, T-S25), whatever its other names find: a test reached only through
+    /// the cut name was not searched.
     fn by_reference(&mut self) {
         for unit in 0..self.units.len() {
             let Some(key) = self.units.get(unit) else {
@@ -1534,45 +1589,48 @@ impl<'a> Search<'a> {
             if key.old_side {
                 continue;
             }
-            let Some(name) = self.names.get(unit).cloned().flatten() else {
-                continue;
-            };
-            if self.is_common(&name) {
-                if let Some(flag) = self.incomplete.get_mut(unit) {
-                    *flag = true;
-                }
-                continue;
-            }
-            // Each test unit is checked for the call once, however many lines of it name the
-            // unit: checking per occurrence scanned a long test once per line (quadratic).
-            let candidates: BTreeSet<(usize, usize)> = self
-                .index
-                .occurrences(&name)
-                .filter_map(|(file, line)| {
-                    let pos = *self.range_pos.get(file)?;
-                    let range_file = self.range.get(pos)?;
-                    if range_file.role == TestPathRole::Infrastructure {
-                        return None;
+            let names = self.names.get(unit).cloned().unwrap_or_default();
+            for name in &names {
+                if self.is_common(name) {
+                    if let Some(flag) = self.incomplete.get_mut(unit) {
+                        *flag = true;
                     }
-                    Some((pos, range_file.file.as_ref()?.test_at(line)?))
-                })
-                .collect();
-            let places: Vec<(usize, usize)> = candidates
-                .into_iter()
-                .filter(|&(pos, t)| {
-                    self.range
-                        .get(pos)
-                        .and_then(|r| r.file.as_ref())
-                        .and_then(|f| f.tests.get(t).map(|test| f.calls(test, &name)))
-                        .unwrap_or(false)
-                })
-                .collect();
-            for (pos, t) in places {
-                if !self.add(unit, pos, t) {
+                    continue;
+                }
+                if !self.by_name(unit, name) {
                     return;
                 }
             }
         }
+    }
+
+    /// Associates unit `unit` with the range test units that call `name`; `false` once the
+    /// relation cap is reached. Each test unit is checked for the call once, however many lines of
+    /// it name the unit (checking per occurrence scanned a long test once per line, quadratic).
+    fn by_name(&mut self, unit: usize, name: &str) -> bool {
+        let candidates: BTreeSet<(usize, usize)> = self
+            .index
+            .occurrences(name)
+            .filter_map(|(file, line)| {
+                let pos = *self.range_pos.get(file)?;
+                let range_file = self.range.get(pos)?;
+                if range_file.role == TestPathRole::Infrastructure {
+                    return None;
+                }
+                Some((pos, range_file.file.as_ref()?.test_at(line)?))
+            })
+            .collect();
+        let places: Vec<(usize, usize)> = candidates
+            .into_iter()
+            .filter(|&(pos, t)| {
+                self.range
+                    .get(pos)
+                    .and_then(|r| r.file.as_ref())
+                    .and_then(|f| f.tests.get(t).map(|test| f.calls(test, name)))
+                    .unwrap_or(false)
+            })
+            .collect();
+        places.into_iter().all(|(pos, t)| self.add(unit, pos, t))
     }
 
     /// Reads the candidate paths of every unit, in `changed_units` order (REQ-T15, D2).
