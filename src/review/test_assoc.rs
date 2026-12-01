@@ -3398,4 +3398,43 @@ mod tests {
             "{released:?}"
         );
     }
+    #[test]
+    fn a_turbofish_scan_stops_at_its_bound_or_at_a_character_type_arguments_never_hold() {
+        // Security: the turbofish after an occurrence is scanned a bounded distance, so each
+        // occurrence costs O(1) whatever the untrusted text holds after it.
+        assert!(
+            calls("let x = parse::<Vec<u32>>(x);", "parse"),
+            "a nested turbofish is still a call"
+        );
+        let long = format!("parse::<{}>(x)", "A".repeat(4096));
+        assert!(!calls(&long, "parse"), "past the bound: no call");
+        assert!(
+            !calls("parse::<\n>(x)", "parse"),
+            "a line break ends the scan"
+        );
+        assert!(!calls("parse::<u32; x>(x)", "parse"), "a `;` ends the scan");
+        assert!(
+            !calls("parse::<u32 { x }>(x)", "parse"),
+            "a brace ends the scan"
+        );
+    }
+
+    #[test]
+    fn thousands_of_unclosed_turbofish_finish_and_do_not_associate() {
+        // Security: an adversarial test body with thousands of `parse::<` never closed. Unbounded, each
+        // occurrence scanned to the end of the unit (quadratic); bounded, it ends at its line.
+        let body: String = "    let _ = parse::<\n".repeat(5_000);
+        let test = format!("#[test]\nfn t() {{\n{body}    assert!(true);\n}}\n");
+        let (a, u) = associated(
+            &[
+                ("src/a.rs", "pub fn parse<T>() {}\n"),
+                ("checks/x.rs", &test),
+            ],
+            &[
+                ("src/a.rs", "parse", (1, 1)),
+                ("checks/x.rs", "", (1, 5_004)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+    }
 }
