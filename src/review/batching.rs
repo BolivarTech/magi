@@ -773,12 +773,12 @@ pub fn plan_batches_with(
 /// are exactly `plan_batches_with`'s (REQ-T06b). Packing, companions and errors are unchanged.
 ///
 /// Two passes (DD1): every item of every file is built first, in range order; then every item asks
-/// for an anchor with its new-side range ([`TestAssociation::anchor_of`], which answers only for
-/// an item that intersects a changed test unit) and such an item is moved behind the anchor unit's
-/// item, found by the unit-to-item rule: the first item, in item order,
-/// on the unit's file and side whose lines intersect the unit. A move goes either way: a test that
-/// precedes its code in range order still joins it. An item that is itself an anchor is never
-/// moved, and an item is never moved behind itself.
+/// for an anchor with its new-side range ([`TestAssociation::anchor_of`], which answers only for an
+/// item that intersects a changed test unit) and such an item is moved behind the anchor unit's
+/// item, found by the unit-to-item rule: the first item, in item order, on the unit's file and side
+/// whose lines intersect the unit. A move goes either way: a test that precedes its code in range
+/// order still joins it. An item that is itself an anchor is never moved, and an item is never
+/// moved behind itself.
 ///
 /// A test is moved only while its anchor item, the tests already moved to it and itself fit an
 /// EMPTY batch under the packer's own rule (`fits_empty`), taken in the order of
