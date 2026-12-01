@@ -4300,10 +4300,11 @@ mod tests {
         // [T5 fix2, Concern 1] An `impl` has no definition name of its own; it is named by its type and its methods,
         // so a test that calls only the second method associates with the impl unit.
         let code = rust_impl(&["parse", "render"], "");
-        let test = "#[test]\nfn renders() {\n    assert_eq!(svc().render(), 1);\n}\n";
+        // [U27] The test file names the type (`-> Svc`): a method name alone associates no container any more.
+        let test = "fn svc() -> Svc {\n    Svc\n}\n\n#[test]\nfn renders() {\n    assert_eq!(svc().render(), 1);\n}\n";
         let (a, u) = associated(
             &[("src/svc.rs", &code), ("checks/x.rs", test)],
-            &[("src/svc.rs", "Svc", (1, 8)), ("checks/x.rs", "", (1, 4))],
+            &[("src/svc.rs", "Svc", (1, 8)), ("checks/x.rs", "", (1, 8))],
         );
         assert_eq!(a.state(&u[0]), UnitTestState::Tested);
         assert_eq!(a.tests_of(&u[0]).len(), 1);
@@ -4407,7 +4408,8 @@ mod tests {
 
     #[test]
     fn a_java_class_is_associated_through_a_method_call_by_reference() {
-        // [C4 U25] REQ-T16 (c) counts `.method(`: a Java class answers to its methods' names.
+        // [C4 U25] REQ-T16 (c) counts `.method(`: a Java class answers to its methods' names. [U27] The test file
+        // names the class (`Pay make()`), the second signal a method name now needs.
         let (a, u) = associated(
             &[
                 (
@@ -4416,12 +4418,12 @@ mod tests {
                 ),
                 (
                     "src/test/java/a/OtherTest.java",
-                    "class OtherTest {\n    @Test\n    void pays() {\n        assertEquals(2, make().pay(1));\n    }\n}\n",
+                    "class OtherTest {\n    Pay make() { return null; }\n    @Test\n    void pays() {\n        assertEquals(2, make().pay(1));\n    }\n}\n",
                 ),
             ],
             &[
                 ("src/main/java/a/Pay.java", "Pay", (1, 5)),
-                ("src/test/java/a/OtherTest.java", "", (1, 6)),
+                ("src/test/java/a/OtherTest.java", "", (1, 7)),
             ],
         );
         assert_eq!(a.state(&u[0]), UnitTestState::Tested);
@@ -4429,7 +4431,8 @@ mod tests {
 
     #[test]
     fn a_javascript_class_is_associated_through_a_method_call_by_reference() {
-        // [C4 U25] The same for a JS class, whose methods carry no keyword.
+        // [C4 U25] The same for a JS class, whose methods carry no keyword. [U27] The test file names the class
+        // (`new Pay()`), the second signal a method name now needs.
         let (a, u) = associated(
             &[
                 (
@@ -4438,12 +4441,12 @@ mod tests {
                 ),
                 (
                     "checks/other.test.js",
-                    "it('p', () => {\n  expect(make().pay(1)).toBe(2);\n});\n",
+                    "const make = () => new Pay();\n\nit('p', () => {\n  expect(make().pay(1)).toBe(2);\n});\n",
                 ),
             ],
             &[
                 ("lib/pay.js", "Pay", (1, 5)),
-                ("checks/other.test.js", "", (1, 3)),
+                ("checks/other.test.js", "", (1, 5)),
             ],
         );
         assert_eq!(a.state(&u[0]), UnitTestState::Tested);
@@ -4471,6 +4474,108 @@ mod tests {
         let (a, u) = associated(&refs, &changed);
         assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
         assert!(a.tests_of(&u[0]).is_empty());
+    }
+
+    // ---- U27: a container's method name associates only when the test file names the container ----
+
+    /// A Python class `Store` with one method `get`, changed (U27 fixtures).
+    const U27_STORE: &str = "class Store:\n    def get(self, k):\n        return k\n";
+
+    #[test]
+    fn a_generic_method_call_in_an_unrelated_test_file_does_not_associate_a_class() {
+        // [U27] `cache.get(1)` in a test file that never names `Store` rested only on the method name: a generic
+        // name (`.get(`) associated an unrelated class.
+        let test = "def test_cache():\n    cache = make_cache()\n    assert cache.get(1) == 1\n";
+        let (a, u) = associated(
+            &[
+                ("src/pkg/store.py", U27_STORE),
+                ("tests/test_other.py", test),
+            ],
+            &[
+                ("src/pkg/store.py", "Store", (1, 3)),
+                ("tests/test_other.py", "", (1, 3)),
+            ],
+        );
+        assert!(a.tests_of(&u[0]).is_empty());
+        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn a_method_call_associates_a_class_the_test_file_imports() {
+        // [U27] The AI-Tarot shape keeps working: the file imports `Store` and builds it in a helper, so the test
+        // unit only calls `.get(`. Passes before U27 by design: it guards against over-applying the rule.
+        let test = "from pkg.store import Store\n\ndef make():\n    return Store()\n\ndef test_get():\n    s = make()\n    assert s.get(1) == 1\n";
+        let (a, u) = associated(
+            &[
+                ("src/pkg/store.py", U27_STORE),
+                ("tests/test_store.py", test),
+            ],
+            &[
+                ("src/pkg/store.py", "Store", (1, 3)),
+                ("tests/test_store.py", "", (1, 8)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0]).len(), 1);
+        assert_eq!(a.tests_of(&u[0])[0].label, "test_get");
+    }
+
+    #[test]
+    fn a_class_name_only_in_a_comment_or_a_string_is_no_second_signal() {
+        // [U27] The type name must appear on a code line: a comment or a string does not count (REQ-T16 c).
+        let test = "# Store\ndef test_cache():\n    cache = make_cache(\"Store\")\n    assert cache.get(1) == 1\n";
+        let (a, u) = associated(
+            &[
+                ("src/pkg/store.py", U27_STORE),
+                ("tests/test_other.py", test),
+            ],
+            &[
+                ("src/pkg/store.py", "Store", (1, 3)),
+                ("tests/test_other.py", "", (1, 4)),
+            ],
+        );
+        assert!(a.tests_of(&u[0]).is_empty());
+        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
+    fn a_rust_impl_is_associated_through_a_method_only_when_the_test_file_names_its_type() {
+        // [U27] `.parse()` alone does not associate `impl Svc`; with `Svc::new()` in the same test file it does.
+        let code = rust_impl(&["parse"], "");
+        let without = "#[test]\nfn parses() {\n    assert_eq!(make().parse(), 1);\n}\n";
+        let (a, u) = associated(
+            &[("src/svc.rs", &code), ("checks/x.rs", without)],
+            &[("src/svc.rs", "Svc", (1, 5)), ("checks/x.rs", "", (1, 4))],
+        );
+        assert!(a.tests_of(&u[0]).is_empty());
+        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+        let with = "fn make() -> Svc {\n    Svc::new()\n}\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse(), 1);\n}\n";
+        let (a, u) = associated(
+            &[("src/svc.rs", &code), ("checks/x.rs", with)],
+            &[("src/svc.rs", "Svc", (1, 5)), ("checks/x.rs", "", (1, 8))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0]).len(), 1);
+        assert_eq!(a.tests_of(&u[0])[0].label, "parses");
+    }
+
+    #[test]
+    fn a_cross_file_generic_method_call_no_longer_silences_an_untested_sibling() {
+        // [U27 + U26] Before U27, `cache.get(1)` in an unrelated test made `Store` Tested, so its untested sibling
+        // `helper` was Undetermined (no REQ-T14 line). Without that association the file has no tested unit and
+        // `helper` gets the REQ-T14 state again.
+        let code = "class Store:\n    def get(self, k):\n        return k\n\n\ndef helper():\n    return 2\n";
+        let test = "def test_cache():\n    cache = make_cache()\n    assert cache.get(1) == 1\n";
+        let (a, u) = associated(
+            &[("src/pkg/store.py", code), ("tests/test_other.py", test)],
+            &[
+                ("src/pkg/store.py", "Store", (1, 3)),
+                ("src/pkg/store.py", "helper", (6, 7)),
+                ("tests/test_other.py", "", (1, 3)),
+            ],
+        );
+        assert!(a.tests_of(&u[0]).is_empty());
+        assert_eq!(a.state(&u[1]), UnitTestState::Untested);
     }
 
     // ---- Criterion 4 fix (U26): an unassociated unit beside a tested one is Undetermined ----
