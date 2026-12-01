@@ -2723,10 +2723,11 @@ void a() {
 
     #[test]
     fn many_unclosed_disabled_java_classes_are_scoped_in_linear_time() {
-        // C2: 50 000 lines `@Disabled class A {` whose blocks never close (1 MB). Each class that followed braces to
-        // the end of the file, and counted every annotation line above it, reread the rest: about 2.5·10^10
-        // characters, minutes.
-        let mut text = "@Disabled class A {\n".repeat(50_000);
+        // C2: 100 000 lines `@Disabled class A {` whose blocks never close (2 MB). Each class that followed braces
+        // to the end of the file, and counted every annotation line above it, reread the rest: about 10^11
+        // characters, past eight minutes in a debug build; read once, under a second.
+        const CLASSES: usize = 100_000;
+        let mut text = "@Disabled class A {\n".repeat(CLASSES);
         text.push_str("@Test void t() { assertTrue(true); }\n");
         let scopes = finishes_in_linear_time("java classes", move || {
             LanguageRegistry::new()
@@ -2734,8 +2735,9 @@ void a() {
                 .expect("known")
                 .skipped_scopes(&text)
         });
-        assert_eq!(scopes.len(), 50_000);
-        assert_eq!(scopes.first(), Some(&(1, 50_001)));
+        assert_eq!(scopes.len(), CLASSES);
+        let last_line = u32::try_from(CLASSES + 1).expect("small");
+        assert_eq!(scopes.first(), Some(&(1, last_line)));
     }
 
     #[test]
@@ -2755,10 +2757,12 @@ void a() {
 
     #[test]
     fn deeply_nested_skipped_python_classes_are_scoped_in_linear_time() {
-        // C2: 3 000 decorated classes, each nested in the one before (one tab of indentation per level, 4.5 MB).
-        // Each class that walked its body to the end of the file reread every deeper line: about 4.5·10^9
-        // characters, minutes.
-        const LEVELS: usize = 3_000;
+        // C2: 3 500 decorated classes, each nested in the one before (one tab of indentation per level, about
+        // 12 MB). Each class that walked its body to the end of the file reread every deeper line; in a debug build
+        // that walk ran past eight minutes already at 3 000 levels, while one read takes a few seconds. The size
+        // is a trade-off: the text grows with the square of the levels, so more levels slow the green run down
+        // faster than they widen the gap to the quadratic one.
+        const LEVELS: usize = 3_500;
         let mut text = String::new();
         for level in 0..LEVELS {
             let indent = "\t".repeat(level);
@@ -2824,8 +2828,10 @@ void a() {
 
     #[test]
     fn many_unclosed_js_import_specifiers_are_read_in_linear_time() {
-        // C2 (to verify): 50 000 lines `import x from '` whose string never closes, for each quote kind. A
-        // specifier read that searched the rest of the text for its closing quote at every `from` would reread it.
+        // C2: 50 000 lines `import x from '` whose string never closes, for each quote kind. This pins a property,
+        // not a quadratic regression: each opener pairs with the next one as its closing quote, so the scans of one
+        // quote kind never overlap and only the last can reach the end of the text. It passed against the code
+        // before the C2 fix too, so it is no mutation-proven guardian of the scan cost.
         for quote in ['\'', '"', '`'] {
             let text = format!("import x from {quote}\n").repeat(50_000);
             let found = finishes_in_linear_time("js imports", move || {
