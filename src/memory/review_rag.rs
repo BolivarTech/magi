@@ -245,6 +245,11 @@ pub struct StoreRag<'a> {
     /// The history entries already counted as withheld, id to the [`display_path`] of their file,
     /// so an entry two batches meet counts once and its file is declared `secret` (`skipped`).
     pub withheld_history: Mutex<BTreeMap<String, String>>,
+    /// The escaped cost of each associated test charged so far, by its companion key (`None` when
+    /// it could not be read back): the planner, the pre-check and the delivery ask `reserve` for the
+    /// same tests again and again, and a test's text is copied to be costed once per review, not
+    /// once per question. Freed with the source, at the end of the review.
+    pub test_costs: Mutex<BTreeMap<String, Option<usize>>>,
 }
 
 /// What a bound source needs to serve the tests of a review: the association built once with the
@@ -355,15 +360,6 @@ fn relock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     }
 }
 
-/// The file of a batch item.
-fn item_file(item: &BatchItem) -> &str {
-    match item {
-        BatchItem::Hunk { file, .. }
-        | BatchItem::Unit { file, .. }
-        | BatchItem::WholeFile { file, .. } => file,
-    }
-}
-
 /// The text of a batch item.
 fn item_text(item: &BatchItem) -> &str {
     match item {
@@ -389,7 +385,7 @@ fn batch_files(batch: &ReviewBatch) -> Vec<String> {
     batch
         .items
         .iter()
-        .map(item_file)
+        .map(BatchItem::file)
         .filter(|f| seen.insert(*f))
         .map(str::to_string)
         .collect()
@@ -980,9 +976,28 @@ impl<'a> StoreRag<'a> {
         })))
     }
 
-    /// The containing units of `item` and the tests they reserve (REQ-T10e), charged as
-    /// companions: for each unit, in order, its [`TestAssociation::reserved_tests`], each at the
-    /// escaped cost of its text, a test shared by two units of the item once. The tests stop at
+    /// The escaped cost of `test` as a context item ([`item_cost`] of [`Self::test_item`]), `None`
+    /// when it cannot be read back; memorized by its companion key in [`Self::test_costs`], so its
+    /// text is read and copied once per review. O(log t) after the first ask.
+    ///
+    /// # Errors
+    ///
+    /// An error of the content source, unchanged (not memorized: the next ask reads again).
+    fn test_cost(&self, test: &AssociatedTest) -> Result<Option<usize>, ReviewError> {
+        if let Some(&known) = relock(&self.test_costs).get(&test.companion_key) {
+            return Ok(known);
+        }
+        let cost = self.test_item(test)?.map(|item| item_cost(&item));
+        relock(&self.test_costs).insert(test.companion_key.clone(), cost);
+        Ok(cost)
+    }
+
+    /// The containing units of `item` and the tests reserved for it (REQ-T10e), charged as
+    /// companions. The containing units are context (`containing_units_cached`); the tests are those
+    /// of the changed units `item` is the item of ([`TestAssociation::units_placed_on`], the
+    /// unit-to-item rule over `changed_units`, never the containing units): for each such unit, in
+    /// order, its [`TestAssociation::reserved_tests`], each at the escaped cost of its text
+    /// (`test_cost`), a test shared by two units of the item once. The tests stop at
     /// the first one that would make the item, alone in an empty batch, pass the planner's limit
     /// (`alone_tokens`, the planner's own rule): that test and every later one stay optional
     /// context. Pure over the review's content: the planner, the pre-check and the delivery all ask
@@ -1014,10 +1029,10 @@ impl<'a> StoreRag<'a> {
                     if companions.iter().any(|(k, _)| *k == test.companion_key) {
                         continue;
                     }
-                    let Some(test_item) = self.test_item(test)? else {
+                    let Some(cost) = self.test_cost(test)? else {
                         continue;
                     };
-                    companions.push((test.companion_key.clone(), item_cost(&test_item)));
+                    companions.push((test.companion_key.clone(), cost));
                     if alone_tokens(item, &companions) > selection.plan_limit {
                         companions.pop();
                         break 'cut;
@@ -1035,7 +1050,8 @@ impl<'a> StoreRag<'a> {
 
     /// The units of `batch` and the one selection of its tests (REQ-T10, T10b, T12): the
     /// planner's reservation per item (`reserve`, recomputed with the same pure function), then
-    /// [`TestAssociation::select_for_batch`] over the batch's units, where a test is "reviewed
+    /// [`TestAssociation::select_for_batch`] over the batch's changed units (each item's
+    /// [`TestAssociation::units_placed_on`], in item order, each unit once), where a test is "reviewed
     /// here" when an item of the batch puts its lines in front of the mage. No test is chosen
     /// anywhere else.
     ///
@@ -1069,7 +1085,7 @@ impl<'a> StoreRag<'a> {
             .collect();
         let mut by_file: BTreeMap<&str, Vec<&BatchItem>> = BTreeMap::new();
         for item in &batch.items {
-            by_file.entry(item_file(item)).or_default().push(item);
+            by_file.entry(item.file()).or_default().push(item);
         }
         let reviewed_here = |t: &AssociatedTest| {
             by_file.get(t.file.as_str()).is_some_and(|items| {
@@ -1413,6 +1429,7 @@ impl RagSource for ReviewRag<'_> {
             history_git: self.history_git,
             on_line: Mutex::new(HashMap::new()),
             withheld_history: Mutex::default(),
+            test_costs: Mutex::default(),
         }
         .with_prep(self.prep.clone());
         Some(Box::new(rag))
@@ -2290,6 +2307,7 @@ mod tests {
                 history_git: Some(&ON_HEADS_LINE),
                 on_line: Mutex::new(HashMap::new()),
                 withheld_history: Mutex::default(),
+                test_costs: Mutex::default(),
             }
         }
     }
