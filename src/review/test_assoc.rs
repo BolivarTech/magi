@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::batching::{new_side_hunks, places_unit, BatchItem};
+use super::batching::{item_reviews, new_side_hunks, places_unit, BatchItem};
 use super::context::file_extension;
 use super::filter::content_verdict;
 use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
@@ -459,6 +459,44 @@ impl TestAssociation {
             }
         }
         selected
+    }
+
+    /// The changed units of a batch's `items` ([`Self::units_placed_on`] of each item, in item
+    /// order), each once: the `units` that [`Self::select_for_items`] takes. O(i · (log u + k)) for
+    /// i items.
+    pub fn units_of_batch(&self, items: &[BatchItem]) -> Vec<UnitKey> {
+        let mut placed: BTreeSet<&UnitKey> = BTreeSet::new();
+        items
+            .iter()
+            .flat_map(|item| self.units_placed_on(item))
+            .filter(|unit| placed.insert(unit))
+            .cloned()
+            .collect()
+    }
+
+    /// [`Self::select_for_batch`] for the batch made of `items`, where a test is reviewed here when
+    /// an item puts its lines in front of the mage ([`item_reviews`]). `units` are
+    /// [`Self::units_of_batch`] of the same items. `reserved` only splits the survivors between
+    /// mandatory and optional: which tests are sent and which are left out does not depend on it.
+    /// O(i + [`Self::select_for_batch`]).
+    pub fn select_for_items<'s>(
+        &'s self,
+        units: &'s [UnitKey],
+        items: &[BatchItem],
+        reserved: &BTreeSet<&str>,
+    ) -> BatchTests<'s> {
+        let mut by_file: BTreeMap<&str, Vec<&BatchItem>> = BTreeMap::new();
+        for item in items {
+            by_file.entry(item.file()).or_default().push(item);
+        }
+        let reviewed_here = |t: &AssociatedTest| {
+            by_file.get(t.file.as_str()).is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|i| item_reviews(i, &t.file, t.old_side, t.lines))
+            })
+        };
+        self.select_for_batch(units, reserved, &reviewed_here)
     }
 
     /// The first associated unit, in range order, of the changed test unit a planned range

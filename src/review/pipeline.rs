@@ -19,9 +19,9 @@ use magi_core::reporting::MagiReport;
 use sha2::{Digest, Sha256};
 
 use super::batching::{
-    file_header, new_side_hunks, plan_batches, plan_batches_grouped, prompt_limit_tokens,
-    unit_item_starts, BatchItem, BodyLine, Companion, HunkChange, HunkLine, HunkLines, ReviewBatch,
-    LINE_NUMBER_LEGEND,
+    file_header, item_reviews, new_side_hunks, plan_batches, plan_batches_grouped,
+    prompt_limit_tokens, unit_item_starts, BatchItem, BodyLine, Companion, HunkChange, HunkLine,
+    HunkLines, ReviewBatch, LINE_NUMBER_LEGEND,
 };
 use super::clock::{batch_wall_clock_secs, pre_budget};
 use super::consolidate::{
@@ -43,7 +43,7 @@ use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
 use super::source::{CachedSource, ContentSource, GitCommand, RevisionSource, WorktreeSource};
-use super::test_assoc::{TestAssociation, UnitKey};
+use super::test_assoc::{AssociatedTest, TestAssociation, UnitKey, UnitTestState};
 use super::validate::validate_batch;
 use super::window::estimate_tokens;
 use super::window::{pool_window, PoolWindow};
@@ -119,10 +119,6 @@ pub const NO_ASSERTION_NOTE: &str = "Tests named for this unit contain no assert
 pub const JUDGE_TESTS_NOTE: &str = "Judge whether the associated tests actually exercise this \
                                     unit; report a test that asserts nothing meaningful or only \
                                     exercises test doubles.";
-/// Most per-unit note lines one batch carries (REQ-T08b). Starting point (CP1-1), not a measurement.
-pub const MAX_NOTES_PER_BATCH: usize = 8;
-/// Most characters of a path or a unit label a note writes. Starting point (CP1-1), not a measurement.
-pub const MAX_NOTE_LABEL_CHARS: usize = 120;
 /// REQ-T08b: the one line that replaces the notes of `{k}` units past [`MAX_NOTES_PER_BATCH`].
 pub const NOTES_LEFT_OUT_SUMMARY: &str = "Notes for {k} more units were left out for space.";
 /// REQ-T09, test side: a changed test whose associated code is reviewed in batch `{n}` (from 1).
@@ -130,19 +126,137 @@ pub const CODE_ELSEWHERE_NOTE: &str =
     "The code associated with these tests is reviewed in batch {n}; do not report it as unseen.";
 /// REQ-T16d: every associated test of the unit is marked skipped or disabled.
 pub const ALL_SKIPPED_NOTE: &str = "Tests named for this unit are all marked skipped or disabled.";
-/// The most the notes of one batch can cost (REQ-T08b). Red stub.
-pub const NOTES_RESERVE_TOKENS: usize = 1;
+/// Most per-unit note lines one batch carries (REQ-T08b); the notes of the units past it collapse
+/// into one [`NOTES_LEFT_OUT_SUMMARY`] line, written in addition. Starting point (CP1-1), not a
+/// measurement: it bounds [`NOTES_RESERVE_TOKENS`], which every batch of a diff review pays.
+const MAX_NOTES_PER_BATCH: usize = 8;
+/// Most characters of a path, and of a unit label, that a note writes (before [`LABEL_CUT_MARK`]).
+/// Starting point (CP1-1), not a measurement: a path or a label comes from the reviewed code and
+/// has no length bound of its own.
+const MAX_NOTE_LABEL_CHARS: usize = 120;
+/// What a note writes between its path and its label.
+const NOTE_PATH_SEPARATOR: &str = ": `";
+/// What a note writes between its label and its fixed text.
+const NOTE_LABEL_SEPARATOR: &str = "`: ";
+/// What opens the notes of a batch in its prompt: a blank line after the code.
+const NOTES_OPEN: &str = "\n";
+/// The placeholder of a batch number (`{n}`) or a unit count (`{k}`) in a fixed text.
+const NOTE_NUMBER_PLACEHOLDER_BYTES: usize = 3;
+/// Digits of the widest number a placeholder can take: `usize::MAX` has 20 in decimal.
+const MAX_NOTE_NUMBER_DIGITS: usize = 20;
+/// Bytes one character can take in UTF-8.
+const MAX_UTF8_CHAR_BYTES: usize = 4;
+/// Every fixed text a per-unit note can end with.
+const NOTE_TEXTS: [&str; 8] = [
+    TESTS_ELSEWHERE_NOTE,
+    NO_TEST_FOUND_NOTE,
+    TESTS_LEFT_OUT_NOTE,
+    TESTS_CAPPED_NOTE,
+    NO_ASSERTION_NOTE,
+    JUDGE_TESTS_NOTE,
+    CODE_ELSEWHERE_NOTE,
+    ALL_SKIPPED_NOTE,
+];
 
-/// The notes of a batch cut to [`MAX_NOTES_PER_BATCH`] whole units plus a summary. Red stub.
-pub fn capped_note_lines(per_unit: Vec<Vec<String>>) -> Vec<String> {
-    let _ = per_unit;
-    Vec::new()
+/// The bytes of the longest of `texts` once a placeholder in it takes its widest number. A text
+/// without a placeholder is counted as if it had one (an upper bound). O(texts).
+const fn widest_note_text(texts: &[&str]) -> usize {
+    let mut widest = 0;
+    let mut rest = texts;
+    while let [text, tail @ ..] = rest {
+        let len = text.len() - NOTE_NUMBER_PLACEHOLDER_BYTES + MAX_NOTE_NUMBER_DIGITS;
+        if len > widest {
+            widest = len;
+        }
+        rest = tail;
+    }
+    widest
 }
 
-/// One note line. Red stub.
-pub fn note_line(path: &str, label: &str, text: &str) -> Option<String> {
-    let _ = (path, label, text);
-    todo!()
+/// The most bytes one per-unit note line takes with its line break: a path and a label, each cut to
+/// [`MAX_NOTE_LABEL_CHARS`] characters plus [`LABEL_CUT_MARK`], every character at its widest, the
+/// two separators and the widest fixed text.
+const NOTE_LINE_MAX_BYTES: usize =
+    2 * (MAX_NOTE_LABEL_CHARS + LABEL_CUT_MARK.len()) * MAX_UTF8_CHAR_BYTES
+        + NOTE_PATH_SEPARATOR.len()
+        + NOTE_LABEL_SEPARATOR.len()
+        + widest_note_text(&NOTE_TEXTS)
+        + 1;
+
+/// The most tokens the notes of one batch can cost (REQ-T08b): [`NOTES_OPEN`], then
+/// [`MAX_NOTES_PER_BATCH`] lines of [`NOTE_LINE_MAX_BYTES`] and the [`NOTES_LEFT_OUT_SUMMARY`]
+/// line with its widest count, each with its line break. An upper bound by construction:
+/// `estimate_tokens` is monotonic in bytes and the rounding of a sum never passes the rounded sum
+/// of its parts. Taken off the planner's limit once per batch, only in diff modes ([`plan_limit`]),
+/// as [`CONTEXT_HEADING`] is.
+const NOTES_RESERVE_TOKENS: usize = (NOTES_OPEN.len()
+    + MAX_NOTES_PER_BATCH * NOTE_LINE_MAX_BYTES
+    + widest_note_text(&[NOTES_LEFT_OUT_SUMMARY])
+    + 1)
+.div_ceil(crate::review::window::BYTES_PER_TOKEN);
+
+/// The note lines of one batch, from each unit's lines in batch order (REQ-T08b, [CP2-8-C5]):
+/// units are taken whole while their lines fit in [`MAX_NOTES_PER_BATCH`]; the first unit whose
+/// lines do not all fit goes, with every unit after it, to one [`NOTES_LEFT_OUT_SUMMARY`] line
+/// counting those units, written after the unit lines (so a batch writes at most
+/// `MAX_NOTES_PER_BATCH + 1` lines). Units without lines count for nothing. O(lines).
+fn capped_note_lines(per_unit: Vec<Vec<String>>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut units = per_unit.into_iter().filter(|lines| !lines.is_empty());
+    let mut left: usize = 0;
+    for lines in units.by_ref() {
+        if out.len().saturating_add(lines.len()) > MAX_NOTES_PER_BATCH {
+            left = 1;
+            break;
+        }
+        out.extend(lines);
+    }
+    let left = left.saturating_add(units.count());
+    if left > 0 {
+        out.push(NOTES_LEFT_OUT_SUMMARY.replace("{k}", &left.to_string()));
+    }
+    out
+}
+
+/// `s` cut to `max` characters, followed by [`LABEL_CUT_MARK`] when it was longer. Counts
+/// characters, never bytes, so the cut always lands on a character boundary. O(n).
+fn cut_chars(s: &str, max: usize) -> String {
+    let mut chars = s.chars();
+    let mut cut: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        cut.push_str(LABEL_CUT_MARK);
+    }
+    cut
+}
+
+/// One note: the unit's path ([`display_path`]) and its label, each masked ([`mask_secrets`]),
+/// escaped ([`escape_fence`], then control characters) and cut to [`MAX_NOTE_LABEL_CHARS`]
+/// characters, followed by `text`. The result is one line: no character of the path or the label
+/// can break it, open a frame or forge another note ([CP2-2-C11]).
+///
+/// `None` when the label is empty, still has the shape of a secret after masking, carries a mask
+/// (the review reads through a masked source, so a secret-shaped name arrives already masked,
+/// [RD3-D6]) or holds a key block: that unit gets no line at all ([PM-C7], T-S29). O(n).
+fn note_line(path: &str, label: &str, text: &str) -> Option<String> {
+    let masked = mask_secrets(label);
+    if masked.trim().is_empty()
+        || masked_pattern(&masked).is_some()
+        || leaks_secret(&masked)
+        || holds_key_block(label)
+    {
+        return None;
+    }
+    let field = |s: &str| {
+        cut_chars(
+            &crate::review::secrets::escape_controls(&escape_fence(&mask_secrets(s))),
+            MAX_NOTE_LABEL_CHARS,
+        )
+    };
+    Some(format!(
+        "{}{NOTE_PATH_SEPARATOR}{}{NOTE_LABEL_SEPARATOR}{text}",
+        field(&display_path(path)),
+        field(label)
+    ))
 }
 
 /// What a review needs from a context source to bind it to the review's own content: the
@@ -625,18 +739,20 @@ pub async fn run_review(
     let inner = content_source(resolved.source_kind, req.workspace, deps.git);
     let source = CachedSource::new(inner.as_ref());
     let explicit = matches!(req.input, ReviewInput::File(_));
+    let by_diff = by_diff(&req.input);
     let Planned {
         filtered,
         window,
         batches,
         index,
         tests,
+        labels,
     } = with_not_utf8(
         filter_and_plan_with(
             resolved.files,
             &source,
             explicit,
-            by_diff(&req.input),
+            by_diff,
             deps.registry,
             deps.is_ignored,
             deps.pool,
@@ -696,20 +812,41 @@ pub async fn run_review(
         req.retry_disabled,
         deps.rag.map_or(0, |rag| rag.outbound_reserve_secs(planned)),
     )?;
-    let contexts = match deps.rag {
+    let (contexts, fates) = match deps.rag {
         Some(rag) => {
-            let bound = bind(rag, &index, &tests, planner_limit(limit), &source);
+            let bound = bind(
+                rag,
+                &index,
+                &tests,
+                plan_limit(limit, by_diff, true),
+                &source,
+            );
             let given = rag;
             let rag = bound.as_deref().unwrap_or(rag);
             ensure_bound_reserve(given, rag, planned)?;
-            prepare_contexts(rag, given, &batches, limit, &mut summary).await?
+            // REQ-T08b: in a diff review the context keeps the room of the notes, as the planner did.
+            let room = plan_limit(limit, by_diff, false);
+            prepare_contexts_tracked(rag, given, &batches, room, &mut summary).await?
         }
-        None => vec![Vec::new(); batches.len()],
+        None => (
+            vec![Vec::new(); batches.len()],
+            vec![TestFates::default(); batches.len()],
+        ),
     };
+    let placement = Placement::new(&batches, &tests, &labels);
+    let notes: Vec<Vec<String>> = batches
+        .iter()
+        .zip(&contexts)
+        .zip(&fates)
+        .map(|((batch, sent), fates)| {
+            let delivered = DeliveredTests::new(&tests, batch, fates, sent);
+            batch_notes(batch, &placement, &tests, &delivered, by_diff)
+        })
+        .collect();
     // MAGI FIX (MS3 §6 loop6): every prompt is rendered now, before a caller's deadline is read
     // again and before the clock starts, so no batch's wall clock is computed before work the
     // total never counted (R4 Caspar).
-    let prompts = render_prompts(&batches, &contexts, limit)?;
+    let prompts = render_prompts_noted(&batches, &contexts, &notes, limit)?;
     // Read again: the total is what is left of a caller's deadline. A preparation that overran
     // its reserve already made its calls, so a refusal now would come after the egress (§5.0
     // stage 4): a source that declared a reserve (`sent_out`) runs on what is left.
@@ -1056,10 +1193,11 @@ fn filter_and_plan_with(
     // the context heading, so a batch is planned with its units already counted.
     // With RAG the changed units are associated with their tests once per review (DD3), from the
     // same index and source, and the planner keeps each changed test next to its code (REQ-T06).
-    let (index, tests, planned) = match rag {
+    let (index, tests, labels, planned) = match rag {
         Some(rag) => {
             let index = build_index(&filtered.kept, source, registry)?;
-            let units = changed_units(&filtered.kept, source, registry)?;
+            let named = named_changed_units(&filtered.kept, source, registry)?;
+            let units: Vec<UnitKey> = named.iter().map(|(key, _)| key.clone()).collect();
             let readable = |path: &str| path_is_readable(path, is_ignored);
             let mut tests = TestAssociation::associate(
                 &filtered.kept,
@@ -1085,11 +1223,12 @@ fn filter_and_plan_with(
                     &tests,
                 )
             };
-            (Some(index), tests, planned)
+            (Some(index), tests, named.into_iter().collect(), planned)
         }
         None => (
             None,
             TestAssociation::empty(),
+            BTreeMap::new(),
             plan_batches(
                 &filtered.kept,
                 source,
@@ -1107,24 +1246,23 @@ fn filter_and_plan_with(
         batches,
         index,
         tests,
+        labels,
     })
 }
 
-/// The per-batch limit the planner packs with: the prompt limit less the context heading, which
-/// every batch with context carries. The one definition the planner, the bound source and the
-/// run read, so `companion` answers the same in all three.
-fn planner_limit(prompt_limit: usize) -> usize {
-    prompt_limit.saturating_sub(estimate_tokens(CONTEXT_HEADING))
-}
-
-/// The planner's per-batch limit. Red stub: today's computation.
+/// The per-batch limit the planner packs with: the prompt limit less [`NOTES_RESERVE_TOKENS`] when
+/// the review is by diff (D7: a whole-file or directory review carries no note, so it keeps that
+/// room) and less [`CONTEXT_HEADING`] with a context source, which every batch with context
+/// carries. The one definition the planner, the bound source and the run read, so `companion`
+/// answers the same in all three. O(1).
 fn plan_limit(prompt_limit: usize, by_diff: bool, with_rag: bool) -> usize {
-    let _ = by_diff;
-    if with_rag {
-        planner_limit(prompt_limit)
+    let notes = if by_diff { NOTES_RESERVE_TOKENS } else { 0 };
+    let heading = if with_rag {
+        estimate_tokens(CONTEXT_HEADING)
     } else {
-        prompt_limit
-    }
+        0
+    };
+    prompt_limit.saturating_sub(notes).saturating_sub(heading)
 }
 
 /// The changed units of a review, in range order and, within a file, by line, without duplicates:
@@ -1145,11 +1283,27 @@ fn plan_limit(prompt_limit: usize, by_diff: bool, with_rag: bool) -> usize {
 ///
 /// The read errors of `source`: an `Err` reading a range file fails the review as it does today,
 /// never an empty list derived in silence.
+#[cfg(test)]
 fn changed_units(
     files: &[ReviewFile],
     source: &dyn ContentSource,
     registry: &LanguageRegistry,
 ) -> Result<Vec<UnitKey>, ReviewError> {
+    named_changed_units(files, source, registry)
+        .map(|units| units.into_iter().map(|(key, _)| key).collect())
+}
+
+/// The changed units with their labels (the name each one's extractor gives it, which the notes of
+/// its batch write, [`note_line`]); `changed_units` is this list without the labels.
+///
+/// # Errors
+///
+/// The read errors of `source`, as documented above.
+fn named_changed_units(
+    files: &[ReviewFile],
+    source: &dyn ContentSource,
+    registry: &LanguageRegistry,
+) -> Result<Vec<(UnitKey, String)>, ReviewError> {
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     let mut seen: BTreeSet<UnitKey> = BTreeSet::new();
     let mut units = Vec::new();
@@ -1182,17 +1336,22 @@ fn changed_units(
             },
             (None, None) => continue,
         };
-        let mut keys: Vec<UnitKey> = found
-            .iter()
-            .filter(|u: &&SemanticUnit| u.kind != UnitKind::TopLevel && !extractor.is_test_unit(u))
-            .map(|u| UnitKey {
-                file: file.path.clone(),
-                lines: (u.start_line, u.end_line),
-                old_side,
+        let mut keys: Vec<(UnitKey, String)> = found
+            .into_iter()
+            .filter(|u: &SemanticUnit| u.kind != UnitKind::TopLevel && !extractor.is_test_unit(u))
+            .map(|u| {
+                (
+                    UnitKey {
+                        file: file.path.clone(),
+                        lines: (u.start_line, u.end_line),
+                        old_side,
+                    },
+                    u.name,
+                )
             })
             .collect();
         keys.sort();
-        units.extend(keys.into_iter().filter(|k| seen.insert(k.clone())));
+        units.extend(keys.into_iter().filter(|(k, _)| seen.insert(k.clone())));
     }
     Ok(units)
 }
@@ -1241,6 +1400,8 @@ struct Planned {
     /// The association of changed units with their tests, built once for planning and borrowed
     /// by the run's bound source; empty without RAG.
     tests: TestAssociation,
+    /// Each changed unit's label, for the notes of its batch; empty without RAG.
+    labels: BTreeMap<UnitKey, String>,
 }
 
 /// `rag` bound to one review's index, test association and content source, or `None` when it
@@ -1476,28 +1637,51 @@ impl ReviewTimer<'_> {
 /// masking cannot cover (`prompt_key_block_fails_closed`); nothing is sent.
 /// [`ReviewError::TooLargeForBatch`] when a rendered prompt is over `limit` tokens.
 ///
-/// Declared order (MS3 §6 loop12): this check runs after [`prepare_contexts`], so the (masked)
+/// Declared order (MS3 §6 loop12): this check runs after [`prepare_contexts_tracked`], so the (masked)
 /// query embeddings of the documentation search may already have gone out when a prompt trips it.
 /// It is a backstop, not a budget refusal (§5.0's "no byte out" clause is about the budget): the
 /// filter leaves key-block files out and `context_egress` withholds key-block items, so in the
 /// ordinary path it never fires, and what it could add is a failed review, never a sent block.
 // MAGI FIX (MS3 §6 loop7): looked up by `batch.index`; and it trusted earlier stages to mask.
 // MAGI FIX (MS3 §6 loop13): masked before the escaping, then measured.
+fn render_prompts_noted(
+    batches: &[ReviewBatch],
+    contexts: &[Vec<ContextItem>],
+    notes: &[Vec<String>],
+    limit: usize,
+) -> Result<Vec<String>, ReviewError> {
+    render_noted_with(batches, contexts, notes, limit, &mask_secrets)
+}
+
+/// [`render_prompts_noted`] without notes, as the tests of the rendering call it.
+#[cfg(test)]
 fn render_prompts(
     batches: &[ReviewBatch],
     contexts: &[Vec<ContextItem>],
     limit: usize,
 ) -> Result<Vec<String>, ReviewError> {
-    render_prompts_with(batches, contexts, limit, &mask_secrets)
+    render_prompts_noted(batches, contexts, &[], limit)
 }
 
-/// [`render_prompts`] with the code's mask as a parameter: the seam that lets a test hand the
-/// re-scan below a prompt the mask left unmasked (the backstop is otherwise unreachable by
-/// construction, `the_rescan_backstop_fails_a_prompt_the_mask_left_a_secret_in`). Production
-/// always passes [`mask_secrets`].
+/// [`render_noted_with`] without notes, as the tests of the re-scan call it.
+#[cfg(test)]
 fn render_prompts_with(
     batches: &[ReviewBatch],
     contexts: &[Vec<ContextItem>],
+    limit: usize,
+    mask: &dyn Fn(&str) -> String,
+) -> Result<Vec<String>, ReviewError> {
+    render_noted_with(batches, contexts, &[], limit, mask)
+}
+
+/// [`render_prompts_noted`] with the code's mask as a parameter: the seam that lets a test hand the
+/// re-scan below a prompt the mask left unmasked (the backstop is otherwise unreachable by
+/// construction, `the_rescan_backstop_fails_a_prompt_the_mask_left_a_secret_in`). Production
+/// always passes [`mask_secrets`].
+fn render_noted_with(
+    batches: &[ReviewBatch],
+    contexts: &[Vec<ContextItem>],
+    notes: &[Vec<String>],
     limit: usize,
     mask: &dyn Fn(&str) -> String,
 ) -> Result<Vec<String>, ReviewError> {
@@ -1515,6 +1699,9 @@ fn render_prompts_with(
                 return Err(key_block(batch));
             }
             let mut prompt = mask(&code);
+            if let Some(lines) = notes.get(i) {
+                write_notes(&mut prompt, lines);
+            }
             if let Some(items) = contexts.get(i) {
                 write_context(&mut prompt, items);
             }
@@ -1699,6 +1886,301 @@ fn prompt_of(batch: &ReviewBatch) -> String {
         }
     }
     prompt
+}
+
+/// Where each changed unit and each changed test of a review is reviewed, built once from the
+/// planned batches ([CP2-2-C9]); batch numbers are 0-based here, shown from 1 in a note
+/// ([`shown`]). Lives as long as the review's association (DD3).
+struct Placement<'t> {
+    /// Each changed unit with an item: the batch of its item (the unit-to-item rule,
+    /// [`TestAssociation::units_placed_on`]).
+    units: BTreeMap<&'t UnitKey, usize>,
+    /// Each changed unit's label, as its extractor names it.
+    labels: &'t BTreeMap<UnitKey, String>,
+    /// Each changed test (by its companion key): the first batch with an item on its file and side
+    /// whose lines intersect it ([`item_reviews`]), and the changed units it is associated with.
+    tests: BTreeMap<&'t str, ChangedTest<'t>>,
+}
+
+/// A changed test of the review, as [`Placement`] records it.
+struct ChangedTest<'t> {
+    /// The test.
+    test: &'t AssociatedTest,
+    /// The first batch reviewing it, if any.
+    batch: Option<usize>,
+    /// The changed units it is associated with, in `changed_units` order.
+    units: Vec<&'t UnitKey>,
+}
+
+impl<'t> Placement<'t> {
+    /// Places every changed unit and every changed test of `tests` in `batches`. O(i · (log u + k)
+    /// + Σ|tests_of| · log t + c · f) for i items, c changed tests and f items on a test's file.
+    fn new(
+        batches: &[ReviewBatch],
+        tests: &'t TestAssociation,
+        labels: &'t BTreeMap<UnitKey, String>,
+    ) -> Self {
+        let mut units: BTreeMap<&'t UnitKey, usize> = BTreeMap::new();
+        let mut items: BTreeMap<&str, Vec<(usize, &BatchItem)>> = BTreeMap::new();
+        for batch in batches {
+            for item in &batch.items {
+                for unit in tests.units_placed_on(item) {
+                    units.entry(unit).or_insert(batch.index);
+                }
+                items
+                    .entry(item.file())
+                    .or_default()
+                    .push((batch.index, item));
+            }
+        }
+        let first_batch = |t: &AssociatedTest| {
+            items.get(t.file.as_str()).and_then(|on_file| {
+                on_file
+                    .iter()
+                    .find(|(_, item)| item_reviews(item, &t.file, t.old_side, t.lines))
+                    .map(|(index, _)| *index)
+            })
+        };
+        let mut changed: BTreeMap<&'t str, ChangedTest<'t>> = BTreeMap::new();
+        for unit in tests.changed_units() {
+            for test in tests.tests_of(unit).iter().filter(|t| t.changed) {
+                changed
+                    .entry(test.companion_key.as_str())
+                    .or_insert_with(|| ChangedTest {
+                        test,
+                        batch: first_batch(test),
+                        units: Vec::new(),
+                    })
+                    .units
+                    .push(unit);
+            }
+        }
+        Self {
+            units,
+            labels,
+            tests: changed,
+        }
+    }
+
+    /// The batch of `unit`'s item, if it has one. O(log u).
+    fn unit_batch(&self, unit: &UnitKey) -> Option<usize> {
+        self.units.get(unit).copied()
+    }
+
+    /// The first batch reviewing the changed test `test`, if any. O(log t).
+    fn test_batch(&self, test: &AssociatedTest) -> Option<usize> {
+        self.tests
+            .get(test.companion_key.as_str())
+            .and_then(|c| c.batch)
+    }
+}
+
+/// What a batch did with the tests of its units ([CP2-2-C8]): the cap cuts of its selection
+/// ([`TestAssociation::select_for_items`], the one selection the delivery made), the tests
+/// trimmed for space (by `assemble` or by `pay_for_growth`) and the tests withheld by egress.
+struct DeliveredTests {
+    /// Companion keys of the tests a cap left out ([`BatchTests::left_out`]).
+    capped: BTreeSet<String>,
+    /// The tests selected for the batch that its prompt does not carry for lack of room.
+    trimmed: BTreeSet<DedupKey>,
+    /// The tests that reached egress and were withheld for a secret (REQ-T11).
+    withheld: BTreeSet<DedupKey>,
+}
+
+impl DeliveredTests {
+    /// What `batch` did with its tests: its selection over `tests`, what reached egress and was
+    /// trimmed after it (`fates`), and what its prompt carries (`sent`). A selected test that never
+    /// reached egress was trimmed by `assemble` (or could not be read back, a guard of the source);
+    /// one that reached it and is neither sent nor trimmed was withheld. O(t log t).
+    fn new(
+        tests: &TestAssociation,
+        batch: &ReviewBatch,
+        fates: &TestFates,
+        sent: &[ContextItem],
+    ) -> Self {
+        let units = tests.units_of_batch(&batch.items);
+        let selection = tests.select_for_items(&units, &batch.items, &BTreeSet::new());
+        let capped = selection
+            .left_out
+            .iter()
+            .map(|(_, t)| t.companion_key.clone())
+            .collect();
+        let sent: BTreeSet<DedupKey> = sent
+            .iter()
+            .filter(|i| i.kind == ContextKind::Test)
+            .filter_map(dedup_key)
+            .collect();
+        let trimmed = selection
+            .mandatory
+            .iter()
+            .chain(&selection.optional)
+            .map(|t| test_spot(t))
+            .filter(|k| !fates.reached.contains(k) || fates.paid.contains(k))
+            .collect();
+        let withheld = fates
+            .reached
+            .iter()
+            .filter(|k| !sent.contains(*k) && !fates.paid.contains(*k))
+            .cloned()
+            .collect();
+        Self {
+            capped,
+            trimmed,
+            withheld,
+        }
+    }
+}
+
+/// The `(file, lines, side)` of an associated test: the key its context item is deduplicated by
+/// ([`dedup_key`]). O(path).
+fn test_spot(test: &AssociatedTest) -> DedupKey {
+    (test.file.clone(), test.lines, test.old_side)
+}
+
+/// The fixed notes of one batch (REQ-T09, T14, T14b, T16b, T16c, T16d), in the order of its
+/// changed units and changed tests (by the first item showing each), capped by
+/// [`capped_note_lines`]. Empty for a whole-file or directory review (D7).
+///
+/// For a changed code unit, in this order: [`TESTS_ELSEWHERE_NOTE`] when a changed test
+/// associated with it is reviewed in another batch (the first such batch); the line of its state
+/// ([`NO_TEST_FOUND_NOTE`], [`NO_ASSERTION_NOTE`] or [`ALL_SKIPPED_NOTE`]);
+/// [`TESTS_LEFT_OUT_NOTE`] when one of its tests was trimmed for space; [`TESTS_CAPPED_NOTE`] when
+/// one of its tests is among the cap cuts (membership by test, [CP2-8-C6]); and
+/// [`JUDGE_TESTS_NOTE`] when it is tested. A unit that is undetermined, or one of whose tests was
+/// withheld (REQ-T14c, T-S8), gets no line at all. For a changed test reviewed here:
+/// [`CODE_ELSEWHERE_NOTE`] when a code unit associated with it is reviewed in another batch (the
+/// first such batch). A label [`note_line`] refuses leaves its unit without any line.
+/// O(i · (log u + k) + Σ|tests_of| · log t) over the batch.
+fn batch_notes(
+    batch: &ReviewBatch,
+    placement: &Placement<'_>,
+    tests: &TestAssociation,
+    delivered: &DeliveredTests,
+    by_diff: bool,
+) -> Vec<String> {
+    if !by_diff {
+        return Vec::new();
+    }
+    let mut seen_units: BTreeSet<&UnitKey> = BTreeSet::new();
+    let mut seen_tests: BTreeSet<&str> = BTreeSet::new();
+    let mut per_unit = Vec::new();
+    for item in &batch.items {
+        for unit in tests.units_placed_on(item) {
+            if seen_units.insert(unit) {
+                per_unit.push(unit_notes(unit, batch.index, placement, tests, delivered));
+            }
+        }
+        for changed in placement.tests.values().filter(|c| {
+            c.batch == Some(batch.index)
+                && item_reviews(item, &c.test.file, c.test.old_side, c.test.lines)
+        }) {
+            if seen_tests.insert(changed.test.companion_key.as_str()) {
+                per_unit.push(test_notes(changed, batch.index, placement, tests));
+            }
+        }
+    }
+    capped_note_lines(per_unit)
+}
+
+/// The note lines of the changed code unit `unit` in batch `here` (see [`batch_notes`]). O(t).
+fn unit_notes(
+    unit: &UnitKey,
+    here: usize,
+    placement: &Placement<'_>,
+    tests: &TestAssociation,
+    delivered: &DeliveredTests,
+) -> Vec<String> {
+    let state = tests.state(unit);
+    let own = tests.tests_of(unit);
+    if state == UnitTestState::Undetermined
+        || own
+            .iter()
+            .any(|t| delivered.withheld.contains(&test_spot(t)))
+    {
+        return Vec::new();
+    }
+    let Some(label) = placement.labels.get(unit) else {
+        return Vec::new();
+    };
+    let mut texts: Vec<String> = Vec::new();
+    if let Some(n) = own
+        .iter()
+        .filter(|t| t.changed)
+        .filter_map(|t| placement.test_batch(t))
+        .filter(|&b| b != here)
+        .min()
+    {
+        texts.push(TESTS_ELSEWHERE_NOTE.replace("{n}", &shown(n).to_string()));
+    }
+    match state {
+        UnitTestState::Untested => texts.push(NO_TEST_FOUND_NOTE.to_string()),
+        UnitTestState::NoAssertion => texts.push(NO_ASSERTION_NOTE.to_string()),
+        UnitTestState::AllSkipped => texts.push(ALL_SKIPPED_NOTE.to_string()),
+        UnitTestState::Tested | UnitTestState::Undetermined => {}
+    }
+    if own
+        .iter()
+        .any(|t| delivered.trimmed.contains(&test_spot(t)))
+    {
+        texts.push(TESTS_LEFT_OUT_NOTE.to_string());
+    }
+    if own
+        .iter()
+        .any(|t| delivered.capped.contains(&t.companion_key))
+    {
+        texts.push(TESTS_CAPPED_NOTE.to_string());
+    }
+    if state == UnitTestState::Tested {
+        texts.push(JUDGE_TESTS_NOTE.to_string());
+    }
+    texts
+        .iter()
+        .map(|text| note_line(&unit.file, label, text))
+        .collect::<Option<Vec<String>>>()
+        .unwrap_or_default()
+}
+
+/// The note line of the changed test `changed`, reviewed in batch `here`: [`CODE_ELSEWHERE_NOTE`]
+/// naming the first other batch where a code unit associated with it is reviewed, if any; an
+/// undetermined unit does not count (REQ-T14c). O(units of the test).
+fn test_notes(
+    changed: &ChangedTest<'_>,
+    here: usize,
+    placement: &Placement<'_>,
+    tests: &TestAssociation,
+) -> Vec<String> {
+    changed
+        .units
+        .iter()
+        .filter(|u| tests.state(u) != UnitTestState::Undetermined)
+        .filter_map(|u| placement.unit_batch(u))
+        .filter(|&b| b != here)
+        .min()
+        .and_then(|n| {
+            note_line(
+                &changed.test.file,
+                &changed.test.label,
+                &CODE_ELSEWHERE_NOTE.replace("{n}", &shown(n).to_string()),
+            )
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Writes a batch's notes after its code: [`NOTES_OPEN`], then one line per note. Nothing is
+/// written without notes. Every note is already one sanitized line ([`note_line`]). O(bytes).
+fn write_notes(prompt: &mut String, notes: &[String]) {
+    if notes.is_empty() {
+        return;
+    }
+    if !prompt.ends_with('\n') {
+        prompt.push('\n');
+    }
+    prompt.push_str(NOTES_OPEN);
+    for note in notes {
+        prompt.push_str(note);
+        prompt.push('\n');
+    }
 }
 
 /// Writes a batch's retrieved context after its code: [`CONTEXT_HEADING`], then each item in
@@ -2125,13 +2607,13 @@ fn units_over_limit(batch_index: usize, units: &[ContextItem]) -> String {
 /// units alone pass `limit` (`oversized_unit_fails_closed`), all before any trio call; with the
 /// units the source declares ([`RagSource::units_for`]), before any `context_for` and its
 /// embedder calls (`oversized_units_fail_first`).
-async fn prepare_contexts(
+async fn prepare_contexts_tracked(
     rag: &dyn RagSource,
     given: &dyn RagSource,
     batches: &[ReviewBatch],
     limit: usize,
     summary: &mut ReviewSummary,
-) -> Result<Vec<Vec<ContextItem>>, ReviewError> {
+) -> Result<(Vec<Vec<ContextItem>>, Vec<TestFates>), ReviewError> {
     // MAGI FIX (MS3 §6 loop10): units past the limit failed after earlier batches' calls.
     // MAGI FIX (MS3 §6 loop11): each unit's egress is computed here once and reused below when
     // `context_for` brings the same units (the `units_for` contract), not computed twice.
@@ -2172,8 +2654,13 @@ async fn prepare_contexts(
         pre_units.push((egress, identity));
     }
     let mut contexts = Vec::with_capacity(batches.len());
+    let mut fates = Vec::with_capacity(batches.len());
     for (batch, (pre, promised)) in batches.iter().zip(pre_units) {
         let mut assembled = rag.context_for(batch).await?;
+        let mut fate = TestFates {
+            reached: test_spots(assembled.items.iter()),
+            paid: BTreeSet::new(),
+        };
         summary.trimmed.extend(
             assembled
                 .trimmed
@@ -2247,7 +2734,10 @@ async fn prepare_contexts(
         );
         // MAGI FIX (S6 loop 17, R4): trimmed to the room the limit leaves, not to the source's
         // charge: a growth that still fits drops nothing optional.
+        let before = test_spots(kept.iter().map(|(item, _)| item));
         let over_fit = pay_for_growth(&mut kept, fit, &promised, summary);
+        let after = test_spots(kept.iter().map(|(item, _)| item));
+        fate.paid = before.difference(&after).cloned().collect();
         if over_fit > 0 {
             // MAGI FIX (v0.26.0): the error named no unit and numbered batches from 0.
             let sent: Vec<ContextItem> = kept
@@ -2283,6 +2773,7 @@ async fn prepare_contexts(
             }
         }
         contexts.push(kept.into_iter().map(|(item, _)| item).collect());
+        fates.push(fate);
     }
     // MAGI FIX (MS3 §6 loop5): from the source given, never the bound one, which the trait
     // does not oblige to forward them.
@@ -2297,7 +2788,39 @@ async fn prepare_contexts(
     for (shown, pattern) in given.masked().into_iter().chain(rag.masked()) {
         declare_masked(summary, display_path(&shown), pattern);
     }
-    Ok(contexts)
+    Ok((contexts, fates))
+}
+
+/// [`prepare_contexts_tracked`] without the fates of the tests, as the tests of the preparation
+/// call it.
+#[cfg(test)]
+async fn prepare_contexts(
+    rag: &dyn RagSource,
+    given: &dyn RagSource,
+    batches: &[ReviewBatch],
+    limit: usize,
+    summary: &mut ReviewSummary,
+) -> Result<Vec<Vec<ContextItem>>, ReviewError> {
+    prepare_contexts_tracked(rag, given, batches, limit, summary)
+        .await
+        .map(|(contexts, _)| contexts)
+}
+
+/// What happened to the tests a batch's source assembled, for its notes ([`DeliveredTests`]).
+#[derive(Debug, Clone, Default)]
+struct TestFates {
+    /// Every test item the source brought, before egress: sent or withheld.
+    reached: BTreeSet<DedupKey>,
+    /// The test items [`pay_for_growth`] trimmed for space after egress.
+    paid: BTreeSet<DedupKey>,
+}
+
+/// The [`dedup_key`] of every test item of `items`. O(n log n).
+fn test_spots<'a>(items: impl Iterator<Item = &'a ContextItem>) -> BTreeSet<DedupKey> {
+    items
+        .filter(|item| item.kind == ContextKind::Test)
+        .filter_map(dedup_key)
+        .collect()
 }
 
 /// What the completed batches showed as context (U24, RV09): a containing unit's lines count as
