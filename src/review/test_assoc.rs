@@ -204,12 +204,16 @@ impl TestAssociation {
     /// test of its pair) is released from the source on its side once the search ends, by a guard
     /// that also runs on unwinding; a candidate that associates stays held for delivery.
     ///
-    /// Complexity: O(B·d + u·c·log + t·d·log + I·s·log f) for B the bytes of the range files and
-    /// candidates read (extraction and code-only views, blocks split to d levels), u changed units,
-    /// c candidate paths per code file (a constant of the language), t index occurrences of the
-    /// changed names (counted in the narrowest unit, d levels down), and I imports of s segments
-    /// each, resolved through a module index of the f range code files built once per review; at
-    /// most `MAX_CANDIDATE_READS` path reads per review (PM-S-6).
+    /// Complexity: O(B·d + k·log k + u·c·log + t·(d + log) + p·log k + I·s·log f) for B the bytes
+    /// of the range files and candidates read (extraction, code-only views, the calls of each test
+    /// unit computed once in one pass, and each file's units named by line; blocks split to d
+    /// levels), k the calls found, u changed units, c candidate paths per code file (a constant of
+    /// the language), t index occurrences of the changed names (counted in the narrowest unit, d
+    /// levels down, and each mapped to its test unit), p the (test unit, unit) pairs checked, each
+    /// a binary search in the test unit's calls rather than a scan of its text, and I imports of s
+    /// segments each, resolved through a module index of the f range code files built once per
+    /// review. No term multiplies a test's text by the number of units it names. At most
+    /// `MAX_CANDIDATE_READS` path reads per review (PM-S-6).
     ///
     /// # Arguments
     ///
@@ -354,6 +358,51 @@ impl MarkRuns {
     }
 }
 
+/// The named units of one side of a file, with [`narrowest_by_line`] over them.
+type NamedUnits = (Vec<SemanticUnit>, Vec<Option<usize>>);
+
+/// For each line (1-based, at position line − 1), the position in `units` of the narrowest unit
+/// that holds it; on a tie the first in `units`. Built once per file so naming a unit is a lookup,
+/// not a scan of every unit: O(Σ unit spans + n log n), the spans summing to the file's lines times
+/// the nesting depth.
+fn narrowest_by_line(units: &[SemanticUnit]) -> Vec<Option<usize>> {
+    let lines = units.iter().map(|u| u.end_line).max().unwrap_or(0) as usize;
+    let mut by_line = vec![None; lines];
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    // Widest first, and on equal width the later unit first, so the narrowest (then the first)
+    // is written last.
+    order.sort_by_key(|&i| {
+        let width = units
+            .get(i)
+            .map_or(0, |u| u.end_line.saturating_sub(u.start_line));
+        (std::cmp::Reverse(width), std::cmp::Reverse(i))
+    });
+    for i in order {
+        let Some(unit) = units.get(i) else {
+            continue;
+        };
+        let (from, to) = (
+            unit.start_line.saturating_sub(1) as usize,
+            unit.end_line as usize,
+        );
+        for slot in by_line.iter_mut().take(to).skip(from) {
+            *slot = Some(i);
+        }
+    }
+    by_line
+}
+
+/// The bytes of lines `first..=last` in a text whose line starts are `starts` ([`line_starts`]);
+/// `(0, 0)` when the lines are out of range.
+fn unit_bytes(starts: &[usize], (first, last): (u32, u32)) -> (usize, usize) {
+    let from = starts.get(first.saturating_sub(1) as usize).copied();
+    let to = starts.get(last as usize).copied();
+    match (from, to) {
+        (Some(a), Some(b)) if a <= b => (a, b),
+        _ => (0, 0),
+    }
+}
+
 /// The byte offset where each line of `text` starts, plus `text.len()` as a sentinel. O(bytes).
 fn line_starts(text: &str) -> Vec<usize> {
     let mut starts = vec![0];
@@ -375,20 +424,47 @@ fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
     MarkRuns::new(&view).text(file_text, &line_starts(file_text), unit)
 }
 
-/// Whether `view` calls `name`: the whole identifier, not preceded by an identifier character,
-/// immediately followed by `(` (also `.name(`), or by a turbofish and then `(` (`name::<T>(`).
-/// Declared limits: a Java explicit type argument (`Pay.<T>pay(`) and a space before `(` are not
-/// read as calls. O(bytes of `view`).
-fn calls(view: &str, name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
+/// The identifiers `view[from..to]` calls, as byte ranges of `view`, sorted by their text and
+/// without repeats, so a lookup is a binary search ([`TestFile::calls`]).
+///
+/// A call is a whole identifier (a maximal run of alphanumeric characters and `_`, so `.name(`
+/// counts) immediately followed by `(`, or by a turbofish and then `(` (`name::<T>(`, the
+/// turbofish scanned at most [`MAX_TURBOFISH_BYTES`]). Declared limits: a Java explicit type
+/// argument (`Pay.<T>pay(`), a space before `(`, and a turbofish holding `(` (`parse::<fn(u32)>(`)
+/// are not read as calls. Computed once per test unit per review: O(n + k·log k) for n bytes and k
+/// distinct calls.
+fn called_identifiers(view: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
-    view.match_indices(name).any(|(at, _)| {
-        let before = view.get(..at).and_then(|s| s.chars().next_back());
-        let rest = view.get(at.saturating_add(name.len())..).unwrap_or("");
-        !before.is_some_and(ident) && skip_turbofish(rest).starts_with('(')
-    })
+    let text = view.get(from..to).unwrap_or("");
+    let mut called = Vec::new();
+    let mut start: Option<usize> = None;
+    for (at, c) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        if ident(c) {
+            start.get_or_insert(at);
+            continue;
+        }
+        let Some(first) = start.take() else {
+            continue;
+        };
+        if skip_turbofish(text.get(at..).unwrap_or("")).starts_with('(') {
+            called.push((from.saturating_add(first), from.saturating_add(at)));
+        }
+    }
+    called.sort_by(|&(a, b), &(c, d)| view.get(a..b).cmp(&view.get(c..d)));
+    called.dedup_by(|&mut (a, b), &mut (c, d)| view.get(a..b) == view.get(c..d));
+    called
+}
+
+/// Whether `view` calls `name` ([`called_identifiers`] over the whole view). For tests of the call
+/// rule; the search looks calls up in each test unit's precomputed set.
+#[cfg(test)]
+fn calls(view: &str, name: &str) -> bool {
+    called_identifiers(view, 0, view.len())
+        .iter()
+        .any(|&(a, b)| view.get(a..b) == Some(name))
 }
 
 /// `rest` past a leading turbofish (`::<…>`, nested angle brackets balanced), `rest` itself when
@@ -487,6 +563,8 @@ struct TestUnit {
     skipped: bool,
     /// Whether a hunk of the range touches it (every unit, for a file reviewed whole).
     changed: bool,
+    /// The identifiers it calls, as byte ranges of its file's view ([`called_identifiers`]).
+    called: Vec<(usize, usize)>,
 }
 
 /// A named top-level unit of a range file, for the common-name count.
@@ -579,8 +657,6 @@ struct TestFile {
     path: String,
     /// Its code-only view.
     view: String,
-    /// Byte offsets of its lines ([`line_starts`]).
-    starts: Vec<usize>,
     /// Its test units, sorted by line.
     tests: Vec<TestUnit>,
     /// The side it was read from.
@@ -631,7 +707,9 @@ impl TestFile {
                     .get_or_insert_with(|| extractor.skipped_scopes(text))
                     .iter()
                     .any(|&(a, b)| (a..=b).contains(&lines.0));
+                let (from, to) = unit_bytes(&starts, lines);
                 tests.push(TestUnit {
+                    called: called_identifiers(&view, from, to),
                     label: member.name.clone(),
                     lines,
                     cost: estimate_tokens(&member.content),
@@ -645,7 +723,6 @@ impl TestFile {
         let file = Self {
             path: path.to_string(),
             view,
-            starts,
             tests,
             old_side,
             changed,
@@ -653,16 +730,11 @@ impl TestFile {
         (file, spans)
     }
 
-    /// The code-only view of one of its test units.
-    fn view_of(&self, test: &TestUnit) -> &str {
-        let byte = |line: u32, next: bool| {
-            let at = if next { line } else { line.saturating_sub(1) };
-            self.starts.get(at as usize).copied()
-        };
-        match (byte(test.lines.0, false), byte(test.lines.1, true)) {
-            (Some(a), Some(b)) if a <= b => self.view.get(a..b).unwrap_or(""),
-            _ => "",
-        }
+    /// Whether test unit `test` calls `name`: a binary search in its precomputed calls. O(log k).
+    fn calls(&self, test: &TestUnit, name: &str) -> bool {
+        test.called
+            .binary_search_by(|&(a, b)| self.view.get(a..b).unwrap_or("").cmp(name))
+            .is_ok()
     }
 
     /// The position of the test unit that holds `line`, if any. O(log t).
@@ -897,7 +969,7 @@ impl<'a> Search<'a> {
     /// side read for an old-side unit is released when the search ends, like a candidate it does
     /// not keep.
     fn resolve_names(&mut self) {
-        let mut defs: BTreeMap<(&str, bool), Vec<SemanticUnit>> = BTreeMap::new();
+        let mut defs: BTreeMap<(&str, bool), NamedUnits> = BTreeMap::new();
         for (i, unit) in self.units.iter().enumerate() {
             let file = unit.file.as_str();
             let Some(extractor) = self.registry.get(file) else {
@@ -911,25 +983,29 @@ impl<'a> Search<'a> {
                     if bytes.is_some() {
                         read.push((Face::Old, file.to_string(), false));
                     }
-                    bytes
+                    let units = bytes
                         .and_then(|b| String::from_utf8(b).ok())
-                        .map_or_else(Vec::new, |t| definition_units(extractor, file, &t))
+                        .map_or_else(Vec::new, |t| definition_units(extractor, file, &t));
+                    let by_line = narrowest_by_line(&units);
+                    (units, by_line)
                 } else {
-                    range_pos
+                    let units = range_pos
                         .get(file)
                         .and_then(|&p| range.get(p))
                         .and_then(|r| r.text.as_deref())
-                        .map_or_else(Vec::new, |t| definition_units(extractor, file, t))
+                        .map_or_else(Vec::new, |t| definition_units(extractor, file, t));
+                    let by_line = narrowest_by_line(&units);
+                    (units, by_line)
                 }
             });
             let line = unit.lines.0;
-            let name = defs.get(&(file, unit.old_side)).and_then(|units| {
-                units
-                    .iter()
-                    .filter(|u| (u.start_line..=u.end_line).contains(&line))
-                    .min_by_key(|u| u.end_line.saturating_sub(u.start_line))
-                    .map(|u| u.name.clone())
-            });
+            let name = defs
+                .get(&(file, unit.old_side))
+                .and_then(|(units, by_line)| {
+                    let at = (*by_line.get(line.saturating_sub(1) as usize)?)?;
+                    units.get(at)
+                })
+                .map(|u| u.name.clone());
             if let Some(slot) = self.names.get_mut(i) {
                 *slot = name;
             }
@@ -1065,13 +1141,14 @@ impl<'a> Search<'a> {
             file.tests
                 .iter()
                 .map(|test| {
-                    let view = file.view_of(test);
                     let called: Vec<usize> = units
                         .iter()
-                        .filter(|(_, name)| calls(view, name))
+                        .filter(|(_, name)| file.calls(test, name))
                         .map(|(i, _)| *i)
                         .collect();
-                    if called.is_empty() && whole_file && !file_names.iter().any(|n| calls(view, n))
+                    if called.is_empty()
+                        && whole_file
+                        && !file_names.iter().any(|n| file.calls(test, n))
                     {
                         units.iter().map(|(i, _)| *i).collect()
                     } else {
@@ -1290,7 +1367,7 @@ impl<'a> Search<'a> {
                     self.range
                         .get(pos)
                         .and_then(|r| r.file.as_ref())
-                        .and_then(|f| f.tests.get(t).map(|test| calls(f.view_of(test), &name)))
+                        .and_then(|f| f.tests.get(t).map(|test| f.calls(test, &name)))
                         .unwrap_or(false)
                 })
                 .collect();
