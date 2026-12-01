@@ -966,9 +966,30 @@ fn item_side_range(item: &BatchItem, old_side: bool) -> Option<(u32, u32)> {
     }
 }
 
+/// The tokens `item` takes alone in an empty batch with its `companions`: its rendered tokens, its
+/// file's header and each distinct companion key once, by the one empty-batch rule
+/// ([`empty_batch_tokens`]) the planner and the packer read. A source asks it to know how many
+/// companions an item can drag before it no longer fits a batch by itself (REQ-T10e). O(companions).
+pub fn alone_tokens(item: &BatchItem, companions: &[Companion]) -> usize {
+    empty_batch_tokens(&[Charge {
+        file: item.file(),
+        tokens: item.rendered_tokens(),
+        header_tokens: estimate_tokens(&file_header(item.file())),
+        companions,
+    }])
+}
+
 /// Whether two non-empty `(first, last)` ranges share a line.
 fn intersects(a: (u32, u32), b: (u32, u32)) -> bool {
     a.0 <= a.1 && b.0 <= b.1 && a.0 <= b.1 && b.0 <= a.1
+}
+
+/// Whether `item` puts lines `lines` of `file` in front of the mage on `old_side`: the item is on
+/// that file and its lines on that side intersect `lines`. The one predicate behind the
+/// unit-to-item rule and behind "this test is reviewed as code in this batch" (REQ-T10e).
+/// O(1).
+pub fn item_reviews(item: &BatchItem, file: &str, old_side: bool, lines: (u32, u32)) -> bool {
+    item.file() == file && item_side_range(item, old_side).is_some_and(|r| intersects(r, lines))
 }
 
 /// The unit-to-item rule: the first item, in item order, on `unit`'s file and side whose lines
@@ -981,8 +1002,7 @@ fn unit_item(
     by_file.get(unit.file.as_str())?.iter().copied().find(|&i| {
         slots
             .get(i)
-            .and_then(|s| item_side_range(&s.item, unit.old_side))
-            .is_some_and(|r| intersects(r, unit.lines))
+            .is_some_and(|s| item_reviews(&s.item, &unit.file, unit.old_side, unit.lines))
     })
 }
 

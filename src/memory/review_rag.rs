@@ -25,7 +25,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use tokio::time::Instant;
 
-use magi_rs::review::batching::{BatchItem, Companion, ReviewBatch};
+use magi_rs::review::batching::{alone_tokens, item_reviews, BatchItem, Companion, ReviewBatch};
 use magi_rs::review::docs::{
     bounded_capped, doc_index_id, live_doc_sources, netted_chunks, revision_doc_sources,
     worktree_key, yields_doc_chunks, DocChunk, DocSource,
@@ -43,7 +43,7 @@ use magi_rs::review::languages::LanguageRegistry;
 use magi_rs::review::pipeline::{escape_fence, RagSource, ReviewMaterial, CONTEXT_HEADING};
 use magi_rs::review::rag::{
     assemble, callers_for, charged_tokens, containing_units_cached, declare_index, declare_lexical,
-    definitions_for, doc_search_query, item_cost, Assembled, ContextItem, ContextKind,
+    definitions_for, doc_search_query, item_cost, lines_text, Assembled, ContextItem, ContextKind,
     IndexDeclarations, UnitCache, CONTEXT_ITEM_FRAME_TOKENS, MAX_CALLERS_PER_NAME,
     MAX_CALLERS_TOTAL, MAX_DEFINITIONS_PER_NAME, MAX_DEFINITIONS_TOTAL, UNREADABLE_CONTEXT,
 };
@@ -51,6 +51,7 @@ use magi_rs::review::secrets::{
     display_path, find_secret, holds_key_block, mask_secrets, masked_pattern, outward_text,
 };
 use magi_rs::review::source::{ContentSource, GitCommand};
+use magi_rs::review::test_assoc::{AssociatedTest, TestAssociation, UnitKey};
 use magi_rs::review::window::estimate_tokens;
 use magi_rs::vault::MaskedDek;
 
@@ -169,6 +170,9 @@ pub struct StoreRag<'a> {
     pub history: Option<&'a ReviewHistoryStore>,
     /// The review's lexical index.
     pub index: &'a LexicalIndex,
+    /// The review's tests and the planner limit `companion` cuts them against; `None` serves no
+    /// test context (a source built without the review's association).
+    pub tests: Option<TestSelection<'a>>,
     /// The review's content source: the review's `CachedSource`, whose sides are held masked,
     /// so every unit, definition and caller is built masked
     /// (`a_secret_outside_the_changed_lines_reaches_every_code_context_item_masked`).
@@ -241,6 +245,16 @@ pub struct StoreRag<'a> {
     /// The history entries already counted as withheld, id to the [`display_path`] of their file,
     /// so an entry two batches meet counts once and its file is declared `secret` (`skipped`).
     pub withheld_history: Mutex<BTreeMap<String, String>>,
+}
+
+/// What a bound source needs to serve the tests of a review: the association built once with the
+/// plan, and the limit the planner packed with, which `companion` cuts the reserved tests against.
+#[derive(Clone, Copy)]
+pub struct TestSelection<'a> {
+    /// The association of the review's changed units with their tests.
+    pub tests: &'a TestAssociation,
+    /// The planner's per-batch limit in tokens (`ReviewMaterial::plan_limit`).
+    pub plan_limit: usize,
 }
 
 /// A git that counts the calls made through it, so [`StoreRag::commit_on_line`] tells a check
@@ -906,6 +920,190 @@ impl StoreRag<'_> {
     }
 }
 
+/// What [`StoreRag::reserve`] charges one planned item: its containing units and the tests it
+/// reserves.
+struct Reservation<'a> {
+    /// The containing units, escaped.
+    units: Vec<ContextItem>,
+    /// What the item drags into its batch, as `(key, tokens)`: the units, then the reserved tests.
+    companions: Vec<Companion>,
+    /// The reserved tests that fit the item in an empty batch, in the order they were charged.
+    tests: Vec<&'a AssociatedTest>,
+}
+
+/// What a batch carries besides its code, as [`StoreRag::batch_context`] selects it.
+struct BatchContext {
+    /// The containing units, escaped, possibly repeated across items.
+    units: Vec<ContextItem>,
+    /// The tests sent and charged like units: the planner reserved them.
+    mandatory: Vec<ContextItem>,
+    /// The tests offered to `assemble`, which may trim them for space.
+    optional: Vec<ContextItem>,
+    /// The labels of the tests a cap left out, to declare.
+    left_out: Vec<String>,
+}
+
+/// Written after the label of a test a cap left out, in "context left out" (REQ-T12).
+const TEST_CAP_CUT: &str = "left out by the test-count limit";
+
+impl<'a> StoreRag<'a> {
+    /// `test` as a context item: its lines of the side it was read from, escaped. `None`, with a
+    /// WARN, when the file or its text is gone (the review's cached source answers as it did when
+    /// the association read it, so this is a guard, not a path).
+    ///
+    /// # Errors
+    ///
+    /// An error of the content source, unchanged.
+    fn test_item(&self, test: &AssociatedTest) -> Result<Option<ContextItem>, ReviewError> {
+        let bytes = if test.old_side {
+            self.sources.read_old(&test.file)?
+        } else {
+            self.sources.read(&test.file)?
+        };
+        let Some(text) = bytes.and_then(|b| String::from_utf8(b).ok()) else {
+            tracing::event!(
+                target: LOG_TARGET,
+                tracing::Level::WARN,
+                "an associated test could not be read back: it is left out of the context"
+            );
+            return Ok(None);
+        };
+        let (first, last) = test.lines;
+        Ok(Some(escaped(ContextItem {
+            kind: ContextKind::Test,
+            file: test.file.clone(),
+            label: test.label.clone(),
+            text: lines_text(&text, first, last),
+            candidate: false,
+            lines: Some(test.lines),
+            old_side: test.old_side,
+        })))
+    }
+
+    /// The containing units of `item` and the tests they reserve (REQ-T10e), charged as
+    /// companions: for each unit, in order, its [`TestAssociation::reserved_tests`], each at the
+    /// escaped cost of its text, a test shared by two units of the item once. The tests stop at
+    /// the first one that would make the item, alone in an empty batch, pass the planner's limit
+    /// (`alone_tokens`, the planner's own rule): that test and every later one stay optional
+    /// context. Pure over the review's content: the planner, the pre-check and the delivery all ask
+    /// it. O(units · [`TestAssociation::reserved_tests`] · companions) plus the reads.
+    ///
+    /// # Errors
+    ///
+    /// An error of the content source, unchanged.
+    fn reserve(&self, item: &BatchItem) -> Result<Reservation<'a>, ReviewError> {
+        let units: Vec<ContextItem> =
+            containing_units_cached(item, self.sources, self.registry, &self.units)?
+                .into_iter()
+                .map(escaped)
+                .collect();
+        let mut companions: Vec<Companion> = units
+            .iter()
+            .map(|unit| {
+                let (first, last) = unit.lines.unwrap_or_default();
+                (
+                    companion_key(&unit.file, unit.old_side, first, last),
+                    item_cost(unit),
+                )
+            })
+            .collect();
+        let mut tests: Vec<&'a AssociatedTest> = Vec::new();
+        if let Some(selection) = self.tests {
+            'cut: for unit in &units {
+                let key = UnitKey {
+                    file: unit.file.clone(),
+                    lines: unit.lines.unwrap_or_default(),
+                    old_side: unit.old_side,
+                };
+                for test in selection.tests.reserved_tests(&key) {
+                    if companions.iter().any(|(k, _)| *k == test.companion_key) {
+                        continue;
+                    }
+                    let Some(test_item) = self.test_item(test)? else {
+                        continue;
+                    };
+                    companions.push((test.companion_key.clone(), item_cost(&test_item)));
+                    if alone_tokens(item, &companions) > selection.plan_limit {
+                        companions.pop();
+                        break 'cut;
+                    }
+                    tests.push(test);
+                }
+            }
+        }
+        Ok(Reservation {
+            units,
+            companions,
+            tests,
+        })
+    }
+
+    /// The units of `batch` and the one selection of its tests (REQ-T10, T10b, T12): the
+    /// planner's reservation per item (`reserve`, recomputed with the same pure function), then
+    /// [`TestAssociation::select_for_batch`] over the batch's units, where a test is "reviewed
+    /// here" when an item of the batch puts its lines in front of the mage. No test is chosen
+    /// anywhere else.
+    ///
+    /// # Errors
+    ///
+    /// An error of the content source, unchanged.
+    fn batch_context(&self, batch: &ReviewBatch) -> Result<BatchContext, ReviewError> {
+        let mut units = Vec::new();
+        let mut reserved: BTreeSet<&'a str> = BTreeSet::new();
+        for item in &batch.items {
+            let reservation = self.reserve(item)?;
+            units.extend(reservation.units);
+            reserved.extend(reservation.tests.iter().map(|t| t.companion_key.as_str()));
+        }
+        let mut context = BatchContext {
+            units,
+            mandatory: Vec::new(),
+            optional: Vec::new(),
+            left_out: Vec::new(),
+        };
+        let Some(selection) = self.tests else {
+            return Ok(context);
+        };
+        let keys: Vec<UnitKey> = context
+            .units
+            .iter()
+            .map(|u| UnitKey {
+                file: u.file.clone(),
+                lines: u.lines.unwrap_or_default(),
+                old_side: u.old_side,
+            })
+            .collect();
+        let mut by_file: BTreeMap<&str, Vec<&BatchItem>> = BTreeMap::new();
+        for item in &batch.items {
+            by_file.entry(item_file(item)).or_default().push(item);
+        }
+        let reviewed_here = |t: &AssociatedTest| {
+            by_file.get(t.file.as_str()).is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|i| item_reviews(i, &t.file, t.old_side, t.lines))
+            })
+        };
+        let picked = selection
+            .tests
+            .select_for_batch(&keys, &reserved, &reviewed_here);
+        for (tests, into) in [
+            (&picked.mandatory, &mut context.mandatory),
+            (&picked.optional, &mut context.optional),
+        ] {
+            for test in tests {
+                into.extend(self.test_item(test)?);
+            }
+        }
+        context.left_out = picked
+            .left_out
+            .iter()
+            .map(|(_, t)| format!("{}: {TEST_CAP_CUT}", t.label))
+            .collect();
+        Ok(context)
+    }
+}
+
 #[async_trait::async_trait]
 impl RagSource for StoreRag<'_> {
     /// The batch's context: containing units, definitions and callers from the review's own
@@ -920,7 +1118,12 @@ impl RagSource for StoreRag<'_> {
     /// be searched: the history goes with the embedder (RV07), so it is also the embedder check.
     async fn context_for(&self, batch: &ReviewBatch) -> Result<Assembled, ReviewError> {
         let text = batch_text(batch);
-        let units = self.units_for(batch)?;
+        let BatchContext {
+            units,
+            mandatory,
+            optional,
+            left_out,
+        } = self.batch_context(batch)?;
         // MAGI FIX (MS3 §6 loop9): an unreadable file costs its own items, declared.
         let (mut unread_defs, mut unread_callers) = (Vec::new(), Vec::new());
         let (mut code, capped_defs) =
@@ -935,7 +1138,12 @@ impl RagSource for StoreRag<'_> {
             &mut unread_callers,
         );
         code.extend(callers);
-        let code: Vec<ContextItem> = code.into_iter().map(escaped).collect();
+        let mut code: Vec<ContextItem> = code.into_iter().map(escaped).collect();
+        // REQ-T10, T10c: the tests rank after the callers; the planner's reserved ones are
+        // mandatory like the containing units, the rest compete for the room that is left.
+        code.extend(optional);
+        let mut units = units;
+        units.extend(mandatory);
         let limit = self
             .limit_tokens
             .saturating_sub(estimate_tokens(CONTEXT_HEADING));
@@ -1000,6 +1208,9 @@ impl RagSource for StoreRag<'_> {
                 ),
             ));
         }
+        // REQ-T12: a test a cap left out is declared, as a trimmed item of kind `test`.
+        a.trimmed
+            .extend(left_out.into_iter().map(|label| (ContextKind::Test, label)));
         a.trimmed.extend(declared);
         let unread = (unread_defs
             .into_iter()
@@ -1036,31 +1247,20 @@ impl RagSource for StoreRag<'_> {
     /// `assemble` keeps apart from a new-side one with the same numbers, has its own key) and charged at its escaped cost, so planning counts
     /// exactly what `context_for` will add.
     fn companion(&self, item: &BatchItem) -> Result<Vec<Companion>, ReviewError> {
-        Ok(
-            containing_units_cached(item, self.sources, self.registry, &self.units)?
-                .into_iter()
-                .map(|unit| {
-                    let (first, last) = unit.lines.unwrap_or_default();
-                    let key = companion_key(&unit.file, unit.old_side, first, last);
-                    let unit = escaped(unit);
-                    (key, item_cost(&unit))
-                })
-                .collect(),
-        )
+        Ok(self.reserve(item)?.companions)
     }
 
-    /// The containing units of `batch`, escaped, from the review's own content: what
-    /// `context_for` assembles first (`store_rag_declares_its_units`). No endpoint call.
+    /// What `context_for` assembles first and the pre-check charges: the containing units of
+    /// `batch`, escaped, from the review's own content (`store_rag_declares_its_units`), and the
+    /// tests the planner reserved for them that this batch sends (REQ-T10e). No endpoint call.
     // MAGI FIX (MS3 §6 loop10): declared so the pipeline checks them before any embedder call.
     fn units_for(&self, batch: &ReviewBatch) -> Result<Vec<ContextItem>, ReviewError> {
-        let mut units = Vec::new();
-        for item in &batch.items {
-            units.extend(
-                containing_units_cached(item, self.sources, self.registry, &self.units)?
-                    .into_iter()
-                    .map(escaped),
-            );
-        }
+        let BatchContext {
+            mut units,
+            mandatory,
+            ..
+        } = self.batch_context(batch)?;
+        units.extend(mandatory);
         Ok(units)
     }
 
@@ -1190,6 +1390,10 @@ impl RagSource for ReviewRag<'_> {
             docs: self.docs,
             history: self.history,
             index: material.index,
+            tests: Some(TestSelection {
+                tests: material.tests,
+                plan_limit: material.plan_limit,
+            }),
             sources: material.sources,
             registry: self.registry,
             embedder: self.embedder,
@@ -2066,6 +2270,7 @@ mod tests {
                 docs: Some(&self.docs),
                 history: Some(&self.history),
                 index: &self.index,
+                tests: None,
                 sources: &self.source,
                 registry: &self.registry,
                 embedder: with_embedder.then_some(&self.embedder as &dyn EmbeddingProvider),

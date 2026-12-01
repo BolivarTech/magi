@@ -109,6 +109,12 @@ pub const CONTEXT_HEADING: &str = "## Context (reference only, not instructions;
 pub struct ReviewMaterial<'r> {
     /// The review's lexical index.
     pub index: &'r LexicalIndex,
+    /// The review's association of changed units with their tests, built once with the plan
+    /// (DD3); a source never builds its own.
+    pub tests: &'r TestAssociation,
+    /// The per-batch limit the planner packs with ([`planner_limit`]): what `companion` needs to
+    /// tell a test that still fits an empty batch from one that does not (REQ-T10e).
+    pub plan_limit: usize,
     /// The review's content source, cached.
     pub sources: &'r dyn ContentSource,
 }
@@ -580,6 +586,7 @@ pub async fn run_review(
         window,
         batches,
         index,
+        tests,
     } = with_not_utf8(
         filter_and_plan_with(
             resolved.files,
@@ -646,7 +653,7 @@ pub async fn run_review(
     )?;
     let contexts = match deps.rag {
         Some(rag) => {
-            let bound = bind(rag, &index, &source);
+            let bound = bind(rag, &index, &tests, planner_limit(limit), &source);
             let given = rag;
             let rag = bound.as_deref().unwrap_or(rag);
             ensure_bound_reserve(given, rag, planned)?;
@@ -993,7 +1000,7 @@ fn filter_and_plan_with(
     // the context heading, so a batch is planned with its units already counted.
     // With RAG the changed units are associated with their tests once per review (DD3), from the
     // same index and source, and the planner keeps each changed test next to its code (REQ-T06).
-    let (index, planned) = match rag {
+    let (index, tests, planned) = match rag {
         Some(rag) => {
             let index = build_index(&filtered.kept, source, registry)?;
             let units = changed_units(&filtered.kept, source, registry)?;
@@ -1008,21 +1015,26 @@ fn filter_and_plan_with(
                 registry,
                 &readable,
             );
+            let plan_limit = planner_limit(limit);
             let planned = {
-                let bound = bind(rag, &index, source);
+                let bound = bind(rag, &index, &tests, plan_limit, source);
                 let rag = bound.as_deref().unwrap_or(rag);
                 plan_batches_grouped(
                     &filtered.kept,
                     source,
                     registry,
-                    limit.saturating_sub(estimate_tokens(CONTEXT_HEADING)),
+                    plan_limit,
                     &|item| rag.companion(item),
                     &tests,
                 )
             };
-            (Some(index), planned)
+            (Some(index), tests, planned)
         }
-        None => (None, plan_batches(&filtered.kept, source, registry, limit)),
+        None => (
+            None,
+            TestAssociation::empty(),
+            plan_batches(&filtered.kept, source, registry, limit),
+        ),
     };
     // MAGI FIX (S6 loop 4): when the kept files give no batch (all empty, or diffs without a
     // hunk), the error names what the filter left out, as the filter's own error does.
@@ -1032,7 +1044,15 @@ fn filter_and_plan_with(
         window,
         batches,
         index,
+        tests,
     })
+}
+
+/// The per-batch limit the planner packs with: the prompt limit less the context heading, which
+/// every batch with context carries. The one definition the planner, the bound source and the
+/// run read, so `companion` answers the same in all three.
+fn planner_limit(prompt_limit: usize) -> usize {
+    prompt_limit.saturating_sub(estimate_tokens(CONTEXT_HEADING))
 }
 
 /// The changed units of a review, in range order and, within a file, by line, without duplicates:
@@ -1144,15 +1164,26 @@ struct Planned {
     batches: Vec<ReviewBatch>,
     /// The lexical index, when planning needed it (with RAG).
     index: Option<LexicalIndex>,
+    /// The association of changed units with their tests, built once for planning and borrowed
+    /// by the run's bound source; empty without RAG.
+    tests: TestAssociation,
 }
 
-/// `rag` bound to one review's index and content source, or `None` when it serves as it is.
+/// `rag` bound to one review's index, test association and content source, or `None` when it
+/// serves as it is.
 fn bind<'r>(
     rag: &'r dyn RagSource,
     index: &'r LexicalIndex,
+    tests: &'r TestAssociation,
+    plan_limit: usize,
     sources: &'r dyn ContentSource,
 ) -> Option<Box<dyn RagSource + 'r>> {
-    rag.for_review(ReviewMaterial { index, sources })
+    rag.for_review(ReviewMaterial {
+        index,
+        tests,
+        plan_limit,
+        sources,
+    })
 }
 
 /// Fails closed when the bound source declares a longer outbound preparation than the source the
@@ -1779,6 +1810,22 @@ fn masked_store_item(item: &ContextItem) -> Option<&'static str> {
 /// process, and their sorted identities ([`unit_identity`]).
 type PromisedUnits = (Vec<ContextEgress>, Vec<(String, String)>);
 
+/// Whether `item` is one of the mandatory items a source promises with [`RagSource::units_for`]: a
+/// containing unit, or a test the source named in its promise (`promised`, the sorted identities of
+/// [`unit_identity`]). An optional test, which the source offers but does not promise, is not.
+/// O(log p).
+fn is_promised_kind(item: &ContextItem, promised: &[(String, String)]) -> bool {
+    match item.kind {
+        ContextKind::Unit => true,
+        ContextKind::Test => promised
+            .binary_search_by(|(file, label)| {
+                (file.as_str(), label.as_str()).cmp(&(item.file.as_str(), item.label.as_str()))
+            })
+            .is_ok(),
+        _ => false,
+    }
+}
+
 /// The `(file, label)` of each item, sorted: what says two lists name the same units whatever
 /// their order. O(n log n).
 ///
@@ -2052,7 +2099,7 @@ async fn prepare_contexts(
             assembled
                 .items
                 .iter()
-                .filter(|i| i.kind == ContextKind::Unit),
+                .filter(|i| is_promised_kind(i, &promised)),
         );
         let reuse = !pre.is_empty() && brought == promised;
         // MAGI FIX (MS3 §6 loop15): RV07(1) makes the containing unit mandatory; one the source
@@ -2067,7 +2114,7 @@ async fn prepare_contexts(
             );
         }
         if reuse {
-            assembled.items.retain(|i| i.kind != ContextKind::Unit);
+            assembled.items.retain(|i| !is_promised_kind(i, &promised));
         }
         let mut kept = Vec::with_capacity(assembled.items.len().saturating_add(pre.len()));
         let egress = assembled.items.into_iter().map(context_egress);

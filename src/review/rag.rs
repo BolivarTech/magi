@@ -518,7 +518,7 @@ fn read_or_note(
 }
 
 /// Lines `first..=last` (1-based) of `text`, joined by `\n`. O(`last`).
-fn lines_text(text: &str, first: u32, last: u32) -> String {
+pub fn lines_text(text: &str, first: u32, last: u32) -> String {
     let skip = first.saturating_sub(1) as usize;
     let take = (last.saturating_add(1).saturating_sub(first)) as usize;
     text.lines()

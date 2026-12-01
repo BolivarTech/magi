@@ -73,6 +73,8 @@ pub struct AssociatedTest {
     pub old_side: bool,
     /// Whether the test is in the range (reviewed as code) or not.
     pub changed: bool,
+    /// The token cost of the test unit's text: the size of the REQ-T10b order.
+    pub cost: usize,
     /// `"test:"` followed by the shape of `review_rag::companion_key` (length-prefixed file, `old:`
     /// marker for the old side, `first-last`): a namespace distinct from unit keys, and distinct
     /// between the two sides of one path and range.
@@ -104,7 +106,7 @@ pub const MAX_TESTS_TOTAL: usize = 12;
 
 /// What one batch does with the tests associated to its units (REQ-T10, T10b, T10e, T12), as
 /// [`TestAssociation::select_for_batch`] decides it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BatchTests<'s> {
     /// The survivors of the [`MAX_TESTS_TOTAL`] cut that the planner reserved: sent and charged,
     /// never trimmed for space.
@@ -180,6 +182,18 @@ const RELATIVE_CURRENT: &str = "./";
 
 /// The prefix of a relative import one folder up.
 const RELATIVE_PARENT: &str = "../";
+
+/// A test the window of a unit offers to a batch, before the [`MAX_TESTS_TOTAL`] cut.
+struct WindowTest<'s> {
+    /// The unit the test was first met under, in batch order.
+    unit: &'s UnitKey,
+    /// The test.
+    test: &'s AssociatedTest,
+    /// The position of `unit` among the batch's units.
+    position: usize,
+    /// Whether the planner reserved the test.
+    mandatory: bool,
+}
 
 impl TestAssociation {
     /// Associates the changed units with their tests. Never fails (REQ-T07): anything it cannot
@@ -308,21 +322,102 @@ impl TestAssociation {
             .unwrap_or(&[])
     }
 
-    /// The tests `unit` reserves when planning (REQ-T10e).
+    /// The tests `unit` reserves when planning (REQ-T10e), in the order of [`Self::tests_of`]: the
+    /// first [`MAX_TESTS_PER_UNIT`] associated tests (a changed test takes its slot whether or not
+    /// it is sent, [PM-C9]), less every CHANGED test whose [`Self::anchor_of`] is `unit`. Such a
+    /// test is reviewed as code with `unit` when the planner grouped them, and when the pair did
+    /// not fit an empty batch it is optional context (REQ-T10e, T-S22), so it is never a mandatory
+    /// companion.
+    ///
+    /// Independent of where batches fall and of the limit, so it never depends on the packing it
+    /// feeds. O([`MAX_TESTS_PER_UNIT`] · log t).
     pub fn reserved_tests(&self, unit: &UnitKey) -> Vec<&AssociatedTest> {
-        let _ = unit;
-        todo!("T5 Green")
+        self.tests_of(unit)
+            .iter()
+            .take(MAX_TESTS_PER_UNIT)
+            .filter(|t| {
+                !(t.changed && !t.old_side && self.anchor_of(&t.file, t.lines) == Some(unit))
+            })
+            .collect()
     }
 
-    /// The one per-batch selection of tests (REQ-T10, T10b, T12).
+    /// The one per-batch selection of tests (REQ-T10, T10b, T12): the only place
+    /// [`MAX_TESTS_TOTAL`] and the REQ-T10b batch order are applied, shared by the planner (through
+    /// `reserved`), the pre-check and the delivery.
+    ///
+    /// `units` are the batch's changed units, in batch order; `reserved` holds the distinct test
+    /// companion keys the planner charged for the batch's items; `reviewed_here` says whether a
+    /// test is reviewed as code in this batch. For each unit its first [`MAX_TESTS_PER_UNIT`] tests
+    /// of [`Self::tests_of`] are its window. A test reviewed here is neither sent nor left out,
+    /// inside the window or past it. Of the rest, a window test whose key is in `reserved` is
+    /// mandatory, any other window test is optional, and every test past the window is left out.
+    /// Mandatory and optional tests together are cut to [`MAX_TESTS_TOTAL`] in the REQ-T10b order
+    /// (changed first, smaller cost, batch order of the first unit that met the test, file, first
+    /// line), each keeping its class; the rest are left out. A test of several units counts once,
+    /// and so does a unit repeated in `units`.
+    ///
+    /// `reserved` is borrowed for the call only: the result borrows `self` and `units`.
+    ///
+    /// Complexity: O(Σ|tests_of(unit)| + t log t) for t ≤ units × [`MAX_TESTS_PER_UNIT`]; every
+    /// associated test is visited once and `reviewed_here` is asked once per visit.
     pub fn select_for_batch<'s>(
         &'s self,
         units: &'s [UnitKey],
         reserved: &BTreeSet<&str>,
         reviewed_here: &dyn Fn(&AssociatedTest) -> bool,
     ) -> BatchTests<'s> {
-        let _ = (units, reserved, reviewed_here);
-        todo!("T5 Green")
+        let mut seen_units: BTreeSet<&UnitKey> = BTreeSet::new();
+        let mut windowed: BTreeSet<&str> = BTreeSet::new();
+        let mut candidates: Vec<WindowTest<'s>> = Vec::new();
+        let mut past: Vec<(&'s UnitKey, &'s AssociatedTest)> = Vec::new();
+        for (position, unit) in units.iter().enumerate() {
+            if !seen_units.insert(unit) {
+                continue;
+            }
+            for (slot, test) in self.tests_of(unit).iter().enumerate() {
+                if reviewed_here(test) {
+                    continue;
+                }
+                if slot >= MAX_TESTS_PER_UNIT {
+                    past.push((unit, test));
+                } else if windowed.insert(test.companion_key.as_str()) {
+                    candidates.push(WindowTest {
+                        unit,
+                        test,
+                        position,
+                        mandatory: reserved.contains(test.companion_key.as_str()),
+                    });
+                }
+            }
+        }
+        let order = |c: &WindowTest<'s>| {
+            (
+                !c.test.changed,
+                c.test.cost,
+                c.position,
+                c.test.file.as_str(),
+                c.test.lines.0,
+            )
+        };
+        candidates.sort_by(|a, b| order(a).cmp(&order(b)));
+        let mut selected = BatchTests {
+            mandatory: Vec::new(),
+            optional: Vec::new(),
+            left_out: Vec::new(),
+        };
+        for (rank, c) in candidates.into_iter().enumerate() {
+            match (rank < MAX_TESTS_TOTAL, c.mandatory) {
+                (true, true) => selected.mandatory.push(c.test),
+                (true, false) => selected.optional.push(c.test),
+                (false, _) => selected.left_out.push((c.unit, c.test)),
+            }
+        }
+        for (unit, test) in past {
+            if windowed.insert(test.companion_key.as_str()) {
+                selected.left_out.push((unit, test));
+            }
+        }
+        selected
     }
 
     /// The first associated unit, in range order, of the changed test unit a planned range
@@ -1145,6 +1240,7 @@ impl<'a> Search<'a> {
                 lines: test.lines,
                 old_side: file.old_side,
                 changed: file.changed && test.changed,
+                cost: test.cost,
                 companion_key: companion_key(&file.path, file.old_side, test.lines),
             },
             cost: test.cost,
@@ -3952,7 +4048,13 @@ mod tests {
             .collect();
         let sel = a.select_for_batch(units, &keys, &|_| false);
         assert_eq!(sel.mandatory.len(), MAX_TESTS_TOTAL);
-        assert!(sel.left_out.iter().all(|(k, _)| **k == units[4]));
+        let out: Vec<&str> = sel.left_out.iter().map(|(_, t)| t.label.as_str()).collect();
+        assert_eq!(out.iter().filter(|n| n.starts_with("test_f4_")).count(), 3);
+        assert_eq!(
+            out.iter().filter(|n| **n == "test_shared").count(),
+            1,
+            "the shared test is declared once: {out:?}"
+        );
         let names: BTreeSet<&str> = sel.mandatory.iter().map(|t| t.label.as_str()).collect();
         assert_eq!(names.len(), MAX_TESTS_TOTAL, "no test twice");
         assert!(!names.iter().any(|n| n.starts_with("test_f4_")));
