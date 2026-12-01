@@ -7536,4 +7536,74 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn an_ai_tarot_shaped_range_reviews_each_code_file_with_its_tests() {
+        // Criterion 4 fallback (U5): code in src/tarot_engine/, tests in tests/unit/, fillers in between so the
+        // range needs several batches, as in planning/evidence/ai-tarot-ms1-ms2-c2-after.out.
+        let limit = runner_limit(&pool());
+        // [CP2-4-C14] `lines_for(limit, 20)`: each filler is ~20 % of the batch budget (measured ~24 %, RD3), so the
+        // nine fillers need several batches; a red here is fixture arithmetic, not a grouping defect.
+        let n = lines_for(limit, 20);
+        let mods = ["app", "classify", "health"];
+        let mut before: Vec<(String, String)> = Vec::new();
+        let mut after: Vec<(String, String)> = Vec::new();
+        for m in mods {
+            let code = python_function(m, n);
+            before.push((format!("src/tarot_engine/{m}.py"), code.clone()));
+            after.push((
+                format!("src/tarot_engine/{m}.py"),
+                code.replacen("= 0", "= 1", 1),
+            ));
+            let t = format!(
+                "from tarot_engine.{m} import {m}\n\ndef test_{m}():\n    assert {m}() is None\n"
+            );
+            before.push((format!("tests/unit/test_{m}.py"), t.clone()));
+            after.push((
+                format!("tests/unit/test_{m}.py"),
+                t.replace("is None", "is None  # v2"),
+            ));
+        }
+        for i in 0..6 {
+            let filler = python_function(&format!("filler{i}"), n);
+            before.push((format!("src/tarot_engine/m{i}_filler.py"), filler.clone()));
+            after.push((
+                format!("src/tarot_engine/m{i}_filler.py"),
+                filler.replacen("= 0", "= 1", 1),
+            ));
+        }
+        let b: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let a: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|(p, c)| (p.as_str(), Some(c.as_str())))
+            .collect();
+        let (_t, ws) = two_commits(&b, &a);
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(prompts.len() >= 2, "the range needs several batches");
+        for m in mods {
+            let code_header = format!("### src/tarot_engine/{m}.py");
+            let test_header = format!("### tests/unit/test_{m}.py");
+            // [CP2-4-C14] `### path` headers come only from reviewed items; context arrives in `<<<context` frames, so
+            // exactly one prompt carries each code header.
+            assert_eq!(
+                prompts.iter().filter(|p| p.contains(&code_header)).count(),
+                1,
+                "{m} reviewed once"
+            );
+            let p = prompts
+                .iter()
+                .find(|p| p.contains(&code_header))
+                .expect("code reviewed");
+            assert!(p.contains(&test_header), "{m} with its test");
+            // [CP2-1-C27] Reviewed in the batch, so not also sent there as test context (within-batch duplicate).
+            let frame = format!("<<<context kind=test file=tests/unit/test_{m}.py");
+            assert!(
+                !p.contains(&frame),
+                "{m}: its test is not also context in the batch that reviews it"
+            );
+        }
+    }
 }
