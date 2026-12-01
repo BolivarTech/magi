@@ -2870,6 +2870,12 @@ mod tests {
     /// it. (T3.7: it was 120 tokens before the lines were numbered.)
     const POOL_WINDOW: usize = 280 * 100 / BATCH_WINDOW_FRACTION_PERCENT;
 
+    /// [`POOL_WINDOW`] for a review by diff, which plans with [`NOTES_RESERVE_TOKENS`] less (T6,
+    /// REQ-T08b): the same room the fixtures above were sized for. [CP2-5-C1] These reviews have
+    /// no context source, so they never carry a note, but the planner's limit is one definition.
+    const DIFF_POOL_WINDOW: usize =
+        POOL_WINDOW + (NOTES_RESERVE_TOKENS * 100).div_ceil(BATCH_WINDOW_FRACTION_PERCENT);
+
     #[test]
     fn the_index_takes_definitions_and_occurrences_from_the_new_side_only() {
         // `parse` moved from line 1 (old) to line 3 (new) and `gone` exists only on the old side:
@@ -3915,7 +3921,7 @@ mod tests {
         let client = MockDecisionClient::new();
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
         let r = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -3977,7 +3983,7 @@ mod tests {
         let client = MockDecisionClient::new();
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
         let r = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4048,7 +4054,7 @@ mod tests {
             .returning(|r| answer(r.model().unwrap_or(""), "real_defect", 0.95));
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4304,7 +4310,7 @@ mod tests {
             .returning(|r| answer(r.model().unwrap_or(""), "real_defect", 0.95));
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4463,7 +4469,7 @@ mod tests {
         let client = gate_always("false_positive");
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4549,7 +4555,7 @@ mod tests {
         let client = gate_always("real_defect");
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4644,7 +4650,7 @@ mod tests {
         let client = gate_always("real_defect");
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
         run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
