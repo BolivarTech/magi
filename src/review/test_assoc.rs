@@ -2596,6 +2596,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_java_test_class_in_src_is_found_by_the_test_prefix() {
+        // T-S17, the path half: `TestLuhn.java` is outside the range, so only the candidate path
+        // `src/luhn/TestLuhn.java` (the `Test*` prefix, REQ-T02) can bring it in. The changed pair above can be
+        // found by reference alone and would not notice the prefix rule.
+        let (a, u) = associated(
+            &[
+                (
+                    "src/luhn/Luhn.java",
+                    "public class Luhn {\n    public boolean valid(String s) {\n        return true;\n    }\n}\n",
+                ),
+                (
+                    "src/luhn/TestLuhn.java",
+                    "public class TestLuhn {\n    @Test\n    public void accepts() {\n        Luhn luhn = new Luhn();\n        assertTrue(luhn.valid(\"0\"));\n    }\n}\n",
+                ),
+            ],
+            &[("src/luhn/Luhn.java", "Luhn", (1, 5))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        let found = a.tests_of(&u[0]);
+        assert_eq!(found[0].file, "src/luhn/TestLuhn.java");
+        assert!(!found[0].changed);
+    }
+
+    #[test]
     fn a_file_named_like_a_test_without_test_units_does_not_associate() {
         // T-S37 (REQ-T16 a)
         let (a, u) = associated(
