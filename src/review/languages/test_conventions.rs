@@ -320,7 +320,7 @@ const PYTHON_STDLIB_MODULES: &[&str] = &[
 ];
 
 /// Rust assertion marks (REQ-T16 b, an open list of families): the standard library's `assert!`, `assert_eq!`,
-/// `assert_ne!` and their `debug_` forms, and the `#[should_panic]` attribute.
+/// `assert_ne!` and their `debug_` forms; the `#[should_panic]` attribute is [`RUST_SHOULD_PANIC_MARK`].
 const RUST_ASSERTION_MARKS: &[&str] = &[
     "assert!",
     "assert_eq!",
@@ -328,8 +328,15 @@ const RUST_ASSERTION_MARKS: &[&str] = &[
     "debug_assert!",
     "debug_assert_eq!",
     "debug_assert_ne!",
-    "#[should_panic",
 ];
+
+/// The Rust `#[should_panic]` attribute (REQ-T16 b): an assertion only as a whole attribute, so the next
+/// non-whitespace character after it must be one of [`RUST_SHOULD_PANIC_ENDS`] (`#[should_panic_on_ci]` is another
+/// attribute).
+const RUST_SHOULD_PANIC_MARK: &str = "#[should_panic";
+
+/// What may follow [`RUST_SHOULD_PANIC_MARK`]: the attribute's end or its argument list (`expected = "..."`).
+const RUST_SHOULD_PANIC_ENDS: [char; 2] = [']', '('];
 
 /// The Python assertion keyword (REQ-T16 b): a keyword mark, so an identifier character may not follow it.
 const PYTHON_ASSERTION_KEYWORD: &str = "assert";
@@ -946,7 +953,7 @@ impl TestLanguage {
     pub(crate) fn has_assertion(self, text: &str) -> bool {
         let view = code_only_view(self.lexical_rules(), text);
         match self {
-            TestLanguage::Rust => has_any_mark(&view, RUST_ASSERTION_MARKS, false),
+            TestLanguage::Rust => rust_has_assertion(&view),
             TestLanguage::Python => python_has_assertion(&view),
             TestLanguage::Go => go_has_assertion(&view),
             TestLanguage::Java => java_has_assertion(&view),
@@ -1328,6 +1335,21 @@ fn mark_matches(view: &str, mark: &str, needs_word_after: bool) -> bool {
         before_boundary(view, idx)
             && (!needs_word_after || is_word_boundary_after(view, idx.saturating_add(mark.len())))
     })
+}
+
+/// Rust assertions (REQ-T16 b): a [`RUST_ASSERTION_MARKS`] macro, or [`RUST_SHOULD_PANIC_MARK`] followed, after
+/// optional whitespace, by one of [`RUST_SHOULD_PANIC_ENDS`]. O(n·k) for the k marks.
+fn rust_has_assertion(view: &str) -> bool {
+    has_any_mark(view, RUST_ASSERTION_MARKS, false)
+        || view
+            .match_indices(RUST_SHOULD_PANIC_MARK)
+            .any(|(idx, mark)| {
+                before_boundary(view, idx)
+                    && view
+                        .get(idx.saturating_add(mark.len())..)
+                        .and_then(|rest| rest.trim_start().chars().next())
+                        .is_some_and(|c| RUST_SHOULD_PANIC_ENDS.contains(&c))
+            })
 }
 
 /// Whether any mark of `marks` matches in `view` ([`mark_matches`]). O(n·k) for k marks.
