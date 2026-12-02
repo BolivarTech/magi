@@ -207,15 +207,15 @@ const NOTE_LINE_MAX_BYTES: usize = 2 * (MAX_NOTE_FIELD_BYTES + LABEL_CUT_MARK.le
     + widest_note_text(&NOTE_TEXTS)
     + 1;
 
-/// The most tokens the notes of one batch can cost (REQ-T08b): `NOTES_OPEN`, then
-/// `MAX_NOTES_PER_BATCH` lines of `NOTE_LINE_MAX_BYTES` and the `NOTES_LEFT_OUT_SUMMARY`
+/// The most tokens the notes of one batch can cost (REQ-T08b): [`NOTES_OPEN`], then
+/// [`MAX_NOTES_PER_BATCH`] lines of [`NOTE_LINE_MAX_BYTES`] and the [`NOTES_LEFT_OUT_SUMMARY`]
 /// line with its widest count, each with its line break: the widest block a batch can write, no more.
 /// An upper bound by construction:
 /// `estimate_tokens` is monotonic in bytes and the rounding of a sum never passes the rounded sum
 /// of its parts. 581 tokens. Taken off the planner's limit once per batch, as [`CONTEXT_HEADING`]
-/// is, only when the review can write a note at all (`notes_reserved`); a batch the planner had
-/// to plan without it carries no note (`carries_notes`).
-pub const NOTES_RESERVE_TOKENS: usize = (NOTES_OPEN.len()
+/// is, only when the review can write a note at all ([`notes_reserved`]); a batch the planner had
+/// to plan without it carries no note ([`carries_notes`]).
+const NOTES_RESERVE_TOKENS: usize = (NOTES_OPEN.len()
     + MAX_NOTES_PER_BATCH * NOTE_LINE_MAX_BYTES
     + widest_note_text(&[NOTES_LEFT_OUT_SUMMARY])
     + 1)
@@ -10592,6 +10592,18 @@ mod tests {
             estimate_tokens(&block),
             NOTES_RESERVE_TOKENS,
             "the reserve is the widest block, no more and no less"
+        );
+    }
+
+    #[test]
+    fn the_notes_reserve_matches_its_mirror_in_the_whole_file_guardian() {
+        // The bin test `a_whole_file_review_is_packed_without_the_notes_reserve` cannot see this private
+        // constant and mirrors it as `NOTES_RESERVE_TOKENS_MIRROR`; this pins the library side of that pair.
+        assert_eq!(
+            std::hint::black_box(NOTES_RESERVE_TOKENS),
+            581,
+            "the reserve changed: update NOTES_RESERVE_TOKENS_MIRROR and re-measure WHOLE_FILE_WINDOW in \
+             tools::code_review::tests::a_whole_file_review_is_packed_without_the_notes_reserve"
         );
     }
 

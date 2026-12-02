@@ -7571,6 +7571,9 @@ mod tests {
         // planner and prove nothing): the file then costs more than the limit one window token lower, which is
         // within one reserve of this limit. Both are asserted below, so an estimator change fails there.
         const WHOLE_FILE_WINDOW: usize = 4_952;
+        // Mirrors the library's private `NOTES_RESERVE_TOKENS`; the pipeline test
+        // `the_notes_reserve_matches_its_mirror_in_the_whole_file_guardian` fails when they drift.
+        const NOTES_RESERVE_TOKENS_MIRROR: usize = 581;
         let text = format!(
             "{}{}",
             python_function("fa", 200),
@@ -7590,7 +7593,7 @@ mod tests {
         let limit = runner_limit(&window(hi));
         let below = runner_limit(&window(hi - 1));
         assert!(
-            limit - below < magi_rs::review::pipeline::NOTES_RESERVE_TOKENS,
+            limit - below < NOTES_RESERVE_TOKENS_MIRROR,
             "fixture: one window token moves the limit by less than the reserve ({below} -> {limit})"
         );
         assert!(
