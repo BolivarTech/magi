@@ -353,12 +353,14 @@ const C_ASSERT_CALL_OPEN: [char; 1] = ['('];
 const PYTHON_ASSERTION_KEYWORD: &str = "assert";
 
 /// Python assertion marks besides the keyword (REQ-T16 b): pytest's `pytest.raises` and `pytest.fail`, and
-/// unittest's `self.assert*` (the prefix covers every `assertX`).
-const PYTHON_ASSERTION_MARKS: &[&str] = &["self.assert", "pytest.raises", "pytest.fail"];
+/// unittest's `self.assert*` (the prefix covers every `assertX`) and `self.fail(`.
+const PYTHON_ASSERTION_MARKS: &[&str] =
+    &["self.assert", "self.fail(", "pytest.raises", "pytest.fail"];
 
-/// Go assertion marks (REQ-T16 b), methods of the `*testing.T` receiver: `t.Error` (covers `t.Errorf`) and
-/// `t.Fatal` (covers `t.Fatalf`).
-const GO_ASSERTION_RECEIVER_MARKS: &[&str] = &["Error", "Fatal"];
+/// Go assertion marks (REQ-T16 b), methods of the `*testing.T` receiver: `t.Error` (covers `t.Errorf`),
+/// `t.Fatal` (covers `t.Fatalf`), `t.Fail()` and `t.FailNow()`, the last two with their `(` so the query
+/// `t.Failed()` is none.
+const GO_ASSERTION_RECEIVER_MARKS: &[&str] = &["Error", "Fatal", "Fail(", "FailNow("];
 
 /// Go assertion marks of testify, the de facto standard assertion library (REQ-T16 b): `assert.*` and `require.*`.
 const GO_TESTIFY_ASSERTION_MARKS: &[&str] = &["assert.", "require."];
