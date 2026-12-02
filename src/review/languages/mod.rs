@@ -1849,6 +1849,34 @@ mod tests {
     }
 
     #[test]
+    fn a_function_object_key_is_no_function_body_of_a_one_line_call() {
+        // [Loop3 2B L13] U19: only a real `function` block (or `=>`) makes a one-line call a unit; `function` as a
+        // key, a property or a name does not.
+        let reg = LanguageRegistry::new();
+        let ex = reg.get("bar.test.ts").expect("known");
+        let names = |src: &str| -> Vec<String> {
+            ex.extract_units(src, "bar.test.ts", ChangedLines::All)
+                .into_iter()
+                .map(|u| u.name)
+                .collect()
+        };
+        for src in [
+            "foo({ function: 1 });\n",
+            "foo({ function });\n",
+            "foo(x.function);\n",
+        ] {
+            assert!(!names(src).contains(&"foo".to_string()), "no unit: {src}");
+        }
+        for src in [
+            "foo('/', function (req, res) { go(); });\n",
+            "foo('/', function named(req) { go(); });\n",
+            "foo('/', function* () { go(); });\n",
+        ] {
+            assert!(names(src).contains(&"foo".to_string()), "a unit: {src}");
+        }
+    }
+
+    #[test]
     fn a_js_callee_with_whitespace_around_its_dot_is_read_like_the_tight_form() {
         // [Loop3 2B L11] `it .skip(` and `it. only(` are valid JS; the callee run stopped at the space.
         let reg = LanguageRegistry::new();
