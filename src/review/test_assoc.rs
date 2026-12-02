@@ -2870,6 +2870,24 @@ mod tests {
     }
 
     #[test]
+    fn a_python_test_function_in_a_production_file_is_code_not_a_test() {
+        // [Loop1 I4] pytest would not collect `test_add` from `src/pkg/calc.py`: it is code, so it pairs `add`
+        // neither by reference nor through the whole-file clause, and it can get its own REQ-T14 line.
+        let src =
+            "def add(a, b):\n    return a + b\n\ndef test_add():\n    assert add(1, 1) == 2\n";
+        let (a, u) = associated(
+            &[("src/pkg/calc.py", src)],
+            &[
+                ("src/pkg/calc.py", "add", (1, 2)),
+                ("src/pkg/calc.py", "test_add", (4, 5)),
+            ],
+        );
+        assert!(a.tests_of(&u[0]).is_empty(), "add has no test");
+        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+        assert!(a.tests_of(&u[1]).is_empty());
+    }
+
+    #[test]
     fn a_test_module_calling_a_nested_unit_of_the_file_does_not_associate_the_whole_file() {
         // [Loop1 W1] REQ-T03 second clause is for a module with NO resolvable reference. A test that calls
         // `Cfg::new()` or `c.check()` of an unchanged impl references the file: the changed `parse` must not get it.

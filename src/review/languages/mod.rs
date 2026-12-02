@@ -1392,6 +1392,27 @@ mod tests {
     }
 
     #[test]
+    fn a_python_test_function_counts_only_in_a_test_file() {
+        // [Loop1 I4] pytest collects `def test_*` and `class Test*` only from test files: in a production file they are
+        // code. Mutation: ignore the file's role → the production rows read as tests.
+        let reg = LanguageRegistry::new();
+        let src = "def add(a, b):\n    return a + b\n\ndef test_add():\n    assert add(1, 1) == 2\n\nclass TestAdd:\n    def test_one(self):\n        assert add(0, 1) == 1\n";
+        for (path, expected) in [
+            ("src/pkg/calc.py", 0),
+            ("tests/test_calc.py", 2),
+            ("src/pkg/test_calc.py", 2),
+        ] {
+            let ex = reg.get(path).expect("python");
+            let tests = ex
+                .extract_units(src, path, ChangedLines::All)
+                .iter()
+                .filter(|u| ex.is_test_unit(u))
+                .count();
+            assert_eq!(tests, expected, "{path}");
+        }
+    }
+
+    #[test]
     fn an_assertion_mark_in_a_comment_does_not_count() {
         // REQ-T16 b: an assertion is code, not a mention.
         let reg = LanguageRegistry::new();
