@@ -1251,6 +1251,34 @@ mod tests {
         );
     }
 
+    /// An item of `kind` on span `(1, 1)` of `tests/a.rs` with `chars` characters of text.
+    fn span_item(kind: ContextKind, label: &str, chars: usize) -> ContextItem {
+        ContextItem {
+            kind,
+            file: "tests/a.rs".into(),
+            label: label.into(),
+            text: "x".repeat(chars),
+            candidate: false,
+            lines: Some((1, 1)),
+            old_side: false,
+        }
+    }
+
+    #[test]
+    fn a_test_that_cannot_replace_its_span_is_declared_trimmed() {
+        // MAGI Loop 2 L5, REQ-T12: a test whose span a cheaper definition already holds, and
+        // whose own cost does not fit in its place, was dropped without a word; it is declared.
+        let def = span_item(ContextKind::Definition, "def p", 40);
+        let test = span_item(ContextKind::Test, "test p", 400);
+        let limit = item_cost(&def);
+        let a = assemble(0, limit, Vec::new(), vec![def, test], None, None).expect("assembles");
+        assert_eq!(
+            a.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>(),
+            vec![ContextKind::Definition]
+        );
+        assert_eq!(a.trimmed, vec![(ContextKind::Test, "test p".to_string())]);
+    }
+
     fn item(kind: ContextKind, label: &str, tokens: usize) -> ContextItem {
         // [CP2 MS3 loop 11] `tokens` is the item's whole cost: its frame, its path ("a.rs" = 1 token)
         // and its text.
