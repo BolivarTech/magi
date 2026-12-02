@@ -15,14 +15,20 @@ const FUNCTION_KEYWORD: &str = "function";
 
 /// Whether `text` holds a function expression: the whole word `function` followed, after an optional `*` and an
 /// optional name, by `(` (`function (a) {`, `function* () {`, `function named(a) {`). An object key or property
-/// named `function` (`{ function: 1 }`, `x.function`) is none. O(n) in the text.
+/// named `function` (`{ function: 1 }`, `x.function`, a called `x.function(a)` or `x?. function(a)`: a `.` before
+/// it, blanks allowed) is none. O(n) in the text: the blanks read back from a match end at the previous one.
 fn holds_function_expression(text: &str) -> bool {
     text.match_indices(FUNCTION_KEYWORD).any(|(at, _)| {
-        let before = text.get(..at).and_then(|b| b.chars().next_back());
+        let head = text.get(..at).unwrap_or("");
+        let before = head.chars().next_back();
+        let property = head.trim_end().ends_with('.');
         let rest = text
             .get(at.saturating_add(FUNCTION_KEYWORD.len())..)
             .unwrap_or("");
-        if before.is_some_and(is_js_word_char) || rest.chars().next().is_some_and(is_js_word_char) {
+        if property
+            || before.is_some_and(is_js_word_char)
+            || rest.chars().next().is_some_and(is_js_word_char)
+        {
             return false;
         }
         let rest = rest.trim_start();
