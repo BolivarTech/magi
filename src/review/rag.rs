@@ -230,9 +230,12 @@ pub(crate) fn dedup_key(item: &ContextItem) -> Option<DedupKey> {
 
 /// What [`assemble`] would charge for the batch with `units` and every item of `code`, with the
 /// same deduplication: a repeated unit, and a definition or caller that repeats a unit or another
-/// item, are charged once. A caller asks it whether anything could still follow `code` before it
-/// pays to fetch documentation and history. Charging every code item, not only those that fit,
-/// is exact: [`assemble`] keeps a prefix, so once one code item is trimmed every later item is
+/// item, are charged once. A test that takes the span of a definition or a caller already charged
+/// (REQ-T10d) is charged as the costlier of the two, so the swap [`assemble`] makes is never
+/// under-charged. A caller asks it whether anything could still follow `code` before it pays to
+/// fetch documentation and history. Charging every code item, not only those that fit, is exact
+/// but for a test cheaper than the item it replaces, which is over-charged by the difference (the
+/// safe side): [`assemble`] keeps a prefix, so once one code item is trimmed every later item is
 /// too, and documentation can enter only when all of `code` did (`docs_follow_overflowed_code_out`).
 /// O(n) in items.
 ///
@@ -247,15 +250,36 @@ pub(crate) fn dedup_key(item: &ContextItem) -> Option<DedupKey> {
 /// The tokens charged, saturating.
 // MAGI FIX (MS3 §6 loop2): the room check charged a unit once per hunk inside it.
 pub fn charged_tokens(batch_tokens: usize, units: &[ContextItem], code: &[ContextItem]) -> usize {
-    let mut seen = HashSet::new();
-    // `Option::is_none_or` is stable since Rust 1.82; the crate declares `rust-version = 1.98`.
-    units
+    // Per span: the cost charged and whether a test may still take the place of its item.
+    let mut spans: HashMap<DedupKey, (usize, bool)> = HashMap::new();
+    let mut total = batch_tokens;
+    let tagged = units
         .iter()
-        .chain(code)
-        .filter(|item| dedup_key(item).is_none_or(|key| seen.insert(key)))
-        .fold(batch_tokens, |acc, item| {
-            acc.saturating_add(item_cost(item))
-        })
+        .map(|item| (item, false))
+        .chain(code.iter().map(|item| (item, true)));
+    for (item, optional) in tagged {
+        let cost = item_cost(item);
+        let Some(key) = dedup_key(item) else {
+            total = total.saturating_add(cost);
+            continue;
+        };
+        match spans.get_mut(&key) {
+            None => {
+                let replaceable =
+                    optional && matches!(item.kind, ContextKind::Definition | ContextKind::Caller);
+                spans.insert(key, (cost, replaceable));
+                total = total.saturating_add(cost);
+            }
+            // MAGI Loop 2 L13: the test `assemble` swaps in is charged when it costs more.
+            Some((charged, replaceable)) if *replaceable && item.kind == ContextKind::Test => {
+                total = total.saturating_add(cost.saturating_sub(*charged));
+                *charged = (*charged).max(cost);
+                *replaceable = false;
+            }
+            Some(_) => {}
+        }
+    }
+    total
 }
 
 /// Adds to the batch the context that fits, by the fixed priority: containing units (mandatory),
