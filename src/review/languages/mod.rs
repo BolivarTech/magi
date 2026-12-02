@@ -2019,6 +2019,25 @@ mod tests {
     }
 
     #[test]
+    fn a_java_import_followed_by_a_tab_is_read() {
+        // L7: `import\tx.Y;` was dropped and `import static\tx.Y.m;` read as `static\tx/Y/m`.
+        let reg = LanguageRegistry::new();
+        let java = reg.get("src/test/java/LuhnTest.java").expect("known");
+        assert_eq!(
+            java.imported_modules("import\tcom.acme.Luhn;\n"),
+            vec!["com/acme/Luhn".to_string()]
+        );
+        assert_eq!(
+            java.imported_modules("import static\tcom.acme.Luhn.check;\n"),
+            vec!["com/acme/Luhn/check".to_string()]
+        );
+        assert_eq!(
+            java.imported_modules("import  com.acme.Luhn;\n"),
+            vec!["com/acme/Luhn".to_string()]
+        );
+    }
+
+    #[test]
     fn an_include_next_directive_is_no_include() {
         // L5: `#include_next` starts with `include` but is another directive: it read as an include and paired the test
         // with `my_lib`. The glued `#include"my_lib.h"` stays an include.
