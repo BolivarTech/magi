@@ -1612,12 +1612,14 @@ fn go_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     !after.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
 
-/// Java test units (REQ-T16 a): a method carrying one of [`JAVA_TEST_ANNOTATIONS`], or a class
+/// Java test units (REQ-T16 a): a method with one of [`JAVA_TEST_ANNOTATIONS`] in its header ([`java_header`]), or a class
 /// with such a method among its direct members (brace depth 1; a nested test class does not make
 /// its outer class a test). O(n).
 fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
-        UnitKind::Function | UnitKind::Method => has_any_mark(view, JAVA_TEST_ANNOTATIONS, true),
+        UnitKind::Function | UnitKind::Method => {
+            has_any_mark(java_header(view), JAVA_TEST_ANNOTATIONS, true)
+        }
         UnitKind::Class => {
             let mut depth = 0i32;
             for (idx, ch) in view.char_indices() {
@@ -1773,9 +1775,26 @@ fn go_is_skipped(view: &str) -> bool {
     go_has_receiver_mark(view, GO_SKIP_RECEIVER_MARKS)
 }
 
-/// Java skips (REQ-T16d): a whole [`JAVA_SKIP_MARKS`] annotation. O(n·k).
+/// Java skips (REQ-T16d): a whole [`JAVA_SKIP_MARKS`] annotation in the unit's header ([`java_header`]); one in
+/// the body (an annotated method of an anonymous class) never counts. O(n·k).
 fn java_is_skipped(view: &str) -> bool {
-    has_any_mark(view, JAVA_SKIP_MARKS, true)
+    has_any_mark(java_header(view), JAVA_SKIP_MARKS, true)
+}
+
+/// The header of a Java declaration: the annotations and signature before its body, that is, `view` up to the
+/// first `{` outside parentheses (an annotation argument may hold braces: `@ValueSource(ints = {1})`). The whole
+/// `view` when it has no body. A security bound on untrusted text: one pass, O(n).
+fn java_header(view: &str) -> &str {
+    let mut parens = 0usize;
+    for (idx, ch) in view.char_indices() {
+        match ch {
+            '(' => parens = parens.saturating_add(1),
+            ')' => parens = parens.saturating_sub(1),
+            '{' if parens == 0 => return view.get(..idx).unwrap_or(view),
+            _ => {}
+        }
+    }
+    view
 }
 
 /// JavaScript / TypeScript skips (REQ-T16d): the unit's header, the callee that opens it, is one of
