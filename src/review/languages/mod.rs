@@ -2019,6 +2019,21 @@ mod tests {
     }
 
     #[test]
+    fn an_include_next_directive_is_no_include() {
+        // L5: `#include_next` starts with `include` but is another directive: it read as an include and paired the test
+        // with `my_lib`. The glued `#include"my_lib.h"` stays an include.
+        let reg = LanguageRegistry::new();
+        let cpp = reg.get("tests/main.cc").expect("known");
+        assert!(cpp
+            .imported_modules("#include_next \"my_lib.h\"\n")
+            .is_empty());
+        assert_eq!(
+            cpp.imported_modules("#include\"my_lib.h\"\n"),
+            vec!["my_lib".to_string()]
+        );
+    }
+
+    #[test]
     fn an_explicit_failure_call_is_an_assertion() {
         // L4: unittest's `self.fail(` and Go's `t.Fail()` / `t.FailNow()` fail the test like an assertion does; a test
         // asserting only through them read as «contain no assertion».
