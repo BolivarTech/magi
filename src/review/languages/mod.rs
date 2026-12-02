@@ -1834,6 +1834,24 @@ mod tests {
     }
 
     #[test]
+    fn a_js_callee_with_whitespace_around_its_dot_is_read_like_the_tight_form() {
+        // [Loop3 2B L11] `it .skip(` and `it. only(` are valid JS; the callee run stopped at the space.
+        let reg = LanguageRegistry::new();
+        let ex = reg.get("bar.test.ts").expect("known");
+        for (src, skipped) in [
+            ("it .skip('x', () => { expect(f()).toBe(1); })\n", true),
+            ("it. skip('x', () => { expect(f()).toBe(1); })\n", true),
+            ("it. only('x', () => { expect(f()).toBe(1); })\n", false),
+            ("it .only('x', () => { expect(f()).toBe(1); })\n", false),
+        ] {
+            let units = ex.extract_units(src, "bar.test.ts", ChangedLines::All);
+            let unit = units.first().expect("fixture: one unit");
+            assert!(ex.is_test_unit(unit), "a test unit: {src}");
+            assert_eq!(ex.is_skipped_test(&unit.content), skipped, "{src}");
+        }
+    }
+
+    #[test]
     fn a_jest_each_form_is_a_test_unit() {
         // [CP2-13-C4] Caspar CP2-13: `it.each`/`test.each`/`describe.each` are common and were in no table, so a file of
         // parameterized tests had no test unit and its code a false «no hay».
