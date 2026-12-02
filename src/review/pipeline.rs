@@ -10761,4 +10761,46 @@ mod tests {
             "the very test trimmed keeps its line"
         );
     }
+
+    #[tokio::test]
+    async fn the_tests_the_assembly_trimmed_reach_the_fates_of_their_batch() {
+        // Loop 2 round 1C N4: `Assembled::trimmed_tests` feeds `TestFates::space_trimmed` in
+        // `prepare_contexts_tracked`. Without that wiring a test the assembly cut for space reads back as
+        // never read (silent) and its unit loses the «left out for space» line (REQ-T14b).
+        let spot: DedupKey = ("tests/a.py".to_string(), (1, 2), false);
+        let other: DedupKey = ("tests/b.py".to_string(), (1, 2), false);
+        let mut assembled = assembled(vec![]);
+        assembled.trimmed_tests = vec![spot.clone()];
+        let rag = FakeRag(assembled);
+        let batch = ReviewBatch {
+            index: 0,
+            items: vec![],
+            tokens: 1,
+            companion_tokens: 0,
+        };
+        let no_source = crate::review::test_support::MapSource::new(&[], &[]);
+        let mut summary = ReviewSummary::default();
+        let (_, fates) = prepare_contexts_tracked(
+            &rag,
+            &rag,
+            &no_source,
+            &[batch],
+            &|_| usize::MAX,
+            &mut summary,
+        )
+        .await
+        .expect("prepare");
+        let fates = fates.first().expect("one batch, one fate");
+        let sent = BTreeSet::new();
+        assert_eq!(
+            test_fate(&spot, fates, &sent),
+            TestFate::Trimmed,
+            "the declared test reads as trimmed"
+        );
+        assert_eq!(
+            test_fate(&other, fates, &sent),
+            TestFate::Silent,
+            "another test of the batch is not swept in"
+        );
+    }
 }
