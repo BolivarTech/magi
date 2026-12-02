@@ -1181,15 +1181,12 @@ impl TestLanguage {
     }
 }
 
-/// Whether a JavaScript / TypeScript file name carries a [`JS_NAME_MARKS`] mark followed by a `.`: `foo.test.ts`,
-/// `foo.spec.js`, `pay.service.spec.ts`. O(n) in the name.
+/// Whether a JavaScript / TypeScript file name carries a [`JS_NAME_MARKS`] mark right before its last extension:
+/// `foo.test.ts`, `foo.spec.js`, `pay.service.spec.ts`, but not `webpack.test.config.js` (Jest matches
+/// `*.(test|spec).[jt]s`). O(n) in the name.
 fn holds_js_name_mark(file: &str) -> bool {
-    JS_NAME_MARKS.iter().any(|mark| {
-        file.match_indices(mark).any(|(idx, _)| {
-            file.get(idx.saturating_add(mark.len())..)
-                .is_some_and(|rest| rest.starts_with('.'))
-        })
-    })
+    let name = js_module_name(file);
+    JS_NAME_MARKS.iter().any(|mark| name.ends_with(mark))
 }
 
 /// A JavaScript / TypeScript file name without its last extension: `pay.service.ts` gives `pay.service`, and
