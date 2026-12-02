@@ -61,6 +61,10 @@ const LS_FILES_IGNORED_TRACKED: &[&str] = &[
 /// ([`ignored_candidates`]). From git's documentation of `check-ignore`, measured with git 2.56.
 const CHECK_IGNORE_STDIN: &[&str] = &["check-ignore", "--no-index", "--stdin", "-z"];
 
+/// The leading character that makes git read a path as pathspec magic (`:(top)x`, `:/x`), from
+/// gitglossary(7), "pathspec". A candidate starting with it is refused, never asked about.
+const PATHSPEC_MAGIC_PREFIX: char = ':';
+
 /// `rev-parse` for the commit `HEAD` names: no output and exit 1 in a repository without commits.
 const HEAD_COMMIT_QUERY: &[&str] = &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
 /// The `ls-files` option that also lists the paths of a tree, as if still in the index.
@@ -1108,6 +1112,8 @@ pub fn ignored_paths(
 /// cannot be parsed or names a path that was not asked about. A caller reads no candidate then
 /// (fail closed).
 ///
+/// A candidate starting with `:` is refused (returned in the set) without being asked about.
+///
 /// O(candidates + output bytes) time.
 pub fn ignored_candidates(
     input: &ReviewInput,
@@ -1124,14 +1130,24 @@ pub fn ignored_candidates(
         return Ok(HashSet::new());
     }
     let mut stdin = Vec::new();
+    let mut refused = HashSet::new();
     for path in candidates {
         if path.contains('\0') {
             return Err(ReviewError::Git(
                 "a candidate test path holds a NUL byte".to_string(),
             ));
         }
+        // MAGI FIX (Loop3 2B M1): a leading `:` is pathspec magic to git, which would answer for a
+        // different path than the file read: the candidate is refused here, never asked about.
+        if path.starts_with(PATHSPEC_MAGIC_PREFIX) {
+            refused.insert(path.clone());
+            continue;
+        }
         stdin.extend_from_slice(path.as_bytes());
         stdin.push(0);
+    }
+    if stdin.is_empty() {
+        return Ok(refused);
     }
     let answer = if in_work_tree(git, workspace, workspace)? {
         git.query_paths(CHECK_IGNORE_STDIN, &stdin)?
@@ -1139,7 +1155,7 @@ pub fn ignored_candidates(
         git.query_paths_without_repository(CHECK_IGNORE_STDIN, &stdin)?
     };
     let Some(out) = answer else {
-        return Ok(HashSet::new());
+        return Ok(refused);
     };
     let (names, not_utf8) = split_nul(&out);
     let asked: HashSet<&str> = candidates.iter().map(String::as_str).collect();
@@ -1148,7 +1164,8 @@ pub fn ignored_candidates(
             "git check-ignore answered a path that was not asked about".to_string(),
         ));
     }
-    Ok(names.into_iter().collect())
+    refused.extend(names);
+    Ok(refused)
 }
 
 #[cfg(test)]
