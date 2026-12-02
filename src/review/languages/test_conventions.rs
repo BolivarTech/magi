@@ -1508,12 +1508,46 @@ fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
                 || unit.name.starts_with(PYTHON_TEST_FUNCTION_PREFIX)
         }
         UnitKind::Class => {
-            unit.name.starts_with(PYTHON_TEST_CLASS_PREFIX)
-                && mark_matches(view, PYTHON_TEST_METHOD_MARK, false)
+            unit.name.starts_with(PYTHON_TEST_CLASS_PREFIX) && python_has_direct_test_method(view)
         }
         _ => false,
     }
 }
+
+/// Whether the Python class opening `view` has a [`PYTHON_TEST_METHOD_MARK`] method among its direct members: a
+/// `def test_` (or `async def test_`) at the indentation of the class body's first line, so one nested in another
+/// method's body does not count. Reading stops at the first line indented no deeper than the class. O(n).
+fn python_has_direct_test_method(view: &str) -> bool {
+    let lines = lines_with_offsets(view);
+    let Some(header) = lines.iter().position(|&(_, l)| is_python_class_line(l)) else {
+        return false;
+    };
+    let class_indent = lines.get(header).map_or(0, |&(_, l)| leading_spaces(l));
+    let mut member_indent: Option<usize> = None;
+    for &(_, line) in lines.iter().skip(header.saturating_add(1)) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indent = leading_spaces(line);
+        if indent <= class_indent {
+            break;
+        }
+        let member = *member_indent.get_or_insert(indent);
+        let text = line.trim_start();
+        if indent == member
+            && text
+                .strip_prefix(PYTHON_ASYNC_KEYWORD)
+                .unwrap_or(text)
+                .starts_with(PYTHON_TEST_METHOD_MARK)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The keyword that may precede `def` in an `async def` method, followed by its space. From the Python grammar.
+const PYTHON_ASYNC_KEYWORD: &str = "async ";
 
 /// Go test units (REQ-T16 a): a function or method named [`GO_TEST_FUNCTION_PREFIX`], alone or followed by a
 /// character that is not lowercase (`TestPay`, `Test_pay`; `Testable` is not, as `go test` reads it). O(n).
@@ -1822,22 +1856,6 @@ fn line_number(index: usize) -> u32 {
     u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX)
 }
 
-/// How many of the lines right above line `i` satisfy `is_decoration`, counting upwards and stopping at the first
-/// that does not. O(k) for the k lines counted.
-fn decoration_lines_above(
-    lines: &[(usize, &str)],
-    i: usize,
-    is_decoration: impl Fn(&str) -> bool,
-) -> usize {
-    lines
-        .get(..i)
-        .unwrap_or(&[])
-        .iter()
-        .rev()
-        .take_while(|(_, l)| is_decoration(l))
-        .count()
-}
-
 /// Java skipped scopes (REQ-T16d): the block of every class whose annotations (on the lines directly above, or
 /// before the `class` keyword on its own line) hold one of [`JAVA_SKIP_MARKS`], from its first annotation line to the
 /// line that closes its block. Nested classes fall inside the outer range. A class literal (`E.class`) is no
@@ -1979,7 +1997,8 @@ fn first_mark_end(view: &str, marks: &[&str]) -> Option<usize> {
 }
 
 /// Python skipped scopes (REQ-T16d): the whole file when a top-level `pytestmark` skips ([`pytestmark_skips`]);
-/// otherwise the block of every class whose decorators directly above, at its own indentation, hold one of
+/// otherwise the block of every class whose decorators above (at its own indentation, blank and comment lines and
+/// multi-line arguments between them allowed, [`python_first_decorator`]) hold one of
 /// [`PYTHON_SKIP_MARKS`], from its first decorator line to the last non-blank line of its body.
 ///
 /// # Arguments
@@ -1997,16 +2016,13 @@ fn python_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
         return vec![(1, last_line)];
     }
     let body_ends = python_class_body_ends(&lines);
+    let decorator_ends = python_decorator_ends(&lines);
     let mut scopes = Vec::new();
     for (i, &(_, line)) in lines.iter().enumerate() {
         if !is_python_class_line(line) {
             continue;
         }
-        let indent = leading_spaces(line);
-        let above = decoration_lines_above(&lines, i, |l| {
-            l.trim_start().starts_with('@') && leading_spaces(l) == indent
-        });
-        let first = i.saturating_sub(above);
+        let first = python_first_decorator(&lines, &decorator_ends, i);
         let decorators = lines.get(first..i).unwrap_or(&[]);
         if !decorators
             .iter()
@@ -2018,6 +2034,80 @@ fn python_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
         scopes.push((line_number(first), line_number(end)));
     }
     scopes
+}
+
+/// For each line, `Some(start)` when a decorator (a line starting with `@`) that began on line `start` ends on it: the
+/// line itself, or the one where its bracketed arguments close (Black lays a long argument list over several lines).
+/// A decorator whose brackets stay open past [`MAX_PYTESTMARK_VALUE_LINES`] lines ends on its first line.
+/// O(F·[`MAX_PYTESTMARK_VALUE_LINES`]).
+fn python_decorator_ends(lines: &[(usize, &str)]) -> Vec<Option<usize>> {
+    let mut ends = vec![None; lines.len()];
+    for (start, &(_, line)) in lines.iter().enumerate() {
+        if !line.trim_start().starts_with('@') {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut end = start;
+        for (k, &(_, l)) in lines
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(MAX_PYTESTMARK_VALUE_LINES)
+        {
+            for ch in l.chars() {
+                match ch {
+                    '(' | '[' | '{' => depth = depth.saturating_add(1),
+                    ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            if depth <= 0 {
+                end = k;
+                break;
+            }
+        }
+        if let Some(slot) = ends.get_mut(end) {
+            *slot = Some(start);
+        }
+    }
+    ends
+}
+
+/// The index of the first line of the decorator run right above the class on line `class_line`: decorators at the
+/// class's own indentation, each ending on the last non-blank line before the next one, blank lines and comment
+/// lines (blank in the code-only view) in between. `class_line` itself when no decorator reaches it. Reads at most
+/// [`MAX_PYTESTMARK_VALUE_LINES`] lines upward. O([`MAX_PYTESTMARK_VALUE_LINES`]).
+fn python_first_decorator(
+    lines: &[(usize, &str)],
+    decorator_ends: &[Option<usize>],
+    class_line: usize,
+) -> usize {
+    let indent = lines.get(class_line).map_or(0, |&(_, l)| leading_spaces(l));
+    let mut first = class_line;
+    let mut budget = MAX_PYTESTMARK_VALUE_LINES;
+    let mut cursor = class_line;
+    while budget > 0 && cursor > 0 {
+        cursor = cursor.saturating_sub(1);
+        budget = budget.saturating_sub(1);
+        let Some(&(_, line)) = lines.get(cursor) else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        match decorator_ends.get(cursor).copied().flatten() {
+            Some(start)
+                if lines
+                    .get(start)
+                    .is_some_and(|&(_, l)| leading_spaces(l) == indent) =>
+            {
+                first = start;
+                cursor = start;
+            }
+            _ => break,
+        }
+    }
+    first
 }
 
 /// Whether `line` declares a Python class: `class` followed by a space or a tab, after its indentation. O(n).
