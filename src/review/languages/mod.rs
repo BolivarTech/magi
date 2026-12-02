@@ -2630,6 +2630,32 @@ mod tests {
     }
 
     #[test]
+    fn java_method_annotations_are_read_in_the_header_only() {
+        // [Loop4 3A L7] `@Test`, `@Disabled` and `@Ignore` of a method count before its signature, not anywhere in
+        // its body: an annotated method of an anonymous class inside a helper made the helper a test (or skipped).
+        let reg = LanguageRegistry::new();
+        let path = "FooTest.java";
+        let ex = reg.get(path).expect("java");
+        for (method, is_test, skipped) in [
+            ("@Test\nvoid a() { assertEquals(1, f()); }", true, false),
+            ("void helper() { new Runnable() { @Test public void run() { assertEquals(1, f()); } }; }", false, false),
+            ("@Test\nvoid a() { new Runnable() { @Disabled public void run() {} }; assertEquals(1, f()); }", true, false),
+            ("@Disabled\n@Test\nvoid a() { assertEquals(1, f()); }", true, true),
+            // An annotation argument may hold braces: the header runs to the first `{` outside parentheses.
+            ("@ValueSource(ints = {1, 2})\n@ParameterizedTest\nvoid a(int x) { assertEquals(1, f(x)); }", true, false),
+            ("@Ignore(\"x\")\n@Test(expected = Exception.class)\nvoid a() { f(); }", true, true),
+        ] {
+            let src = format!("class FooTest {{\n{method}\n}}\n");
+            let unit = units_one_level_down(ex, &src, path)
+                .into_iter()
+                .find(|u| u.kind != UnitKind::Class)
+                .expect("fixture: the method is one unit");
+            assert_eq!(ex.is_test_unit(&unit), is_test, "test unit: {method}");
+            assert_eq!(ex.is_skipped_test(&unit.content), skipped, "skipped: {method}");
+        }
+    }
+
+    #[test]
     fn a_one_line_control_statement_is_not_a_call_unit() {
         // U19 (review round 1): the rule is for calls; a keyword statement is no callee.
         let reg = LanguageRegistry::new();
