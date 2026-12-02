@@ -4739,6 +4739,31 @@ mod tests {
     }
 
     #[test]
+    fn the_implementing_type_of_a_rust_impl_header_drops_generics_lifetimes_and_paths() {
+        // [U27 fix round 1, I1] The header shapes `rust_impl_self_type` reads; an inherent impl has none.
+        for (header, expected) in [
+            ("impl Foo {\n", None),
+            ("impl<T> Foo<T> {\n", None),
+            ("impl Parse for Json {\n", Some("Json")),
+            ("unsafe impl<T: Send> Send for Foo<T> {\n", Some("Foo")),
+            (
+                "impl<'a, T: Iterator<Item = u8>> Trait for a::Wrap<'a, T> {\n",
+                Some("Wrap"),
+            ),
+            (
+                "impl<F: Fn() -> u8> Run for &'a mut Holder<F> {\n",
+                Some("Holder"),
+            ),
+            (
+                "impl<T> Tr for T where T: for<'b> Fn(&'b u8) {\n",
+                Some("T"),
+            ),
+        ] {
+            assert_eq!(rust_impl_self_type(header), expected, "{header}");
+        }
+    }
+
+    #[test]
     fn a_trait_impl_is_associated_through_a_method_when_the_test_file_names_the_trait() {
         // [U27 fix round 1, I1] The trait name stays a second signal, as before the fix.
         let test = "use crate::x::Parse;\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse_doc(\"x\"), 1);\n}\n";
