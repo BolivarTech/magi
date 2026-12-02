@@ -1518,35 +1518,69 @@ fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
 
 /// Whether the Python class opening `view` has a [`PYTHON_TEST_METHOD_MARK`] method among its direct members: a
 /// `def test_` (or `async def test_`) at the indentation of the class body's first line, so one nested in another
-/// method's body does not count. Reading stops at the first line indented no deeper than the class. O(n).
+/// method's body does not count. A `class Test*` among the direct members is read the same way, to
+/// [`MAX_NESTED_TEST_CLASS_DEPTH`] levels, as pytest collects it; a nested class of another name is not read. The
+/// header of each class, wrapped or not, is skipped ([`python_class_header_end`]). Reading stops at the first line
+/// indented no deeper than the class. One pass with a stack of the open test classes: O(n).
 fn python_has_direct_test_method(view: &str) -> bool {
     let lines = lines_with_offsets(view);
     let Some(header) = lines.iter().position(|&(_, l)| is_python_class_line(l)) else {
         return false;
     };
     let class_indent = lines.get(header).map_or(0, |&(_, l)| leading_spaces(l));
-    let mut member_indent: Option<usize> = None;
-    let body = python_class_header_end(&lines, header).saturating_add(1);
-    for &(_, line) in lines.iter().skip(body) {
+    // Each open class: its own indentation and the indentation of its first body line, once seen.
+    let mut scopes: Vec<(usize, Option<usize>)> = vec![(class_indent, None)];
+    let mut next = python_class_header_end(&lines, header).saturating_add(1);
+    while let Some(&(_, line)) = lines.get(next) {
+        let at = next;
+        next = next.saturating_add(1);
         if line.trim().is_empty() {
             continue;
         }
         let indent = leading_spaces(line);
-        if indent <= class_indent {
-            break;
+        while scopes.last().is_some_and(|&(open, _)| indent <= open) {
+            scopes.pop();
         }
-        let member = *member_indent.get_or_insert(indent);
+        let Some((_, member_indent)) = scopes.last_mut() else {
+            break;
+        };
+        if indent != *member_indent.get_or_insert(indent) {
+            continue;
+        }
         let text = line.trim_start();
-        if indent == member
-            && text
-                .strip_prefix(PYTHON_ASYNC_KEYWORD)
-                .unwrap_or(text)
-                .starts_with(PYTHON_TEST_METHOD_MARK)
+        if text
+            .strip_prefix(PYTHON_ASYNC_KEYWORD)
+            .unwrap_or(text)
+            .starts_with(PYTHON_TEST_METHOD_MARK)
         {
             return true;
         }
+        if scopes.len() < MAX_NESTED_TEST_CLASS_DEPTH
+            && is_python_class_line(line)
+            && python_class_name(text).starts_with(PYTHON_TEST_CLASS_PREFIX)
+        {
+            scopes.push((indent, None));
+            next = python_class_header_end(&lines, at).saturating_add(1);
+        }
     }
     false
+}
+
+/// The most classes open at once in [`python_has_direct_test_method`], the outermost included. A security bound on
+/// untrusted text, not a measurement: a test class nests a few levels at most, and this starting point leaves wide
+/// headroom; a class nested deeper is not read.
+const MAX_NESTED_TEST_CLASS_DEPTH: usize = 8;
+
+/// The name a Python class line declares: the identifier after `class`. Empty when none follows. O(n).
+fn python_class_name(trimmed_line: &str) -> &str {
+    let after = trimmed_line
+        .strip_prefix(PYTHON_CLASS_KEYWORD)
+        .unwrap_or(trimmed_line)
+        .trim_start();
+    let end = after
+        .find(|c: char| !is_ident_char(c))
+        .unwrap_or(after.len());
+    after.get(..end).unwrap_or("")
 }
 
 /// The most lines a class header is read over to find where its brackets close. A security bound on untrusted text,
