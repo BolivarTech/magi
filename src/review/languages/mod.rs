@@ -1050,6 +1050,13 @@ mod tests {
         ("tests/unit/foo.py", TestPathRole::Test, Some("foo")),
         // [CP2-4-C11] Java `src/test/**` with a plain class name: the only `src/test` row had the `*Test` mark too.
         ("src/test/java/a/Foo.java", TestPathRole::Test, Some("Foo")),
+        // [Loop3 2B L8] A JS/TS mark counts only right before the last extension, as Jest `*.(test|spec).[jt]s`.
+        ("webpack.test.config.js", TestPathRole::Code, None),
+        (
+            "pay.service.spec.ts",
+            TestPathRole::Test,
+            Some("pay.service"),
+        ),
     ];
     // [CP2-1-C1] The rename row of T-S35 cannot live in a path-only table (the role of a path does not depend on
     // where it came from): it is T3's `a_renamed_test_associates_by_its_new_path`.
