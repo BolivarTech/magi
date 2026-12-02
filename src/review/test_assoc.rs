@@ -1058,6 +1058,19 @@ fn module_key(path: &str) -> &str {
     }
 }
 
+/// The units of one file and side with each of their names, as `(unit, position in its names)`,
+/// sorted by name ([`Search::ensure_name_order`]).
+type NameOrder = Vec<(usize, usize)>;
+
+/// The name at `(unit, position)` of a name order ([`Search::ensure_name_order`]), or `""` for a
+/// position that holds none. O(1).
+fn name_at(names: &[Vec<String>], (unit, position): (usize, usize)) -> &str {
+    names
+        .get(unit)
+        .and_then(|list| list.get(position))
+        .map_or("", String::as_str)
+}
+
 /// The last `/`-segment of a module key.
 fn last_segment(key: &str) -> &str {
     key.rsplit('/').next().unwrap_or(key)
@@ -1415,6 +1428,10 @@ struct Search<'a> {
     /// The positions of the units by file, new side then old side, built once per review and
     /// keyed by the paths `changed_units` already holds.
     unit_index: BTreeMap<&'a str, [Vec<usize>; 2]>,
+    /// By file, new side then old side, its units with each of their names, as `(unit, name
+    /// position in names[unit])` sorted by name: a test looks up the names it calls instead of
+    /// checking every unit. Built on first use, at most once per file and side per review.
+    name_order: BTreeMap<String, [Option<NameOrder>; 2]>,
     /// Whether [`MAX_ASSOCIATIONS`] ended the search.
     full: bool,
     /// Whether everything after this point is incomplete (a failed range read, an incomplete index).
@@ -1464,6 +1481,7 @@ impl<'a> Search<'a> {
                     index
                 },
             ),
+            name_order: BTreeMap::new(),
             full: false,
             all_incomplete: !index.callers_complete(),
             reads: 0,
@@ -1620,24 +1638,6 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The units of `file` on `old_side` whose names resolved, one entry per name (a container
-    /// has several), borrowed.
-    fn units_of(&self, file: &str, old_side: bool) -> Vec<(usize, &str)> {
-        self.unit_index
-            .get(file)
-            .and_then(|sides| sides.get(usize::from(old_side)))
-            .into_iter()
-            .flatten()
-            .flat_map(|&i| {
-                self.names
-                    .get(i)
-                    .into_iter()
-                    .flatten()
-                    .map(move |n| (i, n.as_str()))
-            })
-            .collect()
-    }
-
     /// Marks every unit of the range file at `pos` incomplete (an ambiguous pair).
     fn mark_file(&mut self, pos: usize) {
         let Some(range_file) = self.range.get(pos) else {
@@ -1664,23 +1664,13 @@ impl<'a> Search<'a> {
             self.full = true;
             return false;
         }
-        let file = match origin.checked_sub(self.range.len()) {
-            None => self.range.get(origin).and_then(|r| r.file.as_ref()),
-            Some(c) => self.candidates.get(c),
-        };
-        let Some(file) = file else {
+        let Some(file) = self.origin_file(origin) else {
             return true;
         };
         let Some(test) = file.tests.get(t) else {
             return true;
         };
-        let itself = self.units.get(unit).is_some_and(|k| {
-            k.file == file.path
-                && k.old_side == file.old_side
-                && k.lines.0 <= test.lines.1
-                && test.lines.0 <= k.lines.1
-        });
-        if itself {
+        if self.covers(unit, file, test) {
             return true;
         }
         let found = Found {
@@ -1710,65 +1700,162 @@ impl<'a> Search<'a> {
         true
     }
 
+    /// Whether test unit `test` of `file` lies inside unit `unit` (overlapping lines of the same
+    /// file and side): a unit is never its own test. O(1).
+    fn covers(&self, unit: usize, file: &TestFile, test: &TestUnit) -> bool {
+        self.units.get(unit).is_some_and(|k| {
+            k.file == file.path
+                && k.old_side == file.old_side
+                && k.lines.0 <= test.lines.1
+                && test.lines.0 <= k.lines.1
+        })
+    }
+
+    /// The loaded test file at `origin`: a range file below the range length, a candidate past it.
+    /// O(1).
+    fn origin_file(&self, origin: usize) -> Option<&TestFile> {
+        match origin.checked_sub(self.range.len()) {
+            None => self.range.get(origin).and_then(|r| r.file.as_ref()),
+            Some(c) => self.candidates.get(c),
+        }
+    }
+
+    /// Builds, once per review, the name order of `code` on `old_side` ([`Search::name_order`]):
+    /// its units with each of their names, sorted by name then position. O(n log n) for its n
+    /// names; nothing on later calls.
+    fn ensure_name_order(&mut self, code: &str, old_side: bool) {
+        let side = usize::from(old_side);
+        if self
+            .name_order
+            .get(code)
+            .and_then(|sides| sides.get(side))
+            .is_some_and(Option::is_some)
+        {
+            return;
+        }
+        let names = &self.names;
+        let mut order: Vec<(usize, usize)> = self
+            .unit_index
+            .get(code)
+            .and_then(|sides| sides.get(side))
+            .into_iter()
+            .flatten()
+            .flat_map(|&unit| (0..names.get(unit).map_or(0, Vec::len)).map(move |n| (unit, n)))
+            .collect();
+        order.sort_by(|&a, &b| name_at(names, a).cmp(name_at(names, b)).then(a.cmp(&b)));
+        if let Some(slot) = self
+            .name_order
+            .entry(code.to_string())
+            .or_default()
+            .get_mut(side)
+        {
+            *slot = Some(order);
+        }
+    }
+
     /// Associates the test units of `file` (at `origin`) with the units of `code` on `old_side`
     /// that they call; with `whole_file`, a test unit that calls none of `code`'s named units (at any
     /// depth: methods and associated functions included, [`Span::names`])
     /// associates with all of them (REQ-T03). `false` once the relation cap is reached.
+    ///
+    /// Each test looks up the names it calls in the file's name order ([`Search::ensure_name_order`])
+    /// instead of checking every unit, and the pairs are produced only up to the one that reaches
+    /// the relation cap ([`Search::pairs_until_cap`]). O(n log n) once per file and side for its n
+    /// names, then O(k·(log n + m)) per test unit for its k calls and the m units they name, and at
+    /// most [`MAX_ASSOCIATIONS`] pairs stored in all: a file of many units and many tests is no longer
+    /// paired test by unit.
     fn pair(&mut self, origin: usize, code: &str, old_side: bool, whole_file: bool) -> bool {
-        let units = self.units_of(code, old_side);
-        if units.is_empty() {
-            return true;
+        self.ensure_name_order(code, old_side);
+        for (t, unit) in self.pairs_until_cap(origin, code, old_side, whole_file) {
+            if !self.add(unit, origin, t) {
+                return false;
+            }
         }
-        let file_names: Vec<&str> = if whole_file {
+        true
+    }
+
+    /// The pairs `(test position, unit)` [`Search::pair`] stores, in test then unit order, ending at
+    /// the first one [`Search::add`] refuses for the relation cap: a pair not already stored when
+    /// the cap is reached. Counts the stored relations as `add` would (a unit never pairs with a test
+    /// inside it), so the pairs `add` sees and its answers are those of the full list. The
+    /// whole-file fallback walks the file's units the same way. O(k·(log n + m)) per test unit, as
+    /// in [`Search::pair`].
+    fn pairs_until_cap(
+        &self,
+        origin: usize,
+        code: &str,
+        old_side: bool,
+        whole_file: bool,
+    ) -> Vec<(usize, usize)> {
+        let mut pairs = Vec::new();
+        let order: &[(usize, usize)] = self
+            .name_order
+            .get(code)
+            .and_then(|sides| sides.get(usize::from(old_side)))
+            .and_then(Option::as_ref)
+            .map_or(&[], Vec::as_slice);
+        let Some(file) = self.origin_file(origin) else {
+            return pairs;
+        };
+        if order.is_empty() {
+            return pairs;
+        }
+        let file_names: BTreeSet<&str> = if whole_file {
             self.range_pos
                 .get(code)
                 .and_then(|&p| self.range.get(p))
                 .map(|r| {
                     let mut names = Vec::new();
                     Span::names(&r.spans, &mut names);
-                    names
+                    names.into_iter().collect()
                 })
                 .unwrap_or_default()
         } else {
-            Vec::new()
+            BTreeSet::new()
         };
-        let calls_by_test: Vec<BTreeSet<usize>> = {
-            let file = match origin.checked_sub(self.range.len()) {
-                None => self.range.get(origin).and_then(|r| r.file.as_ref()),
-                Some(c) => self.candidates.get(c),
-            };
-            let Some(file) = file else {
-                return true;
-            };
-            file.tests
-                .iter()
-                .map(|test| {
-                    let called: BTreeSet<usize> = units
-                        .iter()
-                        .filter(|&&(i, name)| {
-                            file.calls(test, name) && self.name_counts(i, name, file)
-                        })
-                        .map(|(i, _)| *i)
-                        .collect();
-                    if called.is_empty()
-                        && whole_file
-                        && !file_names.iter().any(|n| file.calls(test, n))
-                    {
-                        units.iter().map(|(i, _)| *i).collect()
-                    } else {
-                        called
+        let all_units: BTreeSet<usize> = if whole_file {
+            order.iter().map(|&(unit, _)| unit).collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mut stored = self.seen.len();
+        for (t, test) in file.tests.iter().enumerate() {
+            let mut called: BTreeSet<usize> = BTreeSet::new();
+            let mut names_file = false;
+            for &(a, b) in &test.called {
+                let name = file.view.get(a..b).unwrap_or("");
+                let start = order.partition_point(|&e| name_at(&self.names, e) < name);
+                let named = order
+                    .get(start..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .take_while(|&&e| name_at(&self.names, e) == name);
+                for &(unit, _) in named {
+                    if self.name_counts(unit, name, file) {
+                        called.insert(unit);
                     }
-                })
-                .collect()
-        };
-        for (t, called) in calls_by_test.into_iter().enumerate() {
-            for unit in called {
-                if !self.add(unit, origin, t) {
-                    return false;
+                }
+                names_file = names_file || file_names.contains(name);
+            }
+            let units = if called.is_empty() && whole_file && !names_file {
+                &all_units
+            } else {
+                &called
+            };
+            for &unit in units {
+                pairs.push((t, unit));
+                if self.seen.contains(&(unit, origin, t)) {
+                    continue;
+                }
+                if stored >= MAX_ASSOCIATIONS {
+                    return pairs;
+                }
+                if !self.covers(unit, file, test) {
+                    stored = stored.saturating_add(1);
                 }
             }
         }
-        true
+        pairs
     }
 
     /// The range positions whose module key matches `module` (exactly, or as a `/`-suffix with
