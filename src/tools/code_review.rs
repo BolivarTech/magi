@@ -7428,6 +7428,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_batch_reviewing_a_changed_test_names_the_batch_of_its_code() {
+        // MAGI Loop 2 L14, REQ-T09: two hunks of one changed test fall in two batches, apart from the code.
+        // Only the first batch reviewing the test named the code's batch; the second showed part of the test
+        // and no note. Sized: the code unit ~60 %; the test unit ~40 %, charged once per batch as the hunks'
+        // containing unit; each hunk rewrites ~40 % of its lines (~32 % shown, old and new): unit + one hunk
+        // fits, unit + both does not.
+        let limit = runner_limit(&pool());
+        let code = python_function("parse", lines_for(limit, 60));
+        let lines = lines_for(limit, 40);
+        let t_v1 = padded_test("app", "parse", lines);
+        let k = lines * 2 / 5;
+        let t_v2: String = t_v1
+            .lines()
+            .map(|l| {
+                let index = l
+                    .strip_prefix("    v_")
+                    .and_then(|r| r.get(..4))
+                    .and_then(|d| d.parse::<usize>().ok());
+                match index {
+                    Some(i) if i < k || i >= lines - k => {
+                        format!("{}\n", l.replace(" = 0", " = 1"))
+                    }
+                    _ => format!("{l}\n"),
+                }
+            })
+            .collect();
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &code), ("tests/unit/test_app.py", &t_v1)],
+            &[
+                ("src/app.py", Some(&code.replacen("= 0", "= 1", 1))),
+                ("tests/unit/test_app.py", Some(&t_v2)),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(run.is_ok(), "{:?}", run.err());
+        let code_b = prompts
+            .iter()
+            .position(|p| p.contains("### src/app.py"))
+            .expect("code");
+        let test_bs: Vec<usize> = (0..prompts.len())
+            .filter(|&i| prompts[i].contains("### tests/unit/test_app.py"))
+            .collect();
+        assert_eq!(
+            test_bs.len(),
+            2,
+            "fixture: the two test hunks in two batches"
+        );
+        assert!(!test_bs.contains(&code_b), "fixture: the code apart");
+        let code_note = format!(
+            "The code associated with these tests is reviewed in batch {}; do not report it as unseen.",
+            code_b + 1
+        );
+        for b in test_bs {
+            assert!(
+                prompts[b].contains(&code_note),
+                "batch {} has no note",
+                b + 1
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_unit_with_some_tests_past_the_cap_gets_the_left_out_line() {
         // [CP2-2-C8] Caspar CP2-2: a unit with three tests sent and one cut by MAX_TESTS_PER_UNIT (T-S19, T-S30) must
         // get REQ-T14b, and one whose tests were all sent must not (`reserved_tests_arrive…`, T5). Only the shared
