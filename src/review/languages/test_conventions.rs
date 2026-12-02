@@ -387,7 +387,7 @@ const CPP_FAMILY_SEPARATOR: char = '_';
 
 /// Callees that open a JavaScript / TypeScript test unit (REQ-T16 a): Jest's, Vitest's and Mocha's `it`, `test`
 /// and `describe`, their focused `.only` forms, their skip forms ([`JS_SKIP_CALLEES`]) and their parameterized
-/// `.each` forms.
+/// `.each` forms, also combined (`it.skip.each`, `it.only.each`).
 const JS_TEST_CALLEES: &[&str] = &[
     "it",
     "test",
@@ -404,6 +404,12 @@ const JS_TEST_CALLEES: &[&str] = &[
     "it.each",
     "test.each",
     "describe.each",
+    "it.skip.each",
+    "test.skip.each",
+    "describe.skip.each",
+    "it.only.each",
+    "test.only.each",
+    "describe.only.each",
 ];
 
 /// Catch2's test-case macros (REQ-T16 a): `TEST_CASE` and its BDD form `SCENARIO`. Their second string argument
@@ -418,11 +424,14 @@ const GTEST_TEST_CALLEES: &[&str] = &["TEST", "TEST_F"];
 const GTEST_DISABLED_PREFIX: &str = "DISABLED_";
 
 /// JavaScript / TypeScript callees whose whole unit is skipped (REQ-T16d): Jest's, Vitest's and Mocha's `.skip`
-/// forms and their `x` aliases.
+/// forms, their parameterized `.skip.each` forms and their `x` aliases.
 const JS_SKIP_CALLEES: &[&str] = &[
     "it.skip",
     "test.skip",
     "describe.skip",
+    "it.skip.each",
+    "test.skip.each",
+    "describe.skip.each",
     "xit",
     "xtest",
     "xdescribe",
