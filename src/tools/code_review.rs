@@ -6464,6 +6464,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_test_shared_by_two_hunks_of_one_file_is_charged_once_in_their_batch() {
+        // [Loop3 2A L1] REQ-T06, T08: hunk A changes the first line of `a`, hunk B the last line of `b`; a new test
+        // calls both. The test's anchor is `a`, so it is grouped behind A, and B reserved it as its companion: the
+        // packer charged it once as code and once more as B's companion, while the pre-check and the delivery charge
+        // it once (it is reviewed here). A, the test and B fit one batch once (~78 %) and not twice (~108 %), so B
+        // went to a batch of its own. Charged once, the three share one batch.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 8);
+        let (a_v1, b_v1) = (python_function("a", n), python_function("b", n));
+        let a_v2 = a_v1.replacen("    v_0000 = 0\n", "    v_0000 = 9\n", 1);
+        let b_last = format!("    v_{:04} = {}\n", n - 1, n - 1);
+        let b_v2 = b_v1.replace(&b_last, &b_last.replace(" = ", " = 9"));
+        let pad: String = (0..lines_for(limit, 30))
+            .map(|i| format!("    v_{i:04} = 0\n"))
+            .collect();
+        let test = format!(
+            "from app import a, b\n\ndef test_ab():\n    assert a() is None\n    assert b() is None\n{pad}"
+        );
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &format!("{a_v1}{b_v1}"))],
+            &[
+                ("src/app.py", Some(&format!("{a_v2}{b_v2}"))),
+                ("tests/unit/test_app.py", Some(&test)),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(run.is_ok(), "{:?}", run.err());
+        assert!(
+            prompts
+                .iter()
+                .any(|p| p.matches("### src/app.py").count() >= 1 && p.contains("v_0000 = 9")),
+            "fixture: hunk A is reviewed"
+        );
+        assert_eq!(
+            prompts.len(),
+            1,
+            "A, the shared test and B fit one batch when the test is charged once"
+        );
+        assert!(prompts[0].contains("### tests/unit/test_app.py"));
+    }
+
+    #[tokio::test]
     async fn changed_tests_fill_the_per_unit_cap_before_unchanged_ones() {
         // T-S19, T-S30, REQ-T10b: 2 changed tests (reviewed as code) + 4 unchanged → only 1 unchanged as context.
         let changed_v1 = "from app import parse\n\ndef test_c1():\n    assert parse() == 1\n\ndef test_c2():\n    assert parse() == 1\n";
