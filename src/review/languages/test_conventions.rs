@@ -567,11 +567,11 @@ const JAVA_TEST_DIRS: &[&str] = &["test"];
 /// `src/main/**` → `src/test/**`, then a plain `src/**` → `test/**`.
 const JAVA_SOURCE_TO_TEST_ROOTS: &[(&str, &str)] = &[("src/main", "src/test"), ("src", "test")];
 
-/// The start of a Java `import a.b.C;` statement.
-const JAVA_IMPORT_PREFIX: &str = "import ";
+/// The keyword that opens a Java `import a.b.C;` statement, followed by any blank (a space or a tab).
+const JAVA_IMPORT_KEYWORD: &str = "import";
 
-/// The start of a Java `import static a.b.C.m;` statement.
-const JAVA_STATIC_IMPORT_PREFIX: &str = "import static ";
+/// The keyword after [`JAVA_IMPORT_KEYWORD`] of a Java `import static a.b.C.m;` statement, followed by any blank.
+const JAVA_STATIC_KEYWORD: &str = "static";
 
 /// The suffix of a Java wildcard import (`import a.b.*;`), dropped so the package is the module.
 const JAVA_WILDCARD_SUFFIX: &str = ".*";
@@ -2840,12 +2840,10 @@ fn java_imports(view: &str) -> Vec<String> {
     let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
     for line in view.lines() {
         let trimmed = line.trim_start();
-        let Some(rest) = trimmed
-            .strip_prefix(JAVA_STATIC_IMPORT_PREFIX)
-            .or_else(|| trimmed.strip_prefix(JAVA_IMPORT_PREFIX))
-        else {
+        let Some(after_import) = after_python_keyword(trimmed, JAVA_IMPORT_KEYWORD) else {
             continue;
         };
+        let rest = after_python_keyword(after_import, JAVA_STATIC_KEYWORD).unwrap_or(after_import);
         let Some(content) = rest.trim_end().strip_suffix(';') else {
             continue;
         };
