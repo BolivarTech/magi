@@ -1284,6 +1284,23 @@ mod tests {
         assert_eq!(a.trimmed, vec![(ContextKind::Test, "test p".to_string())]);
     }
 
+    #[test]
+    fn the_room_check_charges_a_costlier_test_that_takes_a_definitions_span() {
+        // MAGI Loop 2 L13: `charged_tokens` charged a span's first item, so a costlier test that
+        // `assemble` swaps into a definition's place was under-charged. It charges what `assemble`
+        // keeps, in either arrival order.
+        let def = span_item(ContextKind::Definition, "def p", 40);
+        let test = span_item(ContextKind::Test, "test p", 400);
+        for code in [
+            vec![def.clone(), test.clone()],
+            vec![test.clone(), def.clone()],
+        ] {
+            let a = assemble(7, 100_000, Vec::new(), code.clone(), None, None).expect("assembles");
+            let kept = a.items.iter().fold(7usize, |acc, i| acc + item_cost(i));
+            assert_eq!(charged_tokens(7, &[], &code), kept, "{code:?}");
+        }
+    }
+
     fn item(kind: ContextKind, label: &str, tokens: usize) -> ContextItem {
         // [CP2 MS3 loop 11] `tokens` is the item's whole cost: its frame, its path ("a.rs" = 1 token)
         // and its text.
