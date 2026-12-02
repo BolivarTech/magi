@@ -6374,6 +6374,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_later_units_small_test_is_reserved_after_an_earlier_one_overflows() {
+        // MAGI Loop 2 L6, REQ-T10e (ruling: keep the per-unit prefix): one hunk is the item of `a` and `b`.
+        // `a`'s only test is larger than a batch, so its reservation overflows; `b`'s small test still fits
+        // and is reserved. The reservation used to stop at `a`'s overflow for every later unit, so `b`'s test
+        // became optional and the filler packed after the hunk left it no room. Sized: `a`, `b` ~5 % each,
+        // `b`'s test ~30 %, the filler ~60 %: reserved, the hunk takes ~42 % and the filler opens the next
+        // batch; unreserved, the filler joins (~74 %) and less than 30 % is left for the test.
+        let limit = runner_limit(&pool());
+        let n = lines_for(limit, 5);
+        let (a_v1, b_v1) = (python_function("a", n), python_function("b", n));
+        let a_last = format!("    v_{:04} = {}\n", n - 1, n - 1);
+        let a_v2 = a_v1.replace(&a_last, &a_last.replace(" = ", " = 9"));
+        let b_v2 = b_v1.replacen("    v_0000 = 0\n", "    v_0000 = 9\n", 1);
+        let big = padded_test("app", "a", lines_for(limit, 130));
+        let small = padded_test("app", "b", lines_for(limit, 30));
+        let filler = python_function("filler", lines_for(limit, 60));
+        let (_t, ws) = two_commits(
+            &[
+                ("src/app.py", &format!("{a_v1}{b_v1}")),
+                ("src/filler.py", &filler),
+                ("tests/test_app.py", &big),
+                ("tests/unit/test_app.py", &small),
+            ],
+            &[
+                ("src/app.py", Some(&format!("{a_v2}{b_v2}"))),
+                ("src/filler.py", Some(&filler.replacen("= 0", "= 1", 1))),
+            ],
+        );
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert!(run.is_ok(), "{:?}", run.err());
+        let with_code = prompts
+            .iter()
+            .find(|p| p.contains("### src/app.py"))
+            .expect("code batch");
+        assert!(
+            !with_code.contains("<<<context kind=test file=tests/test_app.py"),
+            "fixture: a's test is larger than a batch"
+        );
+        assert_eq!(
+            with_code
+                .matches("<<<context kind=test file=tests/unit/test_app.py")
+                .count(),
+            1,
+            "b's small test is reserved and sent: {} batches",
+            prompts.len()
+        );
+    }
+
+    #[tokio::test]
     async fn a_test_shared_by_two_units_of_one_hunk_is_charged_once_and_grouped() {
         // MAGI Loop 2 L1, REQ-T06: one hunk spans the end of `a` and the start of `b`; a new test calls both.
         // The test's anchor is `a`, so `b` used to reserve it as a companion of the same hunk the test item
