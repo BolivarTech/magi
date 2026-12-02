@@ -595,8 +595,6 @@ fn unit_item(kind: ContextKind, unit: SemanticUnit) -> ContextItem {
 struct FileUnits {
     extractor: ExtractorKind,
     units: Vec<SemanticUnit>,
-    /// Whether the file is a test file by its language's convention (REQ-T01).
-    test_file: bool,
 }
 
 impl FileUnits {
@@ -611,7 +609,6 @@ impl FileUnits {
         Self {
             extractor: extractor.clone(),
             units,
-            test_file: extractor.test_path_role(file) == TestPathRole::Test,
         }
     }
 
@@ -846,7 +843,12 @@ pub fn callers_for(
                 continue;
             }
             if !files.contains_key(file) {
+                // REQ-T10d, D1: no occurrence in a test file is a caller; an associated test
+                // reaches the batch as test context.
+                // MAGI FIX (Loop3 2A L5): the role is checked before the read, so a test file
+                // is never read nor declared unreadable.
                 let loaded = match registry.get(file) {
+                    Some(extractor) if extractor.test_path_role(file) == TestPathRole::Test => None,
                     Some(extractor) => read_or_note(sources, file, unread)
                         .map(|text| FileUnits::load(extractor, file, &text)),
                     None => None,
@@ -856,11 +858,7 @@ pub fn callers_for(
             let Some(Some(units)) = files.get(file) else {
                 continue;
             };
-            // REQ-T10d, D1: no occurrence in a test file, nor inside a test unit, is a caller; an
-            // associated test reaches the batch as test context.
-            if units.test_file {
-                continue;
-            }
+            // Nor is an occurrence inside a test unit of a code file.
             let Some((unit, in_test)) = units.narrowest(line) else {
                 continue;
             };
