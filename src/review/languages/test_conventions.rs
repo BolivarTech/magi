@@ -8,6 +8,7 @@
 //! tables; every text is read through the code-only view of the language's lexer
 //! ([`code_only_view`]), so a mark inside a comment or a string never counts.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::scanner::{code_only_view, LexicalRules};
@@ -1435,29 +1436,45 @@ fn brace_balanced_with_open(view: &str) -> bool {
 }
 
 /// The callee at the start of `view`: the run of identifier, `$` and `.` characters after leading whitespace,
-/// when a `(` follows it after optional spaces (`it(`, `it.skip (`, `TEST_CASE(`).
+/// when a `(` follows it after optional spaces (`it(`, `it.skip (`, `TEST_CASE(`). Whitespace of at most
+/// [`CALLEE_DOT_GAP_MAX`] characters is read around a `.` (`it .skip(`, `it. only(`) and dropped from the result.
 ///
 /// # Returns
 ///
-/// The callee, or `None` when the view does not open with a call. O(n).
-fn read_callee(view: &str) -> Option<&str> {
+/// The callee, or `None` when the view does not open with a call. Borrowed unless a gap was dropped. O(n).
+fn read_callee(view: &str) -> Option<Cow<'_, str>> {
     let trimmed = view.trim_start();
-    let end = trimmed
-        .char_indices()
-        .find(|(_, c)| !is_callee_char(*c))
-        .map(|(i, _)| i)
-        .unwrap_or(trimmed.len());
-    if end == 0 {
-        return None;
-    }
-    let callee = trimmed.get(..end)?;
-    let after = trimmed.get(end..).map(|s| s.trim_start())?;
-    if after.starts_with('(') {
-        Some(callee)
-    } else {
-        None
+    let mut pos = 0usize;
+    let mut callee = String::new();
+    let mut gapped = false;
+    loop {
+        let rest = trimmed.get(pos..)?;
+        let run = rest.find(|c| !is_callee_char(c)).unwrap_or(rest.len());
+        callee.push_str(rest.get(..run)?);
+        pos = pos.saturating_add(run);
+        let after = trimmed.get(pos..)?;
+        let tail = after.trim_start();
+        let gap = after.len().saturating_sub(tail.len());
+        let around_dot = callee.ends_with('.') || tail.starts_with('.');
+        if gap > 0 && gap <= CALLEE_DOT_GAP_MAX && !callee.is_empty() && around_dot {
+            gapped = true;
+            pos = pos.saturating_add(gap);
+        } else {
+            if callee.is_empty() || !tail.starts_with('(') {
+                return None;
+            }
+            return Some(if gapped {
+                Cow::Owned(callee)
+            } else {
+                Cow::Borrowed(trimmed.get(..pos)?)
+            });
+        }
     }
 }
+
+/// The most whitespace characters read between a callee's parts around a `.` (`it .skip(`); a formatter leaves a
+/// space or a line break there at most, so this is a safety bound on the scan, not a measurement.
+const CALLEE_DOT_GAP_MAX: usize = 8;
 
 /// Whether `c` can appear in a callee run: an identifier character or a `.`. O(1).
 fn is_callee_char(c: char) -> bool {
@@ -1542,14 +1559,14 @@ fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
 
 /// JavaScript / TypeScript test units (REQ-T16 a): a unit whose text opens with a [`JS_TEST_CALLEES`] call. O(n).
 fn js_is_test_unit(view: &str) -> bool {
-    read_callee(view).is_some_and(|callee| JS_TEST_CALLEES.contains(&callee))
+    read_callee(view).is_some_and(|callee| JS_TEST_CALLEES.contains(&&*callee))
 }
 
 /// C / C++ test units (REQ-T16 a): a unit whose text opens with a Catch2 ([`CATCH2_TEST_CALLEES`]) or GoogleTest
 /// ([`GTEST_TEST_CALLEES`]) macro. O(n).
 fn cpp_is_test_unit(view: &str) -> bool {
     read_callee(view).is_some_and(|callee| {
-        CATCH2_TEST_CALLEES.contains(&callee) || GTEST_TEST_CALLEES.contains(&callee)
+        CATCH2_TEST_CALLEES.contains(&&*callee) || GTEST_TEST_CALLEES.contains(&&*callee)
     })
 }
 
@@ -1679,7 +1696,7 @@ fn java_is_skipped(view: &str) -> bool {
 /// JavaScript / TypeScript skips (REQ-T16d): the unit's header, the callee that opens it, is one of
 /// [`JS_SKIP_CALLEES`]; a mark in the body never counts. O(n).
 fn js_is_skipped(view: &str) -> bool {
-    read_callee(view).is_some_and(|callee| JS_SKIP_CALLEES.contains(&callee))
+    read_callee(view).is_some_and(|callee| JS_SKIP_CALLEES.contains(&&*callee))
 }
 
 /// C / C++ skips (REQ-T16d), read in the header call of the unit only.
@@ -1701,8 +1718,8 @@ fn cpp_is_skipped(view: &str, text: &str) -> bool {
     let Some(callee) = read_callee(view) else {
         return false;
     };
-    let is_catch = CATCH2_TEST_CALLEES.contains(&callee);
-    let is_gtest = GTEST_TEST_CALLEES.contains(&callee);
+    let is_catch = CATCH2_TEST_CALLEES.contains(&&*callee);
+    let is_gtest = GTEST_TEST_CALLEES.contains(&&*callee);
     if !is_catch && !is_gtest {
         return false;
     }
