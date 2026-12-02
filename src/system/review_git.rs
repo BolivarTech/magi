@@ -1022,6 +1022,32 @@ mod tests {
     }
 
     #[test]
+    fn a_candidate_that_git_would_read_as_pathspec_magic_is_refused_unread() {
+        // [Loop3 2B M1] `:(top)x` and `:/x` are pathspec magic to check-ignore, which answers for the stripped
+        // path; the literal file of that name must not be read on that answer.
+        let d = repo();
+        std::fs::write(d.path().join(".gitignore"), "tests/test_a.py\n").expect("write");
+        let g = ScrubbedGit::new(d.path().to_path_buf());
+        let ignored = magi_rs::review::filter::ignored_candidates(
+            &ReviewInput::Uncommitted,
+            &candidates(&[
+                ":(top)x_test.go",
+                ":/y_test.go",
+                "tests/test_a.py",
+                "tests/test_b.py",
+            ]),
+            d.path(),
+            &g,
+        )
+        .expect("the check runs");
+        let expected: std::collections::HashSet<String> =
+            candidates(&[":(top)x_test.go", ":/y_test.go", "tests/test_a.py"])
+                .into_iter()
+                .collect();
+        assert_eq!(ignored, expected);
+    }
+
+    #[test]
     fn the_candidate_ignore_check_applies_the_rules_outside_any_repository() {
         // [Loop3 2S] A directory outside any repository is walked under git's ignore rules against an empty
         // repository of its own; its candidates are checked the same way.
