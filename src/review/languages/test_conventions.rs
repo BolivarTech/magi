@@ -516,6 +516,10 @@ const PYTHON_TEST_CLASS_PREFIX: &str = "Test";
 /// The mark of a test method inside a Python class (REQ-T16 a): a class is a test container only when it holds one.
 const PYTHON_TEST_METHOD_MARK: &str = "def test_";
 
+/// The mark of a test method named exactly [`PYTHON_TEST_FUNCTION_NAME`] (REQ-T16 a), the form
+/// [`python_is_test_unit`] already accepts: `def test(`.
+const PYTHON_EXACT_TEST_METHOD_MARK: &str = "def test(";
+
 /// Python files under a test directory that hold no tests (REQ-T01b): pytest's `conftest.py` and a package's
 /// `__init__.py`.
 const PYTHON_INFRASTRUCTURE_FILES: &[&str] = &["conftest.py", "__init__.py"];
@@ -1523,7 +1527,8 @@ fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     }
 }
 
-/// Whether the Python class opening `view` has a [`PYTHON_TEST_METHOD_MARK`] method among its direct members: a
+/// Whether the Python class opening `view` has a [`PYTHON_TEST_METHOD_MARK`] or [`PYTHON_EXACT_TEST_METHOD_MARK`]
+/// method among its direct members: a
 /// `def test_` (or `async def test_`) at the indentation of the class body's first line, so one nested in another
 /// method's body does not count. A `class Test*` among the direct members is read the same way, to
 /// [`MAX_NESTED_TEST_CLASS_DEPTH`] levels, as pytest collects it; a nested class of another name is not read. The
@@ -1555,10 +1560,9 @@ fn python_has_direct_test_method(view: &str) -> bool {
             continue;
         }
         let text = line.trim_start();
-        if text
-            .strip_prefix(PYTHON_ASYNC_KEYWORD)
-            .unwrap_or(text)
-            .starts_with(PYTHON_TEST_METHOD_MARK)
+        let def = text.strip_prefix(PYTHON_ASYNC_KEYWORD).unwrap_or(text);
+        if def.starts_with(PYTHON_TEST_METHOD_MARK)
+            || def.starts_with(PYTHON_EXACT_TEST_METHOD_MARK)
         {
             return true;
         }
