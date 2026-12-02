@@ -1094,6 +1094,23 @@ mod tests {
         let reg = LanguageRegistry::new();
         let cands = |p: &str| reg.get(p).expect("known").candidate_test_paths(p);
         assert!(cands("src/foo.rs").contains(&"tests/foo.rs".to_string()));
+        // [Loop2 L4] A `mod.rs` is named by its folder, and a crate's `tests/` sits beside its own `src/` (Cargo's
+        // package layout), not at the repository root.
+        assert_eq!(cands("src/pay/mod.rs"), vec!["tests/pay.rs".to_string()]);
+        assert_eq!(
+            cands("crates/a/src/x.rs"),
+            vec!["crates/a/tests/x.rs".to_string()]
+        );
+        assert_eq!(
+            cands("crates/a/src/pay/mod.rs"),
+            vec!["crates/a/tests/pay.rs".to_string()]
+        );
+        assert_eq!(
+            cands("crates/a/src/net/http.rs"),
+            vec!["crates/a/tests/http.rs".to_string()]
+        );
+        assert_eq!(cands("lib/x.rs"), vec!["tests/x.rs".to_string()]);
+        assert!(cands("mod.rs").is_empty(), "a root mod.rs names no module");
         // [CP2-12-C9] `tests/unit/` is a fixed row of the Python table (the layout REQ-T01 observed in the user's
         // projects, AI-Tarot); candidates are a pure function of the path, never a directory walk.
         assert!(cands("src/pkg/audit.py").contains(&"tests/unit/test_audit.py".to_string()));

@@ -5050,6 +5050,36 @@ mod tests {
         assert_eq!(a.state(&u[1]), UnitTestState::Untested);
     }
 
+    #[test]
+    fn a_workspace_crate_reads_the_unchanged_test_beside_its_own_src() {
+        // [Loop2 L4] Cargo's integration tests live in the package's `tests/`: for `crates/a/src/x.rs` the only
+        // candidate was the repository root's `tests/x.rs`, so the crate's own test was never read and the unit
+        // read Untested, a false REQ-T14 line.
+        let (a, u) = associated(
+            &[
+                ("crates/a/src/x.rs", "pub fn x() -> u32 {\n    1\n}\n"),
+                (
+                    "crates/a/tests/x.rs",
+                    "#[test]\nfn t() {\n    assert_eq!(a::x(), 1);\n}\n",
+                ),
+            ],
+            &[("crates/a/src/x.rs", "x", (1, 3))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0])[0].file, "crates/a/tests/x.rs");
+        let (a, u) = associated(
+            &[
+                ("src/pay/mod.rs", "pub fn pay() -> u32 {\n    1\n}\n"),
+                (
+                    "tests/pay.rs",
+                    "#[test]\nfn t() {\n    assert_eq!(pay(), 1);\n}\n",
+                ),
+            ],
+            &[("src/pay/mod.rs", "pay", (1, 3))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested, "mod.rs");
+    }
+
     /// A JS/TS range with `pay` made common by eleven production callers, so only the test's import can associate
     /// it (REQ-T02c); `extra` adds changed code units after `server/pay.ts`'s `pay` (unit 0).
     fn js_sibling_import_range(extra: &[(&str, &str)]) -> (TestAssociation, Vec<UnitKey>) {
