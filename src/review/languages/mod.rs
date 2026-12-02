@@ -1111,6 +1111,12 @@ mod tests {
         );
         assert_eq!(cands("lib/x.rs"), vec!["tests/x.rs".to_string()]);
         assert!(cands("mod.rs").is_empty(), "a root mod.rs names no module");
+        // [Loop2 review M2] A `mod.rs` right under `src/` would name the module `src`: no candidate.
+        assert!(cands("src/mod.rs").is_empty(), "src/mod.rs names no module");
+        assert!(
+            cands("crates/a/src/mod.rs").is_empty(),
+            "nor does a crate's src/mod.rs"
+        );
         // [CP2-12-C9] `tests/unit/` is a fixed row of the Python table (the layout REQ-T01 observed in the user's
         // projects, AI-Tarot); candidates are a pure function of the path, never a directory walk.
         assert!(cands("src/pkg/audit.py").contains(&"tests/unit/test_audit.py".to_string()));
