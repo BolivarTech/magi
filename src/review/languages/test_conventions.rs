@@ -1526,7 +1526,8 @@ fn python_has_direct_test_method(view: &str) -> bool {
     };
     let class_indent = lines.get(header).map_or(0, |&(_, l)| leading_spaces(l));
     let mut member_indent: Option<usize> = None;
-    for &(_, line) in lines.iter().skip(header.saturating_add(1)) {
+    let body = python_class_header_end(&lines, header).saturating_add(1);
+    for &(_, line) in lines.iter().skip(body) {
         if line.trim().is_empty() {
             continue;
         }
@@ -1546,6 +1547,38 @@ fn python_has_direct_test_method(view: &str) -> bool {
         }
     }
     false
+}
+
+/// The most lines a class header is read over to find where its brackets close. A security bound on untrusted text,
+/// not a measurement: a formatter wraps a base list over a few lines, and this starting point leaves wide headroom.
+const MAX_CLASS_HEADER_LINES: usize = 64;
+
+/// The index of the last line of the class header that starts at line `header`: the first line, from `header` on,
+/// where the parentheses, brackets and braces it opened are all closed (`class T(\n    Base,\n):` ends on `):`), or
+/// the line `MAX_CLASS_HEADER_LINES` lines in when they never close. Brackets in comments or strings count, a
+/// declared limit. O(k) for the k lines read, k at most [`MAX_CLASS_HEADER_LINES`].
+fn python_class_header_end(lines: &[(usize, &str)], header: usize) -> usize {
+    let mut balance = 0isize;
+    let mut end = header;
+    for (k, &(_, line)) in lines
+        .iter()
+        .enumerate()
+        .skip(header)
+        .take(MAX_CLASS_HEADER_LINES)
+    {
+        for ch in line.chars() {
+            match ch {
+                '(' | '[' | '{' => balance = balance.saturating_add(1),
+                ')' | ']' | '}' => balance = balance.saturating_sub(1),
+                _ => {}
+            }
+        }
+        end = k;
+        if balance <= 0 {
+            break;
+        }
+    }
+    end
 }
 
 /// The keyword that may precede `def` in an `async def` method, followed by its space. From the Python grammar.
