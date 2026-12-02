@@ -7366,6 +7366,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_unit_whose_every_test_was_capped_gets_no_judge_line() {
+        // [Loop1 I6] REQ-T16c asks the mage to judge the tests; with none of them in the prompt there is nothing to
+        // judge. Five changed functions with three tests each pass MAX_TESTS_TOTAL (12) by three: some unit loses all
+        // its tests to the cap, keeps the cap line and gets no JUDGE line; a unit with a test delivered keeps JUDGE.
+        // Mutation: JUDGE on every Tested unit → the capped unit's JUDGE line appears.
+        let names = ["fa", "fb", "fc", "fd", "fe"];
+        let code: String = names
+            .iter()
+            .map(|n| format!("{}\n", python_function(n, 2)))
+            .collect();
+        let code_v2 = code.replace("= 0", "= 1");
+        let mut tests = format!("from app import {}\n\n", names.join(", "));
+        for n in names {
+            for i in 1..=3 {
+                tests.push_str(&format!(
+                    "def test_{n}_{i}():\n    assert {n}() is None\n\n"
+                ));
+            }
+        }
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &code), ("tests/unit/test_app.py", &tests)],
+            &[("src/app.py", Some(&code_v2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        let p = &prompts[0];
+        let capped = "Tests for this unit exist but were left out by the test-count limit.";
+        let line_of = |n: &str, text: &str| {
+            p.lines()
+                .any(|l| l.contains(&format!("`{n}`")) && l.ends_with(text))
+        };
+        let all_capped: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| !p.contains(&format!("def test_{n}_")))
+            .collect();
+        assert!(
+            !all_capped.is_empty(),
+            "fixture: a unit lost every test to the cap"
+        );
+        for n in &all_capped {
+            assert!(line_of(n, capped), "{n}: the cap line");
+            assert!(!line_of(n, JUDGE), "{n}: nothing to judge");
+        }
+        let delivered = names
+            .iter()
+            .find(|n| p.contains(&format!("def test_{n}_")))
+            .expect("fixture: a unit kept a test");
+        assert!(
+            line_of(delivered, JUDGE),
+            "{delivered}: its tests are judged"
+        );
+    }
+
+    #[tokio::test]
     async fn both_units_of_a_capped_shared_test_get_the_capped_line() {
         // [CP2-8-C6] Melchior CP2-8: `left_out` names one unit per test (first encounter). `test_both` is the costliest
         // test of both `parse` and `render`, so it falls past both windows; both units must say so.
