@@ -983,7 +983,11 @@ impl TestLanguage {
                 self.test_path_role(&unit.file) == TestPathRole::Test
                     && python_is_test_unit(&view, unit)
             }
-            TestLanguage::Go => go_is_test_unit(unit),
+            // `go test` collects only from `_test.go` files, as pytest does from test files.
+            TestLanguage::Go => {
+                self.test_path_role(&unit.file) == TestPathRole::Test
+                    && go_is_test_unit(&view, unit)
+            }
             TestLanguage::Java => java_is_test_unit(&view, unit),
             TestLanguage::JavaScript | TestLanguage::TypeScript => js_is_test_unit(&view),
             TestLanguage::C | TestLanguage::Cpp => cpp_is_test_unit(&view),
@@ -1582,10 +1586,24 @@ fn python_class_header_end(lines: &[(usize, &str)], header: usize) -> usize {
 /// The keyword that may precede `def` in an `async def` method, followed by its space. From the Python grammar.
 const PYTHON_ASYNC_KEYWORD: &str = "async ";
 
-/// Go test units (REQ-T16 a): a function or method named [`GO_TEST_FUNCTION_PREFIX`], alone or followed by a
-/// character that is not lowercase (`TestPay`, `Test_pay`; `Testable` is not, as `go test` reads it). O(n).
-fn go_is_test_unit(unit: &SemanticUnit) -> bool {
-    if !matches!(unit.kind, UnitKind::Function | UnitKind::Method) {
+/// The keyword that opens a Go function or method declaration.
+const GO_FUNC_KEYWORD: &str = "func";
+
+/// Whether the Go declaration in `view` (the unit's code-only view) is a method: its first line that opens with
+/// [`GO_FUNC_KEYWORD`] has a `(` right after it, the receiver (`func (s S) TestFoo(`). The extractor reports a
+/// method as a function, so the receiver is read from the text. O(n).
+fn go_has_receiver(view: &str) -> bool {
+    view.lines()
+        .filter_map(|line| line.trim_start().strip_prefix(GO_FUNC_KEYWORD))
+        .find(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        .is_some_and(|rest| rest.trim_start().starts_with('('))
+}
+
+/// Go test units (REQ-T16 a): a top-level function (never a method with a receiver) named
+/// [`GO_TEST_FUNCTION_PREFIX`], alone or followed by a character that is not lowercase (`TestPay`, `Test_pay`;
+/// `Testable` is not, as `go test` reads it). The caller checks that the file is a test file. O(n).
+fn go_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
+    if unit.kind != UnitKind::Function || go_has_receiver(view) {
         return false;
     }
     let Some(after) = unit.name.strip_prefix(GO_TEST_FUNCTION_PREFIX) else {
