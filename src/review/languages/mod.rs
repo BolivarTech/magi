@@ -232,18 +232,21 @@ pub trait LanguageExtractor {
     /// Rust: a function carrying `#[test]` or an async/parameterized test attribute (`#[tokio::test]`,
     /// `#[async_std::test]`, `#[rstest]`, `#[test_case]`). Python, in a test file only: a function or method
     /// named `test` or `test_*`.
-    /// Go: a function `Test*` whose next character is not lowercase. Java: a method carrying `@Test`.
+    /// Go, in a `_test.go` file only: a top-level function (never a method) `Test` or `Test*` whose
+    /// next character is not lowercase. Java: a method carrying `@Test`.
     /// JavaScript and TypeScript: an `it`, `test` or `describe` call, their skip forms (`it.skip`,
     /// `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`) and their parameterized forms
-    /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`). The call is recognized by the
+    /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`), also combined (`it.skip.each`,
+    /// `it.only.each`). The call is recognized by the
     /// callee at the start of the unit's text, never by the unit's name, because a dotted call is
     /// named after its last segment (`skip`). C and C++: a `TEST_CASE`, `SCENARIO`, `TEST` or
     /// `TEST_F` block.
     ///
     /// A container that was not split is a test unit too: a Rust `mod` carrying `#[cfg(test)]` or
-    /// named `tests`, a Python `class Test*` holding a `def test_` method, and a Java class whose
-    /// direct members include an `@Test` method (an outer class that only holds a nested test class
-    /// is not). A plain `mod` or `class` is not.
+    /// named `tests` that holds its braced body, a Python `class Test*` in a test file holding a
+    /// `def test_` or `def test(` method among its direct members, and a Java class whose direct
+    /// members include an `@Test` method (an outer class that only holds a nested test class is
+    /// not). A plain `mod` or `class` is not.
     ///
     /// # Arguments
     ///
@@ -286,10 +289,12 @@ pub trait LanguageExtractor {
     ///
     /// Separators are normalized to `/` and a relative import keeps its relativity (`./`, `../`)
     /// in every language, so the caller resolves it against the test file's folder, never by a
-    /// repository-wide suffix; standard-library and third-party imports are left out, and so are `super::`
-    /// paths. The paths
-    /// are never resolved to files here: matching them against the reviewed files and the
-    /// candidate paths is the caller's job.
+    /// repository-wide suffix. Standard-library imports are left out (Python, Java and Rust by
+    /// their tables), and so are `super::` paths, JavaScript / TypeScript package specifiers and
+    /// C / C++ `<…>` includes. Every other import is kept, a third-party one included: its name
+    /// cannot tell it from the repository's own package, and resolving it is the caller's job.
+    /// The paths are never resolved to files here: matching them against the reviewed files and
+    /// the candidate paths is the caller's job.
     ///
     /// # Arguments
     ///

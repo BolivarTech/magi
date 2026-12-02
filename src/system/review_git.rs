@@ -9,7 +9,8 @@
 //! scope: system, global, the repository's own) defines filter drivers, `-c` overrides that
 //! disable them; the child
 //! gets only the tool environment allowlist plus `GIT_NO_LAZY_FETCH=1` (a partial clone never
-//! downloads during a review) and `GIT_LITERAL_PATHSPECS=1` (a path is never a glob).
+//! downloads during a review) and `GIT_LITERAL_PATHSPECS=1` (a path is never a glob), except
+//! the one call that reads paths on stdin (below).
 //!
 //! A repository's `[alias]` entries are not overridden because they cannot reach a call: every
 //! subcommand the review runs (`config`, `rev-parse`, `cat-file`, `merge-base`, `diff`,
@@ -384,9 +385,10 @@ impl ScrubbedGit {
     ///
     /// With `paths`, git reads them on stdin, written by a thread of its own (a git that stops
     /// reading never blocks the call past its deadline: killing git breaks the pipe), and the
-    /// literal-pathspec setting is lifted, since stdin paths are file paths and git refuses
-    /// pathspec magic on them (measured with git 2.56: `check-ignore --stdin` exits 128 under
-    /// `GIT_LITERAL_PATHSPECS=1`).
+    /// literal-pathspec setting is lifted, because git 2.56 exits 128 on `check-ignore --stdin`
+    /// under `GIT_LITERAL_PATHSPECS=1`. Lifted, git applies pathspec magic to those paths
+    /// (`:(top)x` answers for `x`), so the caller refuses magic-shaped paths before the call and
+    /// fails closed on any answer outside the paths it asked.
     fn execute_with(
         &self,
         args: &[&str],

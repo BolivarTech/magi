@@ -295,10 +295,11 @@ fn redacted_finding(finding: &Finding) -> Finding {
 /// `a_finding_on_a_later_batchs_file_is_kept_because_validation_sees_the_union` (RV-S29).
 ///
 /// Checks are independent and run in this order, the first failure naming the
-/// cause: the file was shown, the line lies in a shown range, every symbol cited in backticks in
+/// cause: the file was not shown only as context in this batch (REQ-T06c), the file was shown,
+/// the line lies in a shown range, every symbol cited in backticks in
 /// `title` and `detail` occurs in the code (only for files with a language extractor, and only
-/// with a complete index). A finding without `file`, or with a blank one, skips the first two and
-/// leaves with no `file`; one without `line`, the range check.
+/// with a complete index). A finding without `file`, or with a blank one, skips the first three
+/// and leaves with no `file`; one without `line`, the range check.
 ///
 /// A reported `critical` whose only failure is the symbol check stays in `agents` for the gate
 /// (U21) and is recorded in [`Validation::symbol_unverified`]; file and range failures discard it.
