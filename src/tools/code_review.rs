@@ -6377,15 +6377,17 @@ mod tests {
     async fn a_test_shared_by_two_units_of_one_hunk_is_charged_once_and_grouped() {
         // MAGI Loop 2 L1, REQ-T06: one hunk spans the end of `a` and the start of `b`; a new test calls both.
         // The test's anchor is `a`, so `b` used to reserve it as a companion of the same hunk the test item
-        // is grouped with: charged twice (~40 % as item and ~40 % as companion), the trial group no longer
-        // fit and the pair split although it fits once (~73 %). Mutation (unit-only exclusion) → two batches.
+        // is grouped with: charged twice, the trial group no longer fit and the pair split although it fits
+        // once. Measured: `a` and `b` ~8 % each; the test item ~30 % plus its own containing unit ~30 %, so
+        // the pair takes ~77 % once and ~107 % with the test charged again. Mutation (unit-only exclusion) →
+        // two batches.
         let limit = runner_limit(&pool());
-        let n = lines_for(limit, 15);
+        let n = lines_for(limit, 8);
         let (a_v1, b_v1) = (python_function("a", n), python_function("b", n));
         let a_last = format!("    v_{:04} = {}\n", n - 1, n - 1);
         let a_v2 = a_v1.replace(&a_last, &a_last.replace(" = ", " = 9"));
         let b_v2 = b_v1.replacen("    v_0000 = 0\n", "    v_0000 = 9\n", 1);
-        let pad: String = (0..lines_for(limit, 40))
+        let pad: String = (0..lines_for(limit, 30))
             .map(|i| format!("    v_{i:04} = 0\n"))
             .collect();
         let test = format!(
