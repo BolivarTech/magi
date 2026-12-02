@@ -590,8 +590,9 @@ impl MarkRuns {
 /// The named units of one side of a file, with [`narrowest_by_line`] over them.
 type NamedUnits = (Vec<SemanticUnit>, Vec<Option<u32>>, Vec<ContainerNames>);
 
-/// The lines of a container unit of a file and the names it answers to ([`container_names`]).
-type ContainerNames = ((u32, u32), Vec<String>);
+/// The lines of a container unit of a file, its own name, and the names it answers to
+/// ([`container_names`]).
+type ContainerNames = ((u32, u32), String, Vec<String>);
 
 /// Each container unit of `text` with its names: its own name, then the names of its methods (the
 /// functions [`LanguageExtractor::split_block`] cuts from it), each once, in that order (U25). A
@@ -600,7 +601,8 @@ type ContainerNames = ((u32, u32), Vec<String>);
 /// named unit), and every class, trait or interface among `units` (a Python, Java, JS/TS or C++
 /// class, a Java interface), at any depth. A test reaches a container by calling its name
 /// (`Class(`) or one of its methods (`obj.decide(`, REQ-T16 c); each name is subject to the D1
-/// common-name cut like any other. A C or C++ `struct` and an enum never split at their members,
+/// common-name cut like any other, and a method name counts only in a test file that also names
+/// the container on a code line (U27, [`TestFile::names`]). A C or C++ `struct` and an enum never split at their members,
 /// so they keep their own name only. O(bytes of `text`) for the extraction plus the bytes of the
 /// containers for their split.
 fn container_names(
@@ -626,7 +628,7 @@ fn container_names(
                     names.push(name);
                 }
             }
-            ((unit.start_line, unit.end_line), names)
+            ((unit.start_line, unit.end_line), unit.name.clone(), names)
         })
         .collect()
 }
@@ -720,6 +722,26 @@ fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
 /// are not read as calls. Computed once per test unit per review: O(n + k·log k) for n bytes and k
 /// distinct calls.
 fn called_identifiers(view: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
+    identifiers_where(view, from, to, |rest| skip_turbofish(rest).starts_with('('))
+}
+
+/// Every identifier of `view` (the code-only view of a whole file: comments and strings are
+/// blanked), as byte ranges sorted by their text and without repeats, so a lookup is a binary
+/// search ([`TestFile::names`]). Computed once per test file per review: O(n + k·log k) for n
+/// bytes and k distinct identifiers.
+fn file_identifiers(view: &str) -> Vec<(usize, usize)> {
+    identifiers_where(view, 0, view.len(), |_| true)
+}
+
+/// The identifiers of `view[from..to]` (maximal runs of alphanumeric characters and `_`) for
+/// which `keep` holds on the text right after them, as byte ranges of `view` sorted by their text
+/// and without repeats. O(n + k·log k) for n bytes and k identifiers kept, plus what `keep` costs.
+fn identifiers_where(
+    view: &str,
+    from: usize,
+    to: usize,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<(usize, usize)> {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     let text = view.get(from..to).unwrap_or("");
     let mut called = Vec::new();
@@ -735,7 +757,7 @@ fn called_identifiers(view: &str, from: usize, to: usize) -> Vec<(usize, usize)>
         let Some(first) = start.take() else {
             continue;
         };
-        if skip_turbofish(text.get(at..).unwrap_or("")).starts_with('(') {
+        if keep(text.get(at..).unwrap_or("")) {
             called.push((from.saturating_add(first), from.saturating_add(at)));
         }
     }
@@ -945,6 +967,8 @@ struct TestFile {
     view: String,
     /// Its test units, sorted by line.
     tests: Vec<TestUnit>,
+    /// Every identifier of its code-only view, as byte ranges of `view` ([`file_identifiers`]).
+    identifiers: Vec<(usize, usize)>,
     /// The side it was read from.
     old_side: bool,
     /// Whether it is a range file.
@@ -953,8 +977,9 @@ struct TestFile {
 
 impl TestFile {
     /// Loads `text`: its code-only view, its test units (test containers split into their test
-    /// members, [`test_members`]) with their marks, and its named units for the common-name count.
-    /// O(bytes of `text` · depth).
+    /// members, [`test_members`]) with their marks, its named units for the common-name count, and,
+    /// when it has test units, every identifier of its view (U27, [`file_identifiers`]).
+    /// O(bytes of `text` · depth + k·log k) for its k identifiers.
     ///
     /// # Arguments
     ///
@@ -1006,10 +1031,16 @@ impl TestFile {
                 });
             }
         }
+        let identifiers = if tests.is_empty() {
+            Vec::new()
+        } else {
+            file_identifiers(&view)
+        };
         let file = Self {
             path: path.to_string(),
             view,
             tests,
+            identifiers,
             old_side,
             changed,
         };
@@ -1019,6 +1050,15 @@ impl TestFile {
     /// Whether test unit `test` calls `name`: a binary search in its precomputed calls. O(log k).
     fn calls(&self, test: &TestUnit, name: &str) -> bool {
         test.called
+            .binary_search_by(|&(a, b)| self.view.get(a..b).unwrap_or("").cmp(name))
+            .is_ok()
+    }
+
+    /// Whether `name` appears as a whole identifier on a code line of the file (comments and
+    /// strings do not count): the second signal a container's method name needs (U27). A binary
+    /// search in its precomputed identifiers. O(log k).
+    fn names(&self, name: &str) -> bool {
+        self.identifiers
             .binary_search_by(|&(a, b)| self.view.get(a..b).unwrap_or("").cmp(name))
             .is_ok()
     }
@@ -1117,6 +1157,10 @@ struct Search<'a> {
     /// By unit, the names it answers to: one for a definition, its own name and its methods' for a
     /// container (an `impl`, a class, a trait: [`container_names`]); empty when none resolves.
     names: Vec<Vec<String>>,
+    /// By unit, the container's own name when its names come from a container (U27): its other
+    /// names are method names, which count only in a test file that names the container
+    /// ([`Search::name_counts`]); `None` for any other unit.
+    owners: Vec<Option<String>>,
     /// By unit, whether its search could not complete.
     incomplete: Vec<bool>,
     /// By unit, its relations.
@@ -1165,6 +1209,7 @@ impl<'a> Search<'a> {
             candidates: Vec::new(),
             memo: BTreeMap::new(),
             names: vec![Vec::new(); units.len()],
+            owners: vec![None; units.len()],
             incomplete: vec![false; units.len()],
             found: units.iter().map(|_| Vec::new()).collect(),
             seen: BTreeSet::new(),
@@ -1292,17 +1337,17 @@ impl<'a> Search<'a> {
                 }
             });
             let line = unit.lines.0;
-            let names = defs
+            let (owner, names) = defs
                 .get(&(file, unit.old_side))
                 .map(|(units, by_line, containers)| {
                     let names_at = |lines: (u32, u32)| {
                         containers
                             .iter()
-                            .find(|(at, _)| *at == lines)
-                            .map(|(_, names)| names.clone())
+                            .find(|(at, _, _)| *at == lines)
+                            .map(|(_, own, names)| (Some(own.clone()), names.clone()))
                     };
-                    if let Some(names) = names_at(unit.lines) {
-                        return names;
+                    if let Some(found) = names_at(unit.lines) {
+                        return found;
                     }
                     by_line
                         .get(line.saturating_sub(1) as usize)
@@ -1311,13 +1356,16 @@ impl<'a> Search<'a> {
                         .and_then(|at| units.get(at as usize))
                         .map(|u| {
                             names_at((u.start_line, u.end_line))
-                                .unwrap_or_else(|| vec![u.name.clone()])
+                                .unwrap_or_else(|| (None, vec![u.name.clone()]))
                         })
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
             if let Some(slot) = self.names.get_mut(i) {
                 *slot = names;
+            }
+            if let Some(slot) = self.owners.get_mut(i) {
+                *slot = owner;
             }
         }
         for (names, flag) in self.names.iter().zip(self.incomplete.iter_mut()) {
@@ -1456,7 +1504,9 @@ impl<'a> Search<'a> {
                 .map(|test| {
                     let called: BTreeSet<usize> = units
                         .iter()
-                        .filter(|(_, name)| file.calls(test, name))
+                        .filter(|&&(i, name)| {
+                            file.calls(test, name) && self.name_counts(i, name, file)
+                        })
                         .map(|(i, _)| *i)
                         .collect();
                     if called.is_empty()
@@ -1697,11 +1747,27 @@ impl<'a> Search<'a> {
                 self.range
                     .get(pos)
                     .and_then(|r| r.file.as_ref())
-                    .and_then(|f| f.tests.get(t).map(|test| f.calls(test, name)))
+                    .and_then(|f| {
+                        f.tests
+                            .get(t)
+                            .map(|test| f.calls(test, name) && self.name_counts(unit, name, f))
+                    })
                     .unwrap_or(false)
             })
             .collect();
         places.into_iter().all(|(pos, t)| self.add(unit, pos, t))
+    }
+
+    /// Whether a call of `name` in `file` may associate unit `unit` (U27): always for a unit's
+    /// only name or a container's own name; for a container's method name only when `file` also
+    /// names the container on a code line ([`TestFile::names`]), so a generic method name
+    /// (`.get(`) in an unrelated test file associates no class. O(log k) for the file's k
+    /// identifiers.
+    fn name_counts(&self, unit: usize, name: &str, file: &TestFile) -> bool {
+        match self.owners.get(unit) {
+            Some(Some(own)) if own != name => file.names(own),
+            _ => true,
+        }
     }
 
     /// Reads the candidate paths of every unit, in `changed_units` order (REQ-T15, D2).
