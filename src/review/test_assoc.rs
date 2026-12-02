@@ -504,6 +504,20 @@ impl TestAssociation {
         selected
     }
 
+    /// Every associated test, each once (by companion key), grouped by its file: what the planner
+    /// asks to know which tests an item reviews as code (`batching::item_reviews`, the rule
+    /// [`Self::select_for_items`] reads), built once per plan. O(t log t) for t associations.
+    pub(crate) fn tests_by_file(&self) -> BTreeMap<&str, Vec<&AssociatedTest>> {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut by_file: BTreeMap<&str, Vec<&AssociatedTest>> = BTreeMap::new();
+        for test in self.tests.iter().flatten() {
+            if seen.insert(test.companion_key.as_str()) {
+                by_file.entry(test.file.as_str()).or_default().push(test);
+            }
+        }
+        by_file
+    }
+
     /// The changed units of a batch's `items` ([`Self::units_placed_on`] of each item, in item
     /// order), each once: the `units` that [`Self::select_for_items`] takes. O(i · (log u + k)) for
     /// i items.

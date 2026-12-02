@@ -39,7 +39,7 @@
 //! the closure is asked, since the whole-file split decision and the packer both ask it; and its
 //! text, built outside this module, must pass [`find_secret`] before it joins a prompt.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::review::context::detect_language;
 use crate::review::error::ReviewError;
@@ -870,6 +870,7 @@ pub(crate) fn plan_batches_relaxed(
     tests: &TestAssociation,
 ) -> Result<Vec<ReviewBatch>, ReviewError> {
     let limit_tokens = limits.packed;
+    let associated = tests.tests_by_file();
     let mut slots = Vec::new();
     for file in files {
         let header = file_header(&file.path);
@@ -900,11 +901,22 @@ pub(crate) fn plan_batches_relaxed(
             // MAGI FIX (T3.7): the limit measures the numbered text, which is what the trio receives.
             let tokens = item.rendered_tokens();
             let companions = companion(&item)?;
+            // MAGI FIX (Loop3 2A L1): the test keys the item reviews as code, so a batch holding it
+            // charges no other item's companion of the same test, as the pre-check and the
+            // delivery do (REQ-T08).
+            let covers = associated
+                .get(item.file())
+                .into_iter()
+                .flatten()
+                .filter(|t| item_reviews(&item, &t.file, t.old_side, t.lines))
+                .map(|t| t.companion_key.clone())
+                .collect();
             slots.push(Slot {
                 item,
                 tokens,
                 header_tokens,
                 companions,
+                covers,
             });
         }
     }
@@ -922,12 +934,13 @@ pub(crate) fn plan_batches_relaxed(
 }
 
 /// One planned item with what the packer charges for it, each computed once: its rendered tokens,
-/// its file's header tokens and its companions.
+/// its file's header tokens, its companions and the companion keys of the tests it reviews as code.
 struct Slot {
     item: BatchItem,
     tokens: usize,
     header_tokens: usize,
     companions: Vec<Companion>,
+    covers: Vec<String>,
 }
 
 impl Slot {
@@ -938,32 +951,47 @@ impl Slot {
             tokens: self.tokens,
             header_tokens: self.header_tokens,
             companions: &self.companions,
+            covers: &self.covers,
         }
     }
 }
 
 /// What one item charges a batch: its file, its rendered tokens, its file's header tokens and its
-/// companions. Borrowed, so a whole file's item can be sized (`Fit::alone`) under the same rule
-/// the packer applies.
+/// companions, and the companion keys of the tests it reviews as code (`covers`), which no item of
+/// the same batch is charged as a companion. Borrowed, so a whole file's item can be sized
+/// (`Fit::alone`) under the same rule the packer applies.
 struct Charge<'a> {
     file: &'a str,
     tokens: usize,
     header_tokens: usize,
     companions: &'a [Companion],
+    covers: &'a [String],
 }
 
 /// The tokens `charges` take in an empty batch: their rendered tokens, each distinct file's
-/// header once and each distinct companion key once. The single empty-batch rule: the whole-file
-/// split decision, the move check and the packer's `TooLargeForBatch` all read it.
-/// O(charges + companions).
+/// header once and each distinct companion key once, a key one of them covers aside. The single
+/// empty-batch rule: the whole-file split decision, the move check and the packer's
+/// `TooLargeForBatch` all read it. O(charges + companions + covers).
 fn empty_batch_tokens(charges: &[Charge<'_>]) -> usize {
-    added_tokens(charges, &HashSet::new(), &HashSet::new())
+    added_tokens(charges, &HashSet::new(), &HashMap::new(), &HashSet::new())
 }
 
-/// The tokens `charges` add to a batch that already holds the headers of `files` and the
-/// companions of `keys`: their rendered tokens, the header of each distinct file not in `files`
-/// and each distinct companion key not in `keys`. O(charges + companions).
-fn added_tokens(charges: &[Charge<'_>], files: &HashSet<String>, keys: &HashSet<String>) -> usize {
+/// The tokens `charges` add to a batch that already holds the headers of `files`, the companions
+/// charged in `keys` (key to the tokens charged for it) and the tests reviewed as code in `covered`:
+/// their rendered tokens, the header of each distinct file not in `files` and each distinct
+/// companion key in neither `keys`, `covered` nor any charge's `covers`, less the tokens `keys`
+/// charged for a key that a charge covers (that test is now reviewed in the batch, so its companion
+/// charge is refunded, REQ-T08). O(charges + companions + covers).
+fn added_tokens(
+    charges: &[Charge<'_>],
+    files: &HashSet<String>,
+    keys: &HashMap<String, usize>,
+    covered: &HashSet<String>,
+) -> usize {
+    let covers: HashSet<&str> = charges
+        .iter()
+        .flat_map(|charge| charge.covers.iter().map(String::as_str))
+        .collect();
     let mut new_files: HashSet<&str> = HashSet::new();
     let mut new_keys: HashSet<&str> = HashSet::new();
     let mut total = 0usize;
@@ -973,12 +1001,18 @@ fn added_tokens(charges: &[Charge<'_>], files: &HashSet<String>, keys: &HashSet<
             total = total.saturating_add(charge.header_tokens);
         }
         for (key, tokens) in charge.companions {
-            if !keys.contains(key) && new_keys.insert(key.as_str()) {
+            let free =
+                keys.contains_key(key) || covered.contains(key) || covers.contains(key.as_str());
+            if !free && new_keys.insert(key.as_str()) {
                 total = total.saturating_add(*tokens);
             }
         }
     }
-    total
+    let refund = covers
+        .iter()
+        .filter_map(|key| keys.get(*key))
+        .fold(0usize, |sum, tokens| sum.saturating_add(*tokens));
+    total.saturating_sub(refund)
 }
 
 /// Whether `charges` fit an empty batch of `limit` tokens (`empty_batch_tokens`).
@@ -1027,6 +1061,7 @@ pub fn alone_tokens(item: &BatchItem, companions: &[Companion]) -> usize {
         tokens: item.rendered_tokens(),
         header_tokens: estimate_tokens(&file_header(item.file())),
         companions,
+        covers: &[],
     }])
 }
 
@@ -1391,6 +1426,7 @@ impl Fit<'_> {
             tokens: item.rendered_tokens(),
             header_tokens: self.header_tokens,
             companions: &companions,
+            covers: &[],
         }]))
     }
 }
@@ -1493,7 +1529,11 @@ struct Packer {
     tokens: usize,
     companion_tokens: usize,
     files: HashSet<String>,
-    keys: HashSet<String>,
+    /// The companion keys charged in the open batch, each with the tokens it still charges (zero
+    /// once a test it names is reviewed in the batch).
+    keys: HashMap<String, usize>,
+    /// The companion keys of the tests the open batch reviews as code.
+    covered: HashSet<String>,
 }
 
 impl Packer {
@@ -1508,7 +1548,8 @@ impl Packer {
             tokens: 0,
             companion_tokens: 0,
             files: HashSet::new(),
-            keys: HashSet::new(),
+            keys: HashMap::new(),
+            covered: HashSet::new(),
         }
     }
 
@@ -1538,7 +1579,7 @@ impl Packer {
             });
         }
         let relaxed = alone > self.limit;
-        let need = added_tokens(&charges, &self.files, &self.keys);
+        let need = added_tokens(&charges, &self.files, &self.keys, &self.covered);
         let used = self.tokens.saturating_add(self.companion_tokens);
         if relaxed || used.saturating_add(need) > self.limit {
             self.close();
@@ -1547,10 +1588,21 @@ impl Packer {
             if self.files.insert(slot.item.file().to_string()) {
                 self.tokens = self.tokens.saturating_add(slot.header_tokens);
             }
-            for (key, tokens) in slot.companions {
-                if self.keys.insert(key) {
-                    self.companion_tokens = self.companion_tokens.saturating_add(tokens);
+            // A test now reviewed in the batch is no companion of it: an earlier charge for it is
+            // refunded, and no later item is charged for it (`added_tokens`).
+            for key in slot.covers {
+                if let Some(charged) = self.keys.get_mut(&key) {
+                    self.companion_tokens = self.companion_tokens.saturating_sub(*charged);
+                    *charged = 0;
                 }
+                self.covered.insert(key);
+            }
+            for (key, tokens) in slot.companions {
+                if self.covered.contains(&key) || self.keys.contains_key(&key) {
+                    continue;
+                }
+                self.keys.insert(key, tokens);
+                self.companion_tokens = self.companion_tokens.saturating_add(tokens);
             }
             self.tokens = self.tokens.saturating_add(slot.tokens);
             self.items.push(slot.item);
@@ -1576,6 +1628,7 @@ impl Packer {
         self.companion_tokens = 0;
         self.files.clear();
         self.keys.clear();
+        self.covered.clear();
     }
 
     /// The finished batches.

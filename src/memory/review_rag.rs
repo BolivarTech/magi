@@ -1246,9 +1246,12 @@ impl RagSource for StoreRag<'_> {
         self.index_ms
     }
 
-    /// The item's containing units, each keyed by [`companion_key`] (an old-side unit, which
-    /// `assemble` keeps apart from a new-side one with the same numbers, has its own key) and charged at its escaped cost, so planning counts
-    /// exactly what `context_for` will add.
+    /// The item's containing units and reserved tests ([`Self::reserve`]), each keyed by
+    /// [`companion_key`] (an old-side unit, which `assemble` keeps apart from a new-side one with
+    /// the same numbers, has its own key) and charged at its escaped cost. A test an item of the
+    /// same batch reviews as code is not charged by the packer (`batching::item_reviews`, the rule
+    /// of [`TestAssociation::select_for_items`]), so planning counts exactly what `context_for`
+    /// will add.
     fn companion(&self, item: &BatchItem) -> Result<Vec<Companion>, ReviewError> {
         Ok(self.reserve(item)?.companions)
     }
