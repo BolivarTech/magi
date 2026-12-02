@@ -2970,6 +2970,22 @@ void a() {
     }
 
     #[test]
+    fn many_disabled_java_classes_on_one_line_are_scoped_in_linear_time() {
+        // [Loop3 2B L12] 150 000 `@Disabled class A { }` declarations on ONE line (3 MB): every declaration matched
+        // the line's marks against its own span by a scan from the first mark, about 10^10 comparisons; one forward
+        // pass over the sorted marks reads each once.
+        const CLASSES: usize = 150_000;
+        let text = "@Disabled class A { } ".repeat(CLASSES);
+        let scopes = finishes_in_linear_time("one-line java classes", move || {
+            LanguageRegistry::new()
+                .get("src/test/java/ATest.java")
+                .expect("known")
+                .skipped_scopes(&text)
+        });
+        assert_eq!(scopes.len(), CLASSES);
+    }
+
+    #[test]
     fn many_unclosed_pytestmark_assignments_are_read_in_linear_time() {
         // C2: 50 000 lines `pytestmark = (` whose bracket never closes (750 KB). Each one read and copied every line
         // after it: about 2·10^10 characters, minutes.
