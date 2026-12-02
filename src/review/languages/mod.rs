@@ -1989,7 +1989,11 @@ mod tests {
             let tight = src.replace(" .", ".").replace(". ", ".");
             let tight_units = ex.extract_units(&tight, "bar.test.ts", ChangedLines::All);
             let tight_unit = tight_units.first().expect("fixture: one tight unit");
-            assert_eq!((&unit.name, unit.kind), (&tight_unit.name, tight_unit.kind), "{src}");
+            assert_eq!(
+                (&unit.name, unit.kind),
+                (&tight_unit.name, tight_unit.kind),
+                "{src}"
+            );
         }
     }
 
