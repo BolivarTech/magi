@@ -5080,6 +5080,24 @@ mod tests {
         assert_eq!(a.state(&u[0]), UnitTestState::Tested, "mod.rs");
     }
 
+    #[test]
+    fn a_candidate_without_an_extractor_leaves_the_unit_undetermined() {
+        // [Loop2 L8] `src/.x.py` has an empty stem, so one of its candidates is `tests/.py`, a path no extractor
+        // reads. Counted as loaded, it completed the search and the unit read Untested, a false REQ-T14 line.
+        let (a, u) = associated(
+            &[
+                ("src/.x.py", "def pay():\n    return 1\n"),
+                ("tests/.py", "def test_pay():\n    assert pay() == 1\n"),
+            ],
+            &[("src/.x.py", "pay", (1, 2))],
+        );
+        assert!(
+            LanguageRegistry::new().get("tests/.py").is_none(),
+            "fixture: the candidate has no extractor"
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+    }
+
     /// A JS/TS range with `pay` made common by eleven production callers, so only the test's import can associate
     /// it (REQ-T02c); `extra` adds changed code units after `server/pay.ts`'s `pay` (unit 0).
     fn js_sibling_import_range(extra: &[(&str, &str)]) -> (TestAssociation, Vec<UnitKey>) {
