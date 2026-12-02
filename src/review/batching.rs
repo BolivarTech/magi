@@ -1499,8 +1499,6 @@ impl Packer {
     /// boundary. A group of one is a single item, packed as before grouping existed. Its items were
     /// scanned when they were planned.
     ///
-    /// # Errors
-    ///
     /// A group that fits an empty batch only under the alone limit closes the open batch and takes
     /// one of its own, closed behind it so nothing joins it ([`plan_batches_relaxed`]).
     ///
