@@ -1313,8 +1313,9 @@ pub(super) fn balanced_end_outside_quotes(
 }
 
 /// The name of a construct that has none (`export default function() {`, `class {`). A sentinel, never
-/// a callable name: the test association drops it before searching a unit by name.
-pub(crate) const UNNAMED_CONSTRUCT: &str = "unnamed";
+/// a callable name: it is no valid identifier in any supported language, so no construct really named
+/// can equal it, and the test association drops it before searching a unit by name.
+pub(crate) const UNNAMED_CONSTRUCT: &str = "<anonymous>";
 
 /// The prefix of a Rust raw identifier (`r#match`), which [`construct_name`] keeps in the name.
 const RAW_IDENTIFIER_PREFIX: &str = "r#";
