@@ -1447,28 +1447,35 @@ fn brace_balanced_with_open(view: &str) -> bool {
 fn read_callee(view: &str) -> Option<Cow<'_, str>> {
     let trimmed = view.trim_start();
     let mut pos = 0usize;
-    let mut callee = String::new();
-    let mut gapped = false;
+    // Built only at the first dropped gap: until then the callee is the prefix `trimmed[..pos]`.
+    let mut owned: Option<String> = None;
     loop {
         let rest = trimmed.get(pos..)?;
         let run = rest.find(|c| !is_callee_char(c)).unwrap_or(rest.len());
-        callee.push_str(rest.get(..run)?);
+        if let Some(callee) = owned.as_mut() {
+            callee.push_str(rest.get(..run)?);
+        }
         pos = pos.saturating_add(run);
         let after = trimmed.get(pos..)?;
         let tail = after.trim_start();
         let gap = after.len().saturating_sub(tail.len());
-        let around_dot = callee.ends_with('.') || tail.starts_with('.');
-        if gap > 0 && gap <= CALLEE_DOT_GAP_MAX && !callee.is_empty() && around_dot {
-            gapped = true;
+        let (empty, ends_with_dot) = {
+            let so_far = owned.as_deref().map_or_else(|| trimmed.get(..pos), Some)?;
+            (so_far.is_empty(), so_far.ends_with('.'))
+        };
+        let around_dot = ends_with_dot || tail.starts_with('.');
+        if gap > 0 && gap <= CALLEE_DOT_GAP_MAX && !empty && around_dot {
+            if owned.is_none() {
+                owned = Some(trimmed.get(..pos)?.to_owned());
+            }
             pos = pos.saturating_add(gap);
         } else {
-            if callee.is_empty() || !tail.starts_with('(') {
+            if empty || !tail.starts_with('(') {
                 return None;
             }
-            return Some(if gapped {
-                Cow::Owned(callee)
-            } else {
-                Cow::Borrowed(trimmed.get(..pos)?)
+            return Some(match owned {
+                Some(callee) => Cow::Owned(callee),
+                None => Cow::Borrowed(trimmed.get(..pos)?),
             });
         }
     }
