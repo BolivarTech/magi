@@ -1868,7 +1868,9 @@ fn line_number(index: usize) -> u32 {
 /// # Returns
 ///
 /// Inclusive, 1-based line ranges in declaration order. O(F·k) for the k skip marks: every line is read a bounded
-/// number of times, whatever the classes declared, unclosed or nested ([`BraceBlocks`], [`annotation_runs`]).
+/// number of times, whatever the classes declared, unclosed or nested ([`BraceBlocks`], [`annotation_runs`]); each
+/// declaration finds the first mark after the previous one on its line by binary search over the line's sorted
+/// marks, so a line of d declarations and m marks costs O((d + m)·log m) besides the marks' own scan.
 fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let lines = lines_with_offsets(view);
     let last_line = line_number(lines.len().saturating_sub(1));
@@ -1902,8 +1904,8 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
             let mark_ends = line_mark_ends.get_or_insert_with(|| mark_ends(line, JAVA_SKIP_MARKS));
             let marked = (previous_end == 0 && run_marked)
                 || mark_ends
-                    .iter()
-                    .any(|&end| end > previous_end && end <= rel);
+                    .get(mark_ends.partition_point(|&end| end <= previous_end))
+                    .is_some_and(|&end| end <= rel);
             previous_end = rel.saturating_add(JAVA_CLASS_KEYWORD.len());
             if !marked {
                 continue;
