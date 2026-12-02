@@ -2019,6 +2019,25 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_failure_call_is_an_assertion() {
+        // L4: unittest's `self.fail(` and Go's `t.Fail()` / `t.FailNow()` fail the test like an assertion does; a test
+        // asserting only through them read as «contain no assertion».
+        let reg = LanguageRegistry::new();
+        let py = reg.get("tests/test_a.py").expect("known");
+        assert!(py
+            .has_assertion("def test_pay(self):\n    if pay(1) != 1:\n        self.fail(\"x\")\n"));
+        let go = reg.get("a_test.go").expect("known");
+        assert!(
+            go.has_assertion("func TestPay(t *testing.T) {\n    if Pay(1) != 1 { t.Fail() }\n}\n")
+        );
+        assert!(go.has_assertion(
+            "func TestPay(t *testing.T) {\n    if Pay(1) != 1 { t.FailNow() }\n}\n"
+        ));
+        // The query `t.Failed()` stays no assertion.
+        assert!(!go.has_assertion("func TestA(t *testing.T) {\n    if t.Failed() { log() }\n}\n"));
+    }
+
+    #[test]
     fn a_combined_jest_each_form_is_a_test_unit_and_its_skip_form_is_skipped() {
         // L3: `it.skip.each` and `it.only.each` read as one callee that was in no table: a file of only such tests had
         // no test unit and its code a false «no hay». The `.skip.each` forms are skipped, the `.only.each` forms run.
