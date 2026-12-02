@@ -483,6 +483,10 @@ const RUST_TEST_DIRS: &[&str] = &[RUST_TEST_DIR];
 /// module-file layout.
 const RUST_MODULE_FILE_STEM: &str = "mod";
 
+/// The extension of a Rust source file: what a Rust candidate test is named with, and what makes a
+/// `mod.rs` a module file.
+const RUST_EXTENSION: &str = "rs";
+
 /// Cargo's source directory: the package root is its parent, where the package's [`RUST_TEST_DIR`] lives.
 const RUST_SOURCE_DIR: &str = "src";
 
@@ -882,7 +886,11 @@ impl TestLanguage {
         match self {
             TestLanguage::Rust => {
                 if let Some(name) = rust_module_name(&parts) {
-                    push_cand(&mut cands, &rust_test_dir(parts.dir), &format!("{name}.rs"));
+                    push_cand(
+                        &mut cands,
+                        &rust_test_dir(parts.dir),
+                        &format!("{name}.{RUST_EXTENSION}"),
+                    );
                 }
             }
             TestLanguage::Python => {
@@ -1277,6 +1285,19 @@ fn rust_module_name<'a>(parts: &PathParts<'a>) -> Option<&'a str> {
     }
     let folder = parts.dir.rsplit('/').next().unwrap_or("");
     (!folder.is_empty() && folder != RUST_SOURCE_DIR).then_some(folder)
+}
+
+/// The module path of a Rust `…/name/mod.rs`: its folder `…/name`, which names the module
+/// ([`rust_module_name`]); `None` for any other file and for a `mod.rs` that names no module
+/// (no folder, or the package's [`RUST_SOURCE_DIR`]). What pairing by path keys such a file by, so
+/// it agrees with [`LanguageExtractor::candidate_test_paths`](super::LanguageExtractor::candidate_test_paths).
+/// O(n).
+pub(crate) fn rust_module_folder(path: &str) -> Option<&str> {
+    let parts = split_path(path)?;
+    if parts.stem != RUST_MODULE_FILE_STEM || parts.ext != Some(RUST_EXTENSION) {
+        return None;
+    }
+    rust_module_name(&parts).map(|_| parts.dir)
 }
 
 /// The integration-test directory of the Rust package holding a code file in `dir`: [`RUST_TEST_DIR`] beside the

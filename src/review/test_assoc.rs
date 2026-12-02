@@ -21,8 +21,8 @@ use super::filter::content_verdict;
 use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
 use super::input::ReviewFile;
 use super::languages::{
-    ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry, SemanticUnit, TestPathRole,
-    UnitKind,
+    rust_module_folder, ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry,
+    SemanticUnit, TestPathRole, UnitKind,
 };
 use super::rag::MAX_CALLERS_PER_NAME;
 use super::source::{ContentSource, Face};
@@ -995,8 +995,13 @@ fn is_header(path: &str) -> bool {
         .is_some_and(|ext| HEADER_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// `path` without its last extension: `src/pkg/audit.py` gives `src/pkg/audit`.
+/// `path` without its last extension: `src/pkg/audit.py` gives `src/pkg/audit`. A Rust
+/// `…/name/mod.rs` is keyed by its folder (`src/pay/mod.rs` gives `src/pay`,
+/// [`rust_module_folder`]), as its candidate test paths name it. O(n).
 fn module_key(path: &str) -> &str {
+    if let Some(folder) = rust_module_folder(path) {
+        return folder;
+    }
     match file_extension(path) {
         Some(ext) => path
             .get(..path.len().saturating_sub(ext.len().saturating_add(1)))

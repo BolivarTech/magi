@@ -30,6 +30,8 @@ pub(crate) mod python_strings;
 pub mod scanner;
 mod test_conventions;
 
+pub(crate) use test_conventions::rust_module_folder;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
