@@ -641,7 +641,7 @@ type ContainerNames = ((u32, u32), Vec<String>, Vec<String>);
 /// ([`rust_impl_self_type`]). A C or C++ `struct` and an enum never split at their members, so
 /// they keep their own name only. O(bytes of `text`) for the extraction plus the bytes of the
 /// containers for their split and their impl headers, and O(k log k) name comparisons for a
-/// container of k methods (a set of the names kept, so a hostile class of many methods is not
+/// container of k methods ([`unique_in_order`], so a hostile class of many methods is not
 /// quadratic).
 fn container_names(
     extractor: &ExtractorKind,
@@ -679,13 +679,29 @@ fn container_names(
         .collect()
 }
 
-/// `items` with every repeat after the first dropped, in first-seen order. O(k log k) comparisons
-/// for k items (a set of the items kept), never a scan of the kept items per item.
-fn unique_in_order<T: Ord + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T> {
-    let mut kept: BTreeSet<T> = BTreeSet::new();
+/// `items` with every repeat after the first dropped, in first-seen order. Each item is stored once
+/// (no copy kept in a set): positions are sorted by item, stably, so the first of each run of equal
+/// items is its first occurrence, and only those are kept. O(k log k) comparisons and O(k) extra
+/// words for k items, never a scan of the kept items per item.
+fn unique_in_order<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let items: Vec<T> = items.into_iter().collect();
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| items.get(a).cmp(&items.get(b)));
+    let mut first = vec![false; items.len()];
+    let mut previous: Option<&T> = None;
+    for &position in &order {
+        let current = items.get(position);
+        if previous.is_none() || previous != current {
+            if let Some(slot) = first.get_mut(position) {
+                *slot = true;
+            }
+        }
+        previous = current;
+    }
     items
         .into_iter()
-        .filter(|item| kept.insert(item.clone()))
+        .zip(first)
+        .filter_map(|(item, keep)| keep.then_some(item))
         .collect()
 }
 
