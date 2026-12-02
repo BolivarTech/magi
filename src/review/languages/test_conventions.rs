@@ -2582,48 +2582,46 @@ fn python_statement_imports(
     lines: &mut std::str::Lines<'_>,
     out: &mut UniqueStrings,
 ) {
-    {
-        if let Some(rest) = after_python_keyword(trimmed, PYTHON_IMPORT_KEYWORD) {
-            for token in parse_comma_list(rest, 0) {
-                let name = token.split_whitespace().next().unwrap_or("");
-                if name.is_empty() {
-                    continue;
-                }
-                let module = name.replace('.', "/");
-                if !is_python_stdlib_first(&module) {
-                    out.push(module);
-                }
+    if let Some(rest) = after_python_keyword(trimmed, PYTHON_IMPORT_KEYWORD) {
+        for token in parse_comma_list(rest, 0) {
+            let name = token.split_whitespace().next().unwrap_or("");
+            if name.is_empty() {
+                continue;
             }
-        } else if let Some(rest) = after_python_keyword(trimmed, PYTHON_FROM_KEYWORD) {
-            let mut chars = rest.chars();
-            let module_token: String = chars.by_ref().take_while(|c| !c.is_whitespace()).collect();
-            let after = chars.collect::<String>();
-            let Some(names_rest) = after_python_keyword(after.trim_start(), PYTHON_IMPORT_KEYWORD)
-            else {
-                return;
-            };
-            let names = python_from_names(names_rest, lines);
-            let dots = module_token.chars().take_while(|&c| c == '.').count();
-            let rest_module = module_token.get(dots..).unwrap_or("");
-            if dots == 0 {
-                let module = rest_module.replace('.', "/");
-                if !module.is_empty() && !is_python_stdlib_first(&module) {
-                    let submodules: Vec<String> = python_imported_names(&names)
-                        .map(|name| format!("{module}/{name}"))
-                        .collect();
-                    out.push(module);
-                    for submodule in submodules {
-                        out.push(submodule);
-                    }
-                }
-            } else if rest_module.is_empty() {
-                for name in python_imported_names(&names) {
-                    out.push(format!("{}{}", relative_prefix(dots), name));
-                }
-            } else {
-                let module = format!("{}{}", relative_prefix(dots), rest_module.replace('.', "/"));
+            let module = name.replace('.', "/");
+            if !is_python_stdlib_first(&module) {
                 out.push(module);
             }
+        }
+    } else if let Some(rest) = after_python_keyword(trimmed, PYTHON_FROM_KEYWORD) {
+        let mut chars = rest.chars();
+        let module_token: String = chars.by_ref().take_while(|c| !c.is_whitespace()).collect();
+        let after = chars.collect::<String>();
+        let Some(names_rest) = after_python_keyword(after.trim_start(), PYTHON_IMPORT_KEYWORD)
+        else {
+            return;
+        };
+        let names = python_from_names(names_rest, lines);
+        let dots = module_token.chars().take_while(|&c| c == '.').count();
+        let rest_module = module_token.get(dots..).unwrap_or("");
+        if dots == 0 {
+            let module = rest_module.replace('.', "/");
+            if !module.is_empty() && !is_python_stdlib_first(&module) {
+                let submodules: Vec<String> = python_imported_names(&names)
+                    .map(|name| format!("{module}/{name}"))
+                    .collect();
+                out.push(module);
+                for submodule in submodules {
+                    out.push(submodule);
+                }
+            }
+        } else if rest_module.is_empty() {
+            for name in python_imported_names(&names) {
+                out.push(format!("{}{}", relative_prefix(dots), name));
+            }
+        } else {
+            let module = format!("{}{}", relative_prefix(dots), rest_module.replace('.', "/"));
+            out.push(module);
         }
     }
 }
