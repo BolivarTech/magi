@@ -1301,9 +1301,10 @@ impl UniqueStrings {
     }
 }
 
-/// Whether `c` is an identifier character for boundary checks: ASCII alphanumeric, `_` or `$`. O(1).
+/// Whether `c` is an identifier character for boundary checks: alphanumeric in Unicode (every language here
+/// accepts non-ASCII letters in identifiers, so `caféassert` holds no `assert`), `_` or `$`. O(1).
 fn is_ident_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 /// Whether `mark` occurs in `view` at an identifier boundary: the character before it is neither an identifier
