@@ -4103,6 +4103,59 @@ mod tests {
         assert_eq!(a.state(&u[1]), UnitTestState::Undetermined);
     }
 
+    /// The changed functions of the pairing-cost test below.
+    const HOSTILE_PAIR_UNITS: usize = 60_000;
+
+    /// The test units of the pairing-cost test below, each calling one function: under [`MAX_ASSOCIATIONS`].
+    const HOSTILE_PAIR_TESTS: usize = 16_000;
+
+    /// The failure deadline of the pairing-cost test: a pairing that looks up each test's own calls takes seconds
+    /// in a debug build; one that checks every test against every changed unit (about 10^9 checks) takes more than a
+    /// minute and a half.
+    /// It waits on the pairing's completion, it does not measure it.
+    const PAIR_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    #[test]
+    fn a_file_of_many_units_and_many_tests_pairs_in_linear_time() {
+        // L2: one range file holds every changed unit and a `mod tests` calling them. Pairing the file with itself
+        // checked every test against every changed unit before the relation cap applied: T × U work.
+        let mut text: String = (0..HOSTILE_PAIR_UNITS)
+            .map(|i| format!("pub fn f{i}() -> usize {{ {i} }}\n"))
+            .collect();
+        text.push_str("#[cfg(test)]\nmod tests {\n    use super::*;\n");
+        for i in 0..HOSTILE_PAIR_TESTS {
+            text.push_str(&format!(
+                "    #[test]\n    fn t{i}() {{ assert_eq!(f{i}(), {i}); }}\n"
+            ));
+        }
+        text.push_str("}\n");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let changed: Vec<(String, (u32, u32))> = (0..HOSTILE_PAIR_UNITS)
+                .map(|i| {
+                    let line = u32::try_from(i + 1).expect("small");
+                    (format!("f{i}"), (line, line))
+                })
+                .collect();
+            let rows: Vec<(&str, &str, (u32, u32))> = changed
+                .iter()
+                .map(|(label, lines)| ("src/a.rs", label.as_str(), *lines))
+                .collect();
+            let _ = tx.send(associated(&[("src/a.rs", &text)], &rows));
+        });
+        let (a, u) = rx
+            .recv_timeout(PAIR_DEADLINE)
+            .unwrap_or_else(|_| panic!("pairing did not finish within {PAIR_DEADLINE:?}"));
+        let relations: usize = u.iter().map(|k| a.tests_of(k).len()).sum();
+        assert!(relations <= MAX_ASSOCIATIONS, "{relations}");
+        assert_eq!(relations, HOSTILE_PAIR_TESTS);
+        for i in [0, HOSTILE_PAIR_TESTS - 1] {
+            assert_eq!(a.state(&u[i]), UnitTestState::Tested, "f{i}");
+            let labels: Vec<&str> = a.tests_of(&u[i]).iter().map(|t| t.label.as_str()).collect();
+            assert_eq!(labels, vec![format!("t{i}").as_str()], "f{i}");
+        }
+    }
+
     #[test]
     fn no_candidate_is_read_once_the_association_cap_is_reached() {
         // [Loop3 2A L6] The range alone reaches MAX_ASSOCIATIONS; the candidate search still read the first unit's
