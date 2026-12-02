@@ -1360,7 +1360,8 @@ mod tests {
                 "foo.test.ts",
                 "import { pay } from \"./pay\";\nimport fs from \"fs\";\n"
             ),
-            vec!["pay".to_string()]
+            // [Loop2 L2] The `./` stays: the import is relative to the test's folder, never repository-wide.
+            vec!["./pay".to_string()]
         );
         // [CP2-5-C3] Python's plain import form (REQ-T02b confirms a compound prefix with it too).
         assert_eq!(

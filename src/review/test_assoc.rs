@@ -5049,4 +5049,58 @@ mod tests {
         assert_eq!(a.state(&u[0]), UnitTestState::Untested);
         assert_eq!(a.state(&u[1]), UnitTestState::Untested);
     }
+
+    /// A JS/TS range with `pay` made common by eleven production callers, so only the test's import can associate
+    /// it (REQ-T02c); `extra` adds changed code units after `server/pay.ts`'s `pay` (unit 0).
+    fn js_sibling_import_range(extra: &[(&str, &str)]) -> (TestAssociation, Vec<UnitKey>) {
+        let mut new: Vec<(String, String)> = vec![
+            (
+                "web/checkout.test.ts".into(),
+                "import { pay } from \"./pay\";\nit('pays', () => {\n  expect(pay(1)).toBe(1);\n});\n".into(),
+            ),
+            (
+                "web/pay.ts".into(),
+                "export function pay(x: number) {\n  return x;\n}\n".into(),
+            ),
+            (
+                "server/pay.ts".into(),
+                "export function pay(x: number) {\n  return x;\n}\n".into(),
+            ),
+        ];
+        for i in 0..11 {
+            new.push((
+                format!("lib/c{i:02}.ts"),
+                "export function c() {\n  return pay(1);\n}\n".into(),
+            ));
+        }
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let mut changed: Vec<(&str, &str, (u32, u32))> = vec![("server/pay.ts", "pay", (1, 3))];
+        for &(path, label) in extra {
+            changed.push((path, label, (1, 3)));
+        }
+        changed.push(("web/checkout.test.ts", "", (1, 4)));
+        for (p, _) in &refs[3..] {
+            changed.push((*p, "", (1, 3)));
+        }
+        associated(&refs, &changed)
+    }
+
+    #[test]
+    fn a_js_sibling_import_does_not_pair_a_same_named_module_elsewhere() {
+        // [Loop2 L2] `./pay` names the test's sibling `web/pay.ts`, which the range does not touch; resolved by
+        // repository-wide suffix it paired `server/pay.ts`, a module the test never imports.
+        let (a, u) = js_sibling_import_range(&[]);
+        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+        assert!(a.tests_of(&u[0]).is_empty());
+    }
+
+    #[test]
+    fn a_js_sibling_import_pairs_the_module_beside_the_test() {
+        // [Loop2 L2] With both `pay` modules in the range, `./pay` pairs only the one beside the test; resolved by
+        // suffix it matched both and paired neither.
+        let (a, u) = js_sibling_import_range(&[("web/pay.ts", "pay")]);
+        assert_ne!(a.state(&u[0]), UnitTestState::Tested, "server/pay.ts");
+        assert_eq!(a.state(&u[1]), UnitTestState::Tested, "web/pay.ts");
+        assert_eq!(a.tests_of(&u[1])[0].file, "web/checkout.test.ts");
+    }
 }
