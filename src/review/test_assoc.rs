@@ -4286,6 +4286,15 @@ mod tests {
     }
 
     #[test]
+    fn a_turbofish_closing_a_bracket_with_the_wrong_kind_is_not_a_call() {
+        // [Loop2 review M4] The depth counter did not match kinds, so `[u8; 4}` closed and read as a call.
+        assert!(!calls("parse::<[u8; 4}>(x)", "parse"), "`[` closed by `}}`");
+        assert!(!calls("f::<{ 3 ]>()", "f"), "`{{` closed by `]`");
+        assert!(!calls("f::<[[u8; 2}; 3]>()", "f"), "a nested mismatch");
+        assert!(calls("f::<[{ 2 }; 3]>()", "f"), "matched kinds nest");
+    }
+
+    #[test]
     fn thousands_of_unclosed_turbofish_finish_and_do_not_associate() {
         // Security: an adversarial test body with thousands of `parse::<` never closed. Unbounded, each
         // occurrence scanned to the end of the unit (quadratic); bounded, it ends at its line.
