@@ -2848,6 +2848,28 @@ mod tests {
     }
 
     #[test]
+    fn a_test_module_calling_a_nested_unit_of_the_file_does_not_associate_the_whole_file() {
+        // [Loop1 W1] REQ-T03 second clause is for a module with NO resolvable reference. A test that calls
+        // `Cfg::new()` or `c.check()` of an unchanged impl references the file: the changed `parse` must not get it.
+        // Mutation: build the clause's names from top-level spans only → `builds` lands in `tests_of(parse)`.
+        let head = "pub fn parse() {}\npub struct Cfg { x: u8 }\nimpl Cfg {\n    fn new() -> Self { Cfg { x: 1 } }\n    fn check(&self) -> u8 { self.x }\n}\n";
+        for body in [
+            "let c = Cfg::new(); assert_eq!(c.x, 1);",
+            "let c = Cfg { x: 1 }; assert_eq!(c.check(), 1);",
+        ] {
+            let src = format!(
+                "{head}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn builds() {{ {body} }}\n}}\n"
+            );
+            let (a, u) = associated(&[("src/m.rs", &src)], &[("src/m.rs", "parse", (1, 1))]);
+            assert!(
+                a.tests_of(&u[0]).is_empty(),
+                "a test calling a nested unit of the file is not a module without references: {body}"
+            );
+            assert_ne!(a.state(&u[0]), UnitTestState::Tested, "{body}");
+        }
+    }
+
+    #[test]
     fn a_test_module_that_calls_some_units_associates_only_those() {
         // [CP2-13-C8] Melchior CP2-13: the whole-file rule is for a module with NO resolvable reference. One that calls
         // `a` but not `b` associates `a` only; a Green applying the whole-file rule always marked `b` Tested too.
