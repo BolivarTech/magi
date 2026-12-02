@@ -10236,6 +10236,35 @@ mod tests {
     }
 
     #[test]
+    fn changed_test_infrastructure_gives_no_units_so_it_gets_no_line() {
+        // T-S18 / REQ-T01b: only the code file yields a changed unit; the support files, whole in the range, none.
+        let files: Vec<ReviewFile> = [
+            "src/pkg/helpers.py",
+            "tests/conftest.py",
+            "tests/support/helpers.py",
+        ]
+        .iter()
+        .map(|p| ReviewFile {
+            path: (*p).into(),
+            diff: None,
+        })
+        .collect();
+        let source = crate::review::test_support::MapSource::new(
+            &[
+                ("src/pkg/helpers.py", "def make():\n    return 1\n"),
+                ("tests/conftest.py", "def pytest_configure():\n    pass\n"),
+                ("tests/support/helpers.py", "def build():\n    return 2\n"),
+            ],
+            &[],
+        );
+        let units = changed_units(&files, &source, &LanguageRegistry::new()).expect("derives");
+        assert_eq!(
+            units.iter().map(|u| u.file.as_str()).collect::<Vec<_>>(),
+            vec!["src/pkg/helpers.py"]
+        );
+    }
+
+    #[test]
     fn a_renamed_code_file_gives_its_units_under_the_new_path() {
         // [T4 review I2] Changed-units rule (d): a rename's units live under its new path (REQ-T01).
         let diff = "diff --git a/old.rs b/src/b.rs\nrename from old.rs\nrename to src/b.rs\n\

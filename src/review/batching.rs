@@ -2751,6 +2751,36 @@ mod tests {
     }
 
     #[test]
+    fn changed_test_infrastructure_is_planned_like_any_other_file() {
+        // T-S18 / REQ-T01b: infrastructure is not paired, but it is still reviewed, in range order.
+        let src = MapSource::new(
+            &[
+                ("src/pkg/helpers.py", "def make():\n    return 1\n"),
+                ("tests/conftest.py", "import pytest\n"),
+                ("tests/support/helpers.py", "def build():\n    return 2\n"),
+            ],
+            &[],
+        );
+        let files = whole(&[
+            "src/pkg/helpers.py",
+            "tests/conftest.py",
+            "tests/support/helpers.py",
+        ]);
+        let reg = LanguageRegistry::new();
+        let batches = plan_batches_with(&files, &src, &reg, 400, &no_companion).expect("plans");
+        let mut order: Vec<&str> = batches.iter().flat_map(|b| files_of(b)).collect();
+        order.dedup();
+        assert_eq!(
+            order,
+            vec![
+                "src/pkg/helpers.py",
+                "tests/conftest.py",
+                "tests/support/helpers.py"
+            ]
+        );
+    }
+
+    #[test]
     fn a_js_range_with_no_pairs_keeps_range_order() {
         // [CP2-7-C1] U21 (user, 2026-11-29): REQ-T06b with its declared exception. A JS/TS file split into units may
         // differ from v0.26.0 only by the one-line call units of U19; with no pair nothing is reordered.

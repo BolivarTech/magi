@@ -2551,6 +2551,51 @@ mod tests {
     }
 
     #[test]
+    fn test_infrastructure_files_do_not_associate_by_path_and_get_no_line() {
+        // T-S18 / REQ-T01b. The support files carry test-shaped content (a test unit with an assertion that
+        // calls `make`), so only their infrastructure role keeps them from pairing with `src/pkg/helpers.py`.
+        // Their own lack of a REQ-T14 line is pinned in `pipeline::tests` (`changed_units` skips non-code roles).
+        let infra = "def test_it():\n    assert make() == 1\n";
+        let (a, u) = associated(
+            &[
+                ("src/pkg/helpers.py", "def make():\n    return 1\n"),
+                ("tests/support/helpers.py", infra),
+                ("tests/conftest.py", infra),
+            ],
+            &[
+                ("src/pkg/helpers.py", "make", (1, 2)),
+                ("tests/support/helpers.py", "test_it", (1, 2)),
+                ("tests/conftest.py", "test_it", (1, 2)),
+            ],
+        );
+        assert!(a.tests_of(&u[0]).is_empty(), "no infrastructure file pairs");
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+    }
+
+    #[test]
+    fn a_java_test_class_next_to_its_code_in_src_associates() {
+        // T-S17: the `Test*` prefix pairs `TestLuhn.java` with `Luhn.java` although the test lives in `src/`.
+        let (a, u) = associated(
+            &[
+                (
+                    "src/luhn/Luhn.java",
+                    "public class Luhn {\n    public boolean valid(String s) {\n        return true;\n    }\n}\n",
+                ),
+                (
+                    "src/luhn/TestLuhn.java",
+                    "public class TestLuhn {\n    @Test\n    public void accepts() {\n        Luhn luhn = new Luhn();\n        assertTrue(luhn.valid(\"0\"));\n    }\n}\n",
+                ),
+            ],
+            &[
+                ("src/luhn/Luhn.java", "Luhn", (1, 5)),
+                ("src/luhn/TestLuhn.java", "", (1, 7)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0])[0].file, "src/luhn/TestLuhn.java");
+    }
+
+    #[test]
     fn a_file_named_like_a_test_without_test_units_does_not_associate() {
         // T-S37 (REQ-T16 a)
         let (a, u) = associated(
