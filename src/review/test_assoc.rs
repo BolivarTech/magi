@@ -5099,6 +5099,49 @@ mod tests {
         assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
     }
 
+    /// The methods of the one class of the container-names cost test below (about 4 MB of Python, half of an
+    /// 8 MiB review file). A check of each name against every one kept compares about 2·10^10 pairs here.
+    const HOSTILE_CLASS_METHODS: usize = 200_000;
+
+    /// The failure deadline of the container-names cost test: generous on purpose, it waits on completion and does
+    /// not measure it. Measured in a debug build: the set-based check finishes in about 13 s, the scan of
+    /// every kept name in about 230 s.
+    const CONTAINER_NAMES_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
+
+    #[test]
+    fn a_class_of_many_methods_is_named_in_linear_time() {
+        // [Loop2 L9] `container_names` kept each method name once by scanning the names already kept: quadratic in
+        // one class's methods, before the review's clock, on an untrusted file.
+        let mut text = String::from("class Big:\n");
+        for i in 0..HOSTILE_CLASS_METHODS {
+            text.push_str(&format!("    def m{i}(self):\n        return {i}\n"));
+        }
+        text.push_str("    def m0(self):\n        return 0\n");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reg = LanguageRegistry::new();
+            let extractor = reg.get("src/big.py").expect("known");
+            let (_, _, containers) = named(extractor, "src/big.py", Some(&text));
+            let _ = tx.send(containers);
+        });
+        let containers = match rx.recv_timeout(CONTAINER_NAMES_DEADLINE) {
+            Ok(value) => value,
+            Err(_) => {
+                panic!("the container names did not finish within {CONTAINER_NAMES_DEADLINE:?}")
+            }
+        };
+        let names = &containers.first().expect("one class").2;
+        assert_eq!(
+            names.len(),
+            HOSTILE_CLASS_METHODS + 1,
+            "the class, then each method once"
+        );
+        assert_eq!(names.first().map(String::as_str), Some("Big"));
+        assert_eq!(names.get(1).map(String::as_str), Some("m0"));
+        let last = format!("m{}", HOSTILE_CLASS_METHODS - 1);
+        assert_eq!(names.last(), Some(&last), "first-seen order kept");
+    }
+
     /// A JS/TS range with `pay` made common by eleven production callers, so only the test's import can associate
     /// it (REQ-T02c); `extra` adds changed code units after `server/pay.ts`'s `pay` (unit 0).
     fn js_sibling_import_range(extra: &[(&str, &str)]) -> (TestAssociation, Vec<UnitKey>) {
