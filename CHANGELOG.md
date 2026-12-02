@@ -9,7 +9,7 @@ changes and the **patch** position signals backward-compatible fixes.
 
 ## [0.27.0] - 2026-12-02
 
-**Upgrading from 0.26:** `code-review` now reads test files that the reviewed range does not touch, at the conventional test paths of each changed code file, and sends them to the trio as context, under the same filter, masking and withholding rules as any other context. `--no-memory` does not stop this, because a test is not memory. Read [`docs/code-review.md`](docs/code-review.md), section "Tests beside the code", before pointing a review at a hosted trio.
+**Upgrading from 0.26:** `code-review` now reads test files that the reviewed range does not touch, at the conventional test paths of each changed code file, and sends them to the trio as context, under the same filter, masking and withholding rules as any other context. A git-ignored candidate is never read, whether git tracks it or not. `--no-memory` does not stop this, because a test is not memory. Read [`docs/code-review.md`](docs/code-review.md), section "Tests beside the code", before pointing a review at a hosted trio.
 
 ### Added
 
@@ -29,7 +29,7 @@ changes and the **patch** position signals backward-compatible fixes.
 
 ### Limits
 
-A unit gets no "No test associated" note, and no other note, when the search could not be complete. This happens when every name the unit answers to is too common to pair on (a Rust trait or `impl`, or a class whose method names are all common, often ends here), when reading the candidate paths hit `MAX_CANDIDATE_READS` or `MAX_CANDIDATE_BYTES`, when a candidate was excluded or could not be read, when an associated test was withheld by the secret check, and when the unit has no test of its own but another unit of the same file and side has associated tests. In that last case a helper that is exercised through the public API is not reported as untested. A test is found only at a conventional path or in the reviewed range; a test with a free name elsewhere in the repository is not.
+A unit gets no "No test associated" note, and no other note, when the search could not be complete. This happens when every name the unit answers to is too common to pair on (a Rust trait or `impl`, or a class whose method names are all common, often ends here), when reading the candidate paths hit `MAX_CANDIDATE_READS` or `MAX_CANDIDATE_BYTES`, when a candidate was excluded or could not be read, when the ignore check of the candidates failed, when an associated test was withheld by the secret check, and when the unit has no test of its own but another unit of the same file and side has associated tests. In that last case a helper that is exercised through the public API is not reported as untested. A test is found only at a conventional path or in the reviewed range; a test with a free name elsewhere in the repository is not.
 
 A test file's text is untrusted, so two caps bound what is read from it. Rust `use` braces and Python parenthesized imports expand at most 32 levels deep (`MAX_IMPORT_GROUP_DEPTH`), and an import nested deeper is ignored. Of a Python `pytestmark` value, only the first 64 lines are read (`MAX_PYTESTMARK_VALUE_LINES`); a skip mark past them is ignored.
 
