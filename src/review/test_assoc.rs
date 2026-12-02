@@ -3976,6 +3976,81 @@ mod tests {
     }
 
     #[test]
+    fn no_candidate_is_read_once_the_association_cap_is_reached() {
+        // [Loop3 2A L6] The range alone reaches MAX_ASSOCIATIONS; the candidate search still read the first unit's
+        // first candidate before looking at the cap, against «Past a cap nothing more is read». No path outside the
+        // range is read, and a unit whose candidate exists is Undetermined.
+        struct Counting(MapSource, std::sync::Mutex<Vec<String>>);
+        impl ContentSource for Counting {
+            fn read(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                self.1.lock().expect("lock").push(path.to_string());
+                self.0.read(path)
+            }
+            fn read_old(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                self.1.lock().expect("lock").push(path.to_string());
+                self.0.read_old(path)
+            }
+        }
+        let many: String = (0..=MAX_ASSOCIATIONS)
+            .map(|i| format!("def test_p{i}():\n    assert parse() == 0\n"))
+            .collect();
+        let code = "def parse():\n    return 0\n";
+        let other = "def other():\n    return 1\n";
+        let outside = "from other import other\n\ndef test_o():\n    assert other() == 1\n";
+        let range = ["src/pay.py", "tests/test_pay.py", "src/other.py"];
+        let source = Counting(
+            MapSource::new(
+                &[
+                    ("src/pay.py", code),
+                    ("tests/test_pay.py", &many),
+                    ("src/other.py", other),
+                    ("tests/test_other.py", outside),
+                ],
+                &[],
+            ),
+            std::sync::Mutex::new(Vec::new()),
+        );
+        let reg = LanguageRegistry::new();
+        let files: Vec<ReviewFile> = range
+            .iter()
+            .map(|p| ReviewFile {
+                path: (*p).into(),
+                diff: None,
+            })
+            .collect();
+        let index = LexicalIndex::build_with_old(
+            &[
+                ("src/pay.py".into(), code.into()),
+                ("tests/test_pay.py".into(), many.clone()),
+                ("src/other.py".into(), other.into()),
+            ],
+            &[],
+            &reg,
+        );
+        let units = [("src/pay.py", (1, 2)), ("src/other.py", (1, 2))].map(|(f, l)| UnitKey {
+            file: f.into(),
+            lines: l,
+            old_side: false,
+        });
+        let a = TestAssociation::associate(&files, &units, &index, &source, &reg, &|_| true);
+        assert_eq!(
+            a.tests_of(&units[0]).len(),
+            MAX_ASSOCIATIONS,
+            "fixture: the cap is reached"
+        );
+        let read = source.1.lock().expect("lock").clone();
+        let outside_reads: Vec<&String> = read
+            .iter()
+            .filter(|p| !range.contains(&p.as_str()))
+            .collect();
+        assert!(
+            outside_reads.is_empty(),
+            "read past the cap: {outside_reads:?}"
+        );
+        assert_eq!(a.state(&units[1]), UnitTestState::Undetermined);
+    }
+
+    #[test]
     fn a_unit_the_association_never_searched_is_undetermined() {
         // [CP2-3-C5] T6's batch_notes asks the state of every changed unit of a batch; one the association was not
         // given must never read as «no hay» (REQ-T14c). Fails in Red by the `todo!()` of `empty`.
