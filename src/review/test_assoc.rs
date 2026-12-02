@@ -1565,7 +1565,7 @@ impl<'a> Search<'a> {
     /// narrowest named unit of its file, on its side, that holds its first line, or to that unit's
     /// container names when it is a container itself (a class's header piece). Unit keys are
     /// untouched: only the names searched change. An empty name and the [`UNNAMED_CONSTRUCT`]
-    /// sentinel are dropped (a real construct spelled `unnamed` is dropped too, toward silence), and a
+    /// sentinel (`<anonymous>`, which no identifier can spell) are dropped, and a
     /// unit left with no name cannot be searched by call: it is incomplete. The old side read for an old-side unit is released when the search ends, like
     /// a candidate it does not keep.
     fn resolve_names(&mut self) {
