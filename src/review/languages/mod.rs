@@ -3309,6 +3309,44 @@ void a() {
     }
 
     #[test]
+    fn repeated_identical_imports_spend_the_import_budget() {
+        // L1 (security review): a duplicate keeps no bytes, so a budget that counted only kept paths let one long
+        // path repeated many times be built and hashed again and again: bounded output, quadratic work. Every path
+        // built counts, duplicates included: the reader stops once it has built the budget, so the import after the
+        // repeated ones is never read.
+        let rows: [(&'static str, String, String); 2] = [
+            (
+                "tests/x.rs",
+                format!(
+                    "use {}{{{}}};\nuse zzz;\n",
+                    "a::".repeat(HOSTILE_PREFIX_SEGMENTS),
+                    vec!["b"; HOSTILE_IMPORT_ITEMS].join(",")
+                ),
+                format!("{}b", "a/".repeat(HOSTILE_PREFIX_SEGMENTS)),
+            ),
+            (
+                "tests/test_x.py",
+                format!(
+                    "from {}a import ({})\nimport zzz\n",
+                    "a.".repeat(HOSTILE_PREFIX_SEGMENTS),
+                    vec!["b"; HOSTILE_IMPORT_ITEMS].join(", ")
+                ),
+                format!("{}a/b", "a/".repeat(HOSTILE_PREFIX_SEGMENTS)),
+            ),
+        ];
+        let reg = LanguageRegistry::new();
+        for (path, text, repeated) in rows {
+            let found = reg.get(path).expect("known").imported_modules(&text);
+            assert!(found.contains(&repeated), "{path}");
+            assert!(
+                !found.contains(&"zzz".to_string()),
+                "{path}: {} paths",
+                found.len()
+            );
+        }
+    }
+
+    #[test]
     fn a_use_path_of_many_segments_is_read_in_linear_time() {
         // L1: a path of two million segments (6 MB). Building it by copying the whole path at every segment copied
         // about 4·10^12 bytes; built in place, it is one pass.
