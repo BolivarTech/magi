@@ -1268,6 +1268,46 @@ mod tests {
         }
     }
 
+    /// [Loop2 D11] The REQ-T16 a/b marks the first tables left out, one row per language: (path, text, test units,
+    /// asserting test units), counted one level down. Each row also holds forms that must not count: Rust
+    /// `#[tokio::main]` and `#[rstest_reuse::template]`, Java `@Tested`, C/C++ `static_assert(` and `my_assert(`.
+    const EXTENDED_MARK_ROWS: &[(&str, &str, usize, usize)] = &[
+        ("a.rs", "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn a() { assert!(f().await); }\n    #[tokio::test(flavor = \"multi_thread\")]\n    async fn b() { assert!(f().await); }\n    #[async_std::test]\n    async fn c() { assert!(f().await); }\n    #[rstest]\n    fn d() { assert!(g()); }\n    #[test_case(1 ; \"one\")]\n    fn e(x: u32) { assert!(h(x)); }\n    #[tokio::main]\n    async fn m() { assert!(true); }\n    #[rstest_reuse::template]\n    fn t() { assert!(true); }\n}\n",
+            5, 5),
+        ("FooTest.java", "class FooTest {\n  @ParameterizedTest\n  @ValueSource(strings = \"1\")\n  void a(String x) { assertEquals(1, f(x)); }\n  @RepeatedTest(3)\n  void b() { assertTrue(f(\"1\") > 0); }\n  @TestFactory\n  Object c() { assertTrue(f(\"1\") > 0); return null; }\n  @TestTemplate\n  void d() { assertTrue(f(\"1\") > 0); }\n  @Tested\n  void e() { assertTrue(true); }\n}\n",
+            4, 4),
+        ("baz.test.ts", "it.only('a', () => {\n  expect(f()).toBe(1);\n});\ntest.only('b', () => {\n  expect(f()).toBe(1);\n});\ndescribe.only('c', () => {\n  it('d', () => {\n    expect(f()).toBe(1);\n  });\n});\n",
+            3, 3),
+        ("main.cc", "TEST_CASE(\"a\") {\n  assert(f() == 1);\n}\nTEST_CASE(\"b\") {\n  static_assert(sizeof(int) == 4);\n  my_assert(f());\n}\n",
+            2, 1),
+        ("main.c", "TEST_CASE(\"a\") {\n  assert (f() == 1);\n}\nTEST_CASE(\"b\") {\n  my_assert(f());\n}\n",
+            2, 1),
+    ];
+
+    #[test]
+    fn the_extended_test_and_assertion_marks_count() {
+        let reg = LanguageRegistry::new();
+        // Every row is measured before failing, so one run shows each language's verdict.
+        let mut wrong = Vec::new();
+        for (path, src, units, asserting) in EXTENDED_MARK_ROWS {
+            let ex = reg.get(path).expect("known");
+            let all = units_one_level_down(ex, src, path);
+            let tests: Vec<&SemanticUnit> = all.iter().filter(|u| ex.is_test_unit(u)).collect();
+            let with = tests
+                .iter()
+                .filter(|u| ex.has_assertion(&u.content))
+                .count();
+            if (tests.len(), with) != (*units, *asserting) {
+                let names: Vec<&str> = tests.iter().map(|u| u.name.as_str()).collect();
+                wrong.push(format!(
+                    "{path}: {} test units ({names:?}), {with} asserting; expected {units}, {asserting}",
+                    tests.len()
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn test_detection_is_the_same_with_crlf_line_endings() {
         // Review Focus 2.
