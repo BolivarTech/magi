@@ -526,11 +526,14 @@ const PYTHON_INFRASTRUCTURE_FILES: &[&str] = &["conftest.py", "__init__.py"];
 /// The Python keyword that declares a class, read in [`python_skipped_scopes`].
 const PYTHON_CLASS_KEYWORD: &str = "class";
 
-/// The start of a Python `import a, b` statement.
-const PYTHON_IMPORT_PREFIX: &str = "import ";
+/// The keyword that opens a Python `import a, b` statement, followed by any whitespace.
+const PYTHON_IMPORT_KEYWORD: &str = "import";
 
-/// The start of a Python `from a import b` statement.
-const PYTHON_FROM_PREFIX: &str = "from ";
+/// The keyword that opens a Python `from a import b` statement, followed by any whitespace.
+const PYTHON_FROM_KEYWORD: &str = "from";
+
+/// The separator of the statements of one Python line.
+const PYTHON_STATEMENT_SEPARATOR: char = ';';
 
 /// The prefix of a Go test function name (REQ-T16 a): `func TestXxx`, where the next character is not lowercase.
 const GO_TEST_FUNCTION_PREFIX: &str = "Test";
@@ -2555,8 +2558,32 @@ fn python_imports(view: &str) -> Vec<String> {
     let mut out = UniqueStrings::new();
     let mut lines = view.lines();
     while let Some(line) = lines.next() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(PYTHON_IMPORT_PREFIX) {
+        // A line may hold several statements (`import os; import pkg.mod`).
+        for statement in line.split(PYTHON_STATEMENT_SEPARATOR) {
+            python_statement_imports(statement.trim_start(), &mut lines, &mut out);
+        }
+    }
+    out.into_vec()
+}
+
+/// The text after `keyword` in `text` when `keyword` opens it as a whole word followed by whitespace (`import\tx`,
+/// `from  x`); `None` for a longer word (`importer`) or the keyword alone. O(1).
+fn after_python_keyword<'t>(text: &'t str, keyword: &str) -> Option<&'t str> {
+    let rest = text.strip_prefix(keyword)?;
+    rest.starts_with(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
+/// Reads the imports of one Python statement (`trimmed`, its leading whitespace off) into `out`
+/// ([`python_imports`]); a parenthesized `from` list that continues on the next lines consumes them from `lines`.
+/// O(n) in the statement and the lines it consumes.
+fn python_statement_imports(
+    trimmed: &str,
+    lines: &mut std::str::Lines<'_>,
+    out: &mut UniqueStrings,
+) {
+    {
+        if let Some(rest) = after_python_keyword(trimmed, PYTHON_IMPORT_KEYWORD) {
             for token in parse_comma_list(rest, 0) {
                 let name = token.split_whitespace().next().unwrap_or("");
                 if name.is_empty() {
@@ -2567,14 +2594,15 @@ fn python_imports(view: &str) -> Vec<String> {
                     out.push(module);
                 }
             }
-        } else if let Some(rest) = trimmed.strip_prefix(PYTHON_FROM_PREFIX) {
+        } else if let Some(rest) = after_python_keyword(trimmed, PYTHON_FROM_KEYWORD) {
             let mut chars = rest.chars();
             let module_token: String = chars.by_ref().take_while(|c| !c.is_whitespace()).collect();
             let after = chars.collect::<String>();
-            let Some(names_rest) = after.trim_start().strip_prefix(PYTHON_IMPORT_PREFIX) else {
-                continue;
+            let Some(names_rest) = after_python_keyword(after.trim_start(), PYTHON_IMPORT_KEYWORD)
+            else {
+                return;
             };
-            let names = python_from_names(names_rest, &mut lines);
+            let names = python_from_names(names_rest, lines);
             let dots = module_token.chars().take_while(|&c| c == '.').count();
             let rest_module = module_token.get(dots..).unwrap_or("");
             if dots == 0 {
@@ -2598,7 +2626,6 @@ fn python_imports(view: &str) -> Vec<String> {
             }
         }
     }
-    out.into_vec()
 }
 
 /// The name list of a `from … import` whose text after `import` on its line is `first`: `first` itself, or,
