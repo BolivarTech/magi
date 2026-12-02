@@ -28,7 +28,9 @@ use super::consolidate::{
     apply_agreement, consolidate, BatchOutcome, Consolidated, ConsolidatedFinding,
 };
 use super::error::{BudgetLimit, ReviewError};
-use super::filter::{filter_files, path_is_readable, Filtered, Masked, SkipCause, Skipped};
+use super::filter::{
+    filter_files, ignored_candidates, path_is_readable, Filtered, Masked, SkipCause, Skipped,
+};
 use super::gate::{Gate, GateState, GateVerdict};
 use super::index::{LexicalIndex, Reviewed};
 use super::input::{
@@ -797,6 +799,7 @@ pub async fn run_review(
             by_diff,
             deps.registry,
             deps.is_ignored,
+            &|paths: &[String]| ignored_candidates(&req.input, paths, req.workspace, deps.git),
             deps.pool,
             deps.rag,
         ),
@@ -1132,6 +1135,7 @@ pub fn plan_review(
             by_diff(input),
             registry,
             is_ignored,
+            &|paths: &[String]| ignored_candidates(input, paths, workspace, git),
             pool,
             rag,
         ),
@@ -1227,6 +1231,7 @@ fn filter_and_plan_with(
     by_diff: bool,
     registry: &LanguageRegistry,
     is_ignored: &dyn Fn(&str) -> bool,
+    ignored_candidates: &CandidateIgnore<'_>,
     pool: &[(String, Option<usize>)],
     rag: Option<&dyn RagSource>,
 ) -> Result<Planned, ReviewError> {
@@ -1245,7 +1250,12 @@ fn filter_and_plan_with(
             let index = build_index(&filtered.kept, source, registry)?;
             let named = named_changed_units(&filtered.kept, source, registry)?;
             let units: Vec<UnitKey> = named.iter().map(|(key, _)| key.clone()).collect();
-            let readable = |path: &str| path_is_readable(path, is_ignored);
+            let candidates = TestAssociation::candidate_paths(&filtered.kept, &units, registry);
+            let refused = refused_candidates(&candidates, ignored_candidates);
+            let readable = |path: &str| {
+                path_is_readable(path, is_ignored)
+                    && refused.as_ref().is_some_and(|r| !r.contains(path))
+            };
             let mut tests = TestAssociation::associate(
                 &filtered.kept,
                 &units,
@@ -1455,6 +1465,31 @@ fn with_filter_skips(e: ReviewError, filtered: &[Skipped]) -> ReviewError {
     }
 }
 
+/// Which candidate test paths of a review `.gitignore` excludes ([`ignored_candidates`] over the
+/// review's input, workspace and git; a test answers for itself).
+type CandidateIgnore<'a> = dyn Fn(&[String]) -> Result<HashSet<String>, ReviewError> + 'a;
+
+/// The candidate test paths the association may not read for being git-ignored (REQ-T15 b), or
+/// `None` when the ignore check failed: then no candidate is read in this review, every unit that
+/// needed one stays Undetermined, and one WARN entry declares it (fail closed, never read anyway).
+/// One call of `ignored` per review. O(candidates).
+fn refused_candidates(
+    candidates: &[String],
+    ignored: &CandidateIgnore<'_>,
+) -> Option<HashSet<String>> {
+    match ignored(candidates) {
+        Ok(set) => Some(set),
+        Err(_) => {
+            tracing::event!(
+                target: LOG_TARGET,
+                tracing::Level::WARN,
+                "the ignore check of the candidate test paths failed: no candidate test path is read"
+            );
+            None
+        }
+    }
+}
+
 /// [`filter_and_plan_with`] without a context source, as the MS2 tests of the filter and the
 /// batching call it.
 #[cfg(test)]
@@ -1467,7 +1502,15 @@ fn filter_and_plan(
     pool: &[(String, Option<usize>)],
 ) -> Result<(Filtered, PoolWindow, Vec<ReviewBatch>), ReviewError> {
     filter_and_plan_with(
-        files, source, explicit, false, registry, is_ignored, pool, None,
+        files,
+        source,
+        explicit,
+        false,
+        registry,
+        is_ignored,
+        &|_| Ok(HashSet::new()),
+        pool,
+        None,
     )
     .map(|p| (p.filtered, p.window, p.batches))
 }
@@ -3793,6 +3836,7 @@ mod tests {
             false,
             &registry,
             &|_| false,
+            &|_| Ok(HashSet::new()),
             &pool,
             None,
         )
@@ -3833,6 +3877,7 @@ mod tests {
                 false,
                 &registry,
                 ignored,
+                &|_| Ok(HashSet::new()),
                 &pool,
                 Some(&fake as &dyn RagSource),
             )
@@ -10728,6 +10773,7 @@ mod tests {
                     by_diff,
                     &registry,
                     &|_| false,
+                    &|_| Ok(HashSet::new()),
                     &pool,
                     rag,
                 )

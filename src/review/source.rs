@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.25.0
-// Date: 2026-11-18
+// Version: 0.27.0
+// Date: 2026-12-02
 
 //! The single content source of a review: every stage that reads code reads it through here.
 //!
@@ -126,6 +126,52 @@ pub trait GitCommand: Send + Sync {
             Err(ReviewError::Git(msg)) if msg.is_empty() => Ok(None),
             Err(other) => Err(other),
         }
+    }
+
+    /// Runs a query that reads file paths on stdin (`check-ignore --stdin`) and answers with exit
+    /// status 1 and nothing on stderr when nothing matches. The paths are file paths, never
+    /// pathspecs: git refuses pathspec magic on stdin paths, so the production runner lifts its
+    /// literal-pathspec setting for this call alone. Feeding stdin keeps the command line short
+    /// whatever the number of paths (the Windows command-line limit never applies).
+    ///
+    /// The default fails: a runner with no stdin channel cannot answer, and a caller that needs
+    /// the answer to decide what may be read must then read nothing (fail closed).
+    ///
+    /// # Arguments
+    ///
+    /// * `args` - The git arguments.
+    /// * `paths` - What git reads on stdin.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(None)` for "no match", `Ok(Some(stdout))` on success.
+    ///
+    /// # Errors
+    ///
+    /// [`ReviewError::Git`] for every other exit, and when the runner has no stdin channel.
+    fn query_paths(&self, args: &[&str], paths: &[u8]) -> Result<Option<Vec<u8>>, ReviewError> {
+        let _ = paths;
+        Err(ReviewError::Git(format!(
+            "git {} needs a stdin channel this runner does not have",
+            args.first().copied().unwrap_or_default()
+        )))
+    }
+
+    /// [`GitCommand::query_paths`] against an empty repository of its own whose work tree is the
+    /// workdir, as [`GitCommand::run_bytes_without_repository`] runs a command.
+    ///
+    /// The default runs it as [`GitCommand::query_paths`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`GitCommand::query_paths`], and [`ReviewError::Io`] when the empty repository cannot
+    /// be made.
+    fn query_paths_without_repository(
+        &self,
+        args: &[&str],
+        paths: &[u8],
+    ) -> Result<Option<Vec<u8>>, ReviewError> {
+        self.query_paths(args, paths)
     }
 }
 

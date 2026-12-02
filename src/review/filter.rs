@@ -56,6 +56,11 @@ const LS_FILES_IGNORED_TRACKED: &[&str] = &[
     "-z",
 ];
 
+/// `check-ignore` over the NUL-terminated paths on stdin, answering NUL-terminated, tracked files
+/// included (`--no-index`): the candidate test paths a working-tree review would read
+/// ([`ignored_candidates`]). From git's documentation of `check-ignore`, measured with git 2.56.
+const CHECK_IGNORE_STDIN: &[&str] = &["check-ignore", "--no-index", "--stdin", "-z"];
+
 /// `rev-parse` for the commit `HEAD` names: no output and exit 1 in a repository without commits.
 const HEAD_COMMIT_QUERY: &[&str] = &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
 /// The `ls-files` option that also lists the paths of a tree, as if still in the index.
@@ -1074,6 +1079,75 @@ pub fn ignored_paths(
     // A name that is not UTF-8 is never enumerated as a file to review (the input sets it
     // aside), so it needs no entry here.
     let (names, _not_utf8) = split_nul(&git.run_bytes(&args)?);
+    Ok(names.into_iter().collect())
+}
+
+/// Which of `candidates`, the conventional test paths a working-tree review may read outside its
+/// files (REQ-T15, D2), `.gitignore` excludes, whether tracked or not.
+///
+/// [`ignored_paths`] leaves an untracked ignored file to the enumeration, which never lists it; a
+/// candidate is read by path and bypasses the enumeration, so it is asked about here (REQ-T15 b,
+/// `[PM-C2]`). History inputs (`Commit`, `Range`, `Branches`) read revision content, which holds
+/// no untracked file, and call no git. Otherwise one `rev-parse --is-inside-work-tree`, then one
+/// [`CHECK_IGNORE_STDIN`] call with every candidate on stdin, so the command line stays short
+/// whatever their number; outside any repository against an empty repository of its own, as the
+/// directory walk of `src/review/input.rs` is. `--no-index` reports a tracked ignored file too
+/// (measured with git 2.56; without it git answers "not ignored"), which [`ignored_paths`]
+/// already names. Exit 1 ("none ignored") is an empty set, never a failure.
+///
+/// # Arguments
+///
+/// * `input` - What the caller asked to review.
+/// * `candidates` - The candidate paths, workspace-relative and `/`-separated.
+/// * `workspace` - Where the `.git` search starts when `rev-parse` fails.
+/// * `git` - The review's git.
+///
+/// # Errors
+///
+/// [`ReviewError::Git`] when git fails, when a candidate holds a NUL byte, and when git's answer
+/// cannot be parsed or names a path that was not asked about. A caller reads no candidate then
+/// (fail closed).
+///
+/// O(candidates + output bytes) time.
+pub fn ignored_candidates(
+    input: &ReviewInput,
+    candidates: &[String],
+    workspace: &Path,
+    git: &dyn GitCommand,
+) -> Result<HashSet<String>, ReviewError> {
+    if candidates.is_empty()
+        || matches!(
+            input,
+            ReviewInput::Commit(_) | ReviewInput::Range { .. } | ReviewInput::Branches { .. }
+        )
+    {
+        return Ok(HashSet::new());
+    }
+    let mut stdin = Vec::new();
+    for path in candidates {
+        if path.contains('\0') {
+            return Err(ReviewError::Git(
+                "a candidate test path holds a NUL byte".to_string(),
+            ));
+        }
+        stdin.extend_from_slice(path.as_bytes());
+        stdin.push(0);
+    }
+    let answer = if in_work_tree(git, workspace, workspace)? {
+        git.query_paths(CHECK_IGNORE_STDIN, &stdin)?
+    } else {
+        git.query_paths_without_repository(CHECK_IGNORE_STDIN, &stdin)?
+    };
+    let Some(out) = answer else {
+        return Ok(HashSet::new());
+    };
+    let (names, not_utf8) = split_nul(&out);
+    let asked: HashSet<&str> = candidates.iter().map(String::as_str).collect();
+    if !not_utf8.is_empty() || names.iter().any(|n| !asked.contains(n.as_str())) {
+        return Err(ReviewError::Git(
+            "git check-ignore answered a path that was not asked about".to_string(),
+        ));
+    }
     Ok(names.into_iter().collect())
 }
 

@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.25.0
-// Date: 2026-11-18
+// Version: 0.27.0
+// Date: 2026-12-02
 
 //! The git runner of `code-review`: an untrusted repository's config and environment never run
 //! code, and no git output takes more memory than its cap.
@@ -13,7 +13,7 @@
 //!
 //! A repository's `[alias]` entries are not overridden because they cannot reach a call: every
 //! subcommand the review runs (`config`, `rev-parse`, `cat-file`, `merge-base`, `diff`,
-//! `diff-tree`, `ls-files`, `ls-tree`, `show`) is a git built-in, and git ignores an alias whose
+//! `diff-tree`, `ls-files`, `ls-tree`, `show`, `check-ignore`) is a git built-in, and git ignores an alias whose
 //! name is a built-in command (documented in `git help config`, `alias.*`; measured with git
 //! 2.56: a `!touch` alias named like each of them never runs, while one named `zz` does).
 //! Pinned by `a_repo_alias_never_shadows_a_git_subcommand_the_review_runs`; a new call must use a
@@ -38,7 +38,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Mutex, PoisonError};
@@ -374,9 +374,25 @@ impl ScrubbedGit {
         self.execute_capped(args, self.output_cap)
     }
 
+    /// [`ScrubbedGit::execute_with`] with stdin closed.
+    fn execute_capped(&self, args: &[&str], cap: u64) -> Result<Finished, ReviewError> {
+        self.execute_with(args, cap, None)
+    }
+
     /// Runs git with `args`, draining stdout (stopped past `cap` bytes) and stderr (kept up to
     /// [`MAX_GIT_STDERR_BYTES`], read to the end) in parallel, within [`GIT_CALL_TIMEOUT_SECS`].
-    fn execute_capped(&self, args: &[&str], cap: u64) -> Result<Finished, ReviewError> {
+    ///
+    /// With `paths`, git reads them on stdin, written by a thread of its own (a git that stops
+    /// reading never blocks the call past its deadline: killing git breaks the pipe), and the
+    /// literal-pathspec setting is lifted, since stdin paths are file paths and git refuses
+    /// pathspec magic on them (measured with git 2.56: `check-ignore --stdin` exits 128 under
+    /// `GIT_LITERAL_PATHSPECS=1`).
+    fn execute_with(
+        &self,
+        args: &[&str],
+        cap: u64,
+        paths: Option<&[u8]>,
+    ) -> Result<Finished, ReviewError> {
         let command = args.first().copied().unwrap_or_default();
         let deadline = Instant::now() + Duration::from_secs(GIT_CALL_TIMEOUT_SECS);
         let program = self
@@ -401,10 +417,17 @@ impl ScrubbedGit {
             // MAGI FIX (S6 loop 36): `$GIT_DIR/info/grafts` is repository data that
             // `core.useReplaceRefs=false` does not neutralize; it moved a commit's parent.
             .env("GIT_GRAFT_FILE", GRAFT_FILE_NONE);
+        if paths.is_some() {
+            command_line.env("GIT_LITERAL_PATHSPECS", "0");
+        }
         #[cfg(test)]
         command_line.envs(self.test_env.iter().cloned());
         let mut child = command_line
-            .stdin(Stdio::null())
+            .stdin(if paths.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -413,6 +436,17 @@ impl ScrubbedGit {
             kill(&mut child);
             return Err(ReviewError::Git("cannot read git's output".to_string()));
         };
+        if let Some(paths) = paths {
+            let Some(mut stdin) = child.stdin.take() else {
+                kill(&mut child);
+                return Err(ReviewError::Git("cannot write git's input".to_string()));
+            };
+            let paths = paths.to_vec();
+            // A write error (git exited first) is decided by git's exit status, not here.
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(&paths);
+            });
+        }
         // MAGI FIX (S6 loop 10): A1-c4. The two readers are not joined on an early return: they
         // end when every writer of their pipe is gone, and `kill` ends git, the only writer. A
         // descendant that could keep a pipe open needs a code path git runs (hook, filter,
@@ -519,6 +553,42 @@ impl GitCommand for ScrubbedGit {
             Some(QUERY_NO_MATCH_EXIT) if finished.stderr.is_empty() => Ok(None),
             _ => Err(failure(command, &finished)),
         }
+    }
+
+    /// # Errors
+    ///
+    /// As [`GitCommand::query`], decided by the exit status: 0 is `Some`, 1 with an empty stderr
+    /// is `None`, anything else an error.
+    fn query_paths(&self, args: &[&str], paths: &[u8]) -> Result<Option<Vec<u8>>, ReviewError> {
+        self.ensure_filters()?;
+        let finished = self.execute_with(args, self.output_cap, Some(paths))?;
+        match finished.code {
+            Some(0) => Ok(Some(finished.stdout)),
+            Some(QUERY_NO_MATCH_EXIT) if finished.stderr.is_empty() => Ok(None),
+            _ => Err(failure(
+                args.first().copied().unwrap_or_default(),
+                &finished,
+            )),
+        }
+    }
+
+    /// Runs [`GitCommand::query_paths`] with `--git-dir` set to a fresh empty repository and
+    /// `--work-tree=.`, as [`GitCommand::run_bytes_without_repository`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`ReviewError::Io`] when the empty repository cannot be made or its path is not UTF-8, and
+    /// those of [`GitCommand::query_paths`].
+    fn query_paths_without_repository(
+        &self,
+        args: &[&str],
+        paths: &[u8],
+    ) -> Result<Option<Vec<u8>>, ReviewError> {
+        let empty = EmptyGitDir::create()?;
+        let git_dir = format!("--git-dir={}", empty.path_str()?);
+        let mut full = vec![git_dir.as_str(), "--work-tree=."];
+        full.extend_from_slice(args);
+        self.query_paths(&full, paths)
     }
 }
 

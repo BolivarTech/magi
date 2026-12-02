@@ -312,6 +312,36 @@ impl TestAssociation {
         search.finish()
     }
 
+    /// The candidate paths [`Self::associate`] may read for `changed_units`: the conventional test
+    /// paths of each unit's code file that are no file of `files`, deduplicated, in path order. The
+    /// set a working-tree review asks git about before associating (REQ-T15 b). O(u·c·log) for u
+    /// units and c candidate paths per code file.
+    ///
+    /// # Arguments
+    ///
+    /// * `files` - The files of the range, after the filter.
+    /// * `changed_units` - The changed units.
+    /// * `registry` - The language extractors.
+    pub(crate) fn candidate_paths(
+        files: &[ReviewFile],
+        changed_units: &[UnitKey],
+        registry: &LanguageRegistry,
+    ) -> Vec<String> {
+        let range: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let mut paths = BTreeSet::new();
+        for unit in changed_units {
+            if let Some(extractor) = registry.get(&unit.file) {
+                paths.extend(
+                    extractor
+                        .candidate_test_paths(&unit.file)
+                        .into_iter()
+                        .filter(|p| !range.contains(p.as_str())),
+                );
+            }
+        }
+        paths.into_iter().collect()
+    }
+
     /// An association that knows no unit: every state is `Undetermined`.
     pub(crate) fn empty() -> Self {
         Self {
