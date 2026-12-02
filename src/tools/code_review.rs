@@ -7449,6 +7449,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hunk_that_fits_only_without_the_notes_reserve_is_reviewed_without_notes() {
+        // [Loop1 W3 c] Fail open: an item that fits the v0.26.0 limit but not that limit less the notes reserve is
+        // planned without the reserve, alone, and its batch carries no fixed line (silence, as REQ-T14c's
+        // undetermined case); the pre-check charges what the planner charged, so the run is not refused (REQ-T08,
+        // T-S10). The window is the smallest the plan accepts, so the batch passes the limit less the reserve.
+        // Mutation: no relaxation → the smallest accepted window leaves room for the notes and the line appears;
+        // relaxation without silencing → the line appears (or the prompt passes its limit).
+        let text = python_function("parse", 40);
+        let (_t, ws) = two_commits(
+            &[("src/app.py", &text)],
+            &[("src/app.py", Some(&text.replacen("= 0", "= 1", 1)))],
+        );
+        let window = |w: usize| vec![("m".to_string(), Some(w))];
+        let plans = |w: usize| {
+            production_runner_with(&ws, Arc::new(RecordingConsult::default()), window(w))
+                .plan(&ReviewInput::Commit(None))
+                .is_ok()
+        };
+        let (mut lo, mut hi) = (1_000usize, 400_000usize);
+        assert!(
+            !plans(lo) && plans(hi),
+            "fixture: the search brackets the window"
+        );
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if plans(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let (run, prompts) = review_recording(&ws, ReviewInput::Commit(None), window(hi)).await;
+        assert!(run.is_ok(), "{:?}", run.as_ref().err());
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            !prompts[0].contains(NO_TEST),
+            "a batch planned without the reserve carries no fixed line"
+        );
+        // The same unit with room for its notes gets its line: the silence above is the relaxation's.
+        let (_, roomy) = review_recording(&ws, ReviewInput::Commit(None), window(hi * 4)).await;
+        assert!(
+            roomy[0].contains(NO_TEST),
+            "fixture: the unit is owed a line"
+        );
+    }
+
+    #[tokio::test]
     async fn a_whole_file_review_gets_no_test_notes() {
         // D7
         let (_t, ws) = two_commits(&[("src/app.py", APP_V1)], &[("src/app.py", Some(APP_V2))]);

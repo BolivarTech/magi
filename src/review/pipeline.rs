@@ -10519,6 +10519,72 @@ mod tests {
     }
 
     #[test]
+    fn the_notes_reserve_is_a_few_hundred_tokens_bounded_in_bytes() {
+        // [Loop1 W3 a] Sized for 4-byte characters in every slot, the reserve took ~2 245 tokens off every diff
+        // batch (13.7 % of the default batch, ~56 % of a small measured one) while a real note line is ~150-250
+        // bytes. A note's path and label are cut in bytes, so the whole block stays a few hundred tokens.
+        // The bound the fix sets: "a few hundred tokens".
+        const FEW_HUNDRED_TOKENS: usize = 600;
+        // Read at run time: a constant assertion is a lint error, and this one must be red in Red.
+        let reserve = std::hint::black_box(NOTES_RESERVE_TOKENS);
+        assert!(reserve <= FEW_HUNDRED_TOKENS, "{reserve} tokens");
+        let long = "a".repeat(1_000);
+        let line = note_line(&long, &long, JUDGE_TESTS_NOTE).expect("a plain label gets its line");
+        assert!(line.len() <= NOTE_LINE_MAX_BYTES, "{} bytes", line.len());
+        assert!(line.ends_with(JUDGE_TESTS_NOTE));
+    }
+
+    #[test]
+    fn a_diff_review_with_nothing_to_note_plans_as_without_the_reserve() {
+        // [Loop1 W3 b] No context source, or no changed unit whose state can give a line (here a file no
+        // extractor reads): no note can be written, so the planner keeps the v0.26.0 limit. The plan of the diff
+        // must be the plan with no reserve (`by_diff = false` takes none). Mutation: reserve on every diff review →
+        // `Err(TooLargeForBatch)` here (the reserve passes this small window), or, with (c), one batch per hunk.
+        use crate::review::test_support::MapSource;
+        let new: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+        let old = new.replace("line 1\n", "x\n").replace("line 30\n", "y\n");
+        let files = || {
+            vec![ReviewFile {
+                path: "data.txt".into(),
+                diff: Some("@@ -1 +1 @@\n-x\n+line 1\n@@ -30 +30 @@\n-y\n+line 30\n".into()),
+            }]
+        };
+        let inner = MapSource::new(&[("data.txt", new.as_str())], &[("data.txt", old.as_str())]);
+        let source = CachedSource::new(&inner);
+        let registry = LanguageRegistry::new();
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let fake = FakeRag(assembled(vec![]));
+        for rag in [None, Some(&fake as &dyn RagSource)] {
+            let plan = |by_diff: bool| {
+                filter_and_plan_with(
+                    files(),
+                    &source,
+                    false,
+                    by_diff,
+                    &registry,
+                    &|_| false,
+                    &pool,
+                    rag,
+                )
+                .map(|p| {
+                    p.batches
+                        .iter()
+                        .map(|b| (b.items.len(), b.tokens, b.companion_tokens))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let without = plan(false).expect("plans without the reserve");
+            assert_eq!(without.len(), 1, "fixture: both hunks fit one batch");
+            assert_eq!(
+                plan(true).expect("a diff with nothing to note plans"),
+                without,
+                "with RAG: {}",
+                rag.is_some()
+            );
+        }
+    }
+
+    #[test]
     fn a_selected_test_never_read_back_is_silent_never_left_out_for_space() {
         // Fix round 1 (review Minor 2): a selected test that reached no egress was trimmed for space only when the
         // assembly declared it trimmed; one the source could not read back gets no line, like a withheld test
