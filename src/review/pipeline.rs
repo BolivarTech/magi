@@ -10717,4 +10717,21 @@ mod tests {
             "never read back"
         );
     }
+
+    #[test]
+    fn a_never_read_test_named_like_a_trimmed_one_in_another_file_stays_silent() {
+        // MAGI Loop 2 L7, REQ-T14c: the assembly trimmed `t` of tests/a.py; `t` of tests/b.py was never read
+        // back. Keyed by bare label, b's test read as trimmed and its unit got a false «left out for space».
+        let spot = |f: &str| (f.to_string(), (1, 2), false);
+        let fates = TestFates {
+            reached: BTreeSet::new(),
+            paid: BTreeSet::new(),
+            space_labels: ["t".to_string()].into(),
+        };
+        let sent = BTreeSet::new();
+        assert_eq!(
+            test_fate(&spot("tests/b.py"), "t", &fates, &sent),
+            TestFate::Silent
+        );
+    }
 }
