@@ -2119,7 +2119,7 @@ impl DeliveredTests {
         let mut silent = BTreeSet::new();
         for test in selection.mandatory.iter().chain(&selection.optional) {
             let spot = test_spot(test);
-            match test_fate(&spot, &test.label, fates, &sent) {
+            match test_fate(&spot, fates, &sent) {
                 TestFate::Sent => {}
                 TestFate::Trimmed => {
                     trimmed.insert(spot);
@@ -2784,12 +2784,7 @@ async fn prepare_contexts_tracked(
         let mut fate = TestFates {
             reached: test_spots(assembled.items.iter()),
             paid: BTreeSet::new(),
-            space_labels: assembled
-                .trimmed
-                .iter()
-                .filter(|(kind, _)| *kind == ContextKind::Test)
-                .map(|(_, label)| label.clone())
-                .collect(),
+            space_trimmed: assembled.trimmed_tests.iter().cloned().collect(),
         };
         summary.trimmed.extend(
             assembled
@@ -2950,8 +2945,9 @@ struct TestFates {
     reached: BTreeSet<DedupKey>,
     /// The test items [`pay_for_growth`] trimmed for space after egress.
     paid: BTreeSet<DedupKey>,
-    /// The labels of the test items the assembly declared trimmed for space (`Assembled::trimmed`).
-    space_labels: BTreeSet<String>,
+    /// The test items the assembly declared trimmed for space, by spot
+    /// (`Assembled::trimmed_tests`).
+    space_trimmed: BTreeSet<DedupKey>,
 }
 
 /// What became of one selected test in its batch.
@@ -2965,21 +2961,17 @@ enum TestFate {
     Silent,
 }
 
-/// The fate of the selected test at `spot` labelled `label`, given what its batch's prompt carries
-/// (`sent`): trimmed for space when [`pay_for_growth`] removed it, or when it never reached egress
-/// and the assembly declared a test of that label trimmed; silent when it reached egress and was
-/// not sent (withheld, REQ-T11) or never reached it undeclared (the source could not read it back):
-/// a silent test gives its unit no line (REQ-T14c), never a false "left out for space". O(log t).
-fn test_fate(
-    spot: &DedupKey,
-    label: &str,
-    fates: &TestFates,
-    sent: &BTreeSet<DedupKey>,
-) -> TestFate {
+/// The fate of the selected test at `spot`, given what its batch's prompt carries (`sent`):
+/// trimmed for space when [`pay_for_growth`] removed it, or when it never reached egress and the
+/// assembly declared that very test trimmed (by its spot, never by a label two files can share);
+/// silent when it reached egress and was not sent (withheld, REQ-T11) or never reached it
+/// undeclared (the source could not read it back): a silent test gives its unit no line
+/// (REQ-T14c), never a false "left out for space". O(log t).
+fn test_fate(spot: &DedupKey, fates: &TestFates, sent: &BTreeSet<DedupKey>) -> TestFate {
     if sent.contains(spot) {
         TestFate::Sent
     } else if fates.paid.contains(spot)
-        || (!fates.reached.contains(spot) && fates.space_labels.contains(label))
+        || (!fates.reached.contains(spot) && fates.space_trimmed.contains(spot))
     {
         TestFate::Trimmed
     } else {
@@ -6325,6 +6317,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
             fn skipped(&self) -> Vec<String> {
@@ -6431,6 +6424,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -6509,6 +6503,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -7552,6 +7547,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         (dir, rag)
     }
@@ -7827,6 +7823,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let in_unit = serde_json::json!({"severity":"warning","title":"u","detail":"d","file":"f0.rs","line":20});
         let in_def = serde_json::json!({"severity":"warning","title":"c","detail":"d","file":"c.rs","line":5});
@@ -7863,6 +7860,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let in_unit = serde_json::json!({"severity":"warning","title":"u","detail":"d","file":"f0.rs","line":20});
         let consult = FakeConsult::new(vec![Ok(real_report([
@@ -7892,6 +7890,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -7936,6 +7935,7 @@ mod tests {
             without_embedder: true,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         let out = review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -7965,6 +7965,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -8072,6 +8073,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
             fn outbound_reserve_secs(&self, _batches: usize) -> u64 {
@@ -8209,6 +8211,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
             fn outbound_reserve_secs(&self, _batches: usize) -> u64 {
@@ -8255,6 +8258,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -8299,6 +8303,7 @@ mod tests {
                     without_embedder: true,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -8382,6 +8387,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -8434,6 +8440,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let on_doc = serde_json::json!({"severity":"warning","title":"r","detail":"d","file":"README.md","line":3});
         let consult = FakeConsult::new(vec![Ok(real_report([
@@ -8479,6 +8486,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -8579,6 +8587,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         let out = review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -8657,6 +8666,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let in_unit = serde_json::json!({"severity":"warning","title":"u","detail":"d","file":"f0.rs","line":20});
         let consult = FakeConsult::new(vec![Ok(real_report([
@@ -8752,6 +8762,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let mut reports = Vec::new();
         for _ in 0..3 {
@@ -8788,6 +8799,7 @@ mod tests {
                     without_embedder: true,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -8854,6 +8866,7 @@ mod tests {
                     without_embedder: true,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -8910,6 +8923,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 2,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         let out = review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -8938,6 +8952,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         let out = review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -9001,6 +9016,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         let out = review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -9028,6 +9044,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         }
     }
 
@@ -9129,6 +9146,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 1,
+                    trimmed_tests: Vec::new(),
                 })
             }
             fn skipped(&self) -> Vec<String> {
@@ -9196,6 +9214,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         });
         let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
         let out = review_with_rag(dir.path(), &rag, &consult, &gate_always("real_defect"))
@@ -9258,6 +9277,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
             fn companion(&self, _i: &BatchItem) -> Result<Vec<Companion>, ReviewError> {
@@ -9283,6 +9303,7 @@ mod tests {
             without_embedder: false,
             without_memory: false,
             withheld: 0,
+            trimmed_tests: Vec::new(),
         }
     }
 
@@ -10272,6 +10293,7 @@ mod tests {
                     without_embedder: false,
                     without_memory: false,
                     withheld: 0,
+                    trimmed_tests: Vec::new(),
                 })
             }
         }
@@ -10691,10 +10713,10 @@ mod tests {
             ]
             .into(),
             paid: [spot("tests/paid.py")].into(),
-            space_labels: ["test_trimmed".to_string()].into(),
+            space_trimmed: [spot("tests/trimmed.py")].into(),
         };
         let sent: BTreeSet<DedupKey> = [spot("tests/sent.py")].into();
-        let fate = |f: &str, label: &str| test_fate(&spot(f), label, &fates, &sent);
+        let fate = |f: &str, _label: &str| test_fate(&spot(f), &fates, &sent);
         assert_eq!(fate("tests/sent.py", "test_sent"), TestFate::Sent);
         assert_eq!(
             fate("tests/paid.py", "test_paid"),
@@ -10726,12 +10748,17 @@ mod tests {
         let fates = TestFates {
             reached: BTreeSet::new(),
             paid: BTreeSet::new(),
-            space_labels: ["t".to_string()].into(),
+            space_trimmed: [spot("tests/a.py")].into(),
         };
         let sent = BTreeSet::new();
         assert_eq!(
-            test_fate(&spot("tests/b.py"), "t", &fates, &sent),
+            test_fate(&spot("tests/b.py"), &fates, &sent),
             TestFate::Silent
+        );
+        assert_eq!(
+            test_fate(&spot("tests/a.py"), &fates, &sent),
+            TestFate::Trimmed,
+            "the very test trimmed keeps its line"
         );
     }
 }

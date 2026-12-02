@@ -92,6 +92,10 @@ pub struct Assembled {
     /// Items the secret detector left out: one per history entry and one per documentation
     /// source (a source is withheld whole, however many of its chunks held the secret; U29).
     pub withheld: usize,
+    /// The `(file, lines, side)` of each test item in `trimmed` ([`dedup_key`]): what tells two
+    /// tests of the same label in different files apart, so a test is declared left out for space
+    /// only when that very test was trimmed (REQ-T14b, T14c).
+    pub trimmed_tests: Vec<DedupKey>,
 }
 
 /// Callers kept per name.
@@ -362,6 +366,7 @@ pub fn assemble(
         .chain(docs.into_iter().flatten())
         .chain(history.into_iter().flatten());
     let mut trimmed = Vec::new();
+    let mut trimmed_tests = Vec::new();
     let mut full = false;
     for item in optional {
         // MAGI FIX (MS3 §6 loop5): a span counts as seen only once its item entered; a trimmed
@@ -391,7 +396,7 @@ pub fn assemble(
                 } else {
                     // MAGI Loop 2 L5, REQ-T12: a test that does not fit in its span's place is
                     // left out like any other item, so it is declared, never dropped silently.
-                    trimmed.push((item.kind, item.label));
+                    leave_out(item, &mut trimmed, &mut trimmed_tests);
                 }
             }
             continue;
@@ -406,7 +411,7 @@ pub fn assemble(
             }
             full = true;
         }
-        trimmed.push((item.kind, item.label));
+        leave_out(item, &mut trimmed, &mut trimmed_tests);
     }
     Ok(Assembled {
         items,
@@ -414,7 +419,21 @@ pub fn assemble(
         without_embedder,
         without_memory: false,
         withheld: 0,
+        trimmed_tests,
     })
+}
+
+/// Declares `item` left out by [`assemble`]: its kind and label in `trimmed` and, for a test,
+/// its [`dedup_key`] in `trimmed_tests` too. O(1).
+fn leave_out(
+    item: ContextItem,
+    trimmed: &mut Vec<(ContextKind, String)>,
+    trimmed_tests: &mut Vec<DedupKey>,
+) {
+    if item.kind == ContextKind::Test {
+        trimmed_tests.extend(dedup_key(&item));
+    }
+    trimmed.push((item.kind, item.label));
 }
 
 /// The `trimmed` label of a documentation index cut at its bounds: it names the bound that cut
@@ -1306,6 +1325,11 @@ mod tests {
             vec![ContextKind::Definition]
         );
         assert_eq!(a.trimmed, vec![(ContextKind::Test, "test p".to_string())]);
+        // MAGI Loop 2 L7: the trimmed test is also named by its spot.
+        assert_eq!(
+            a.trimmed_tests,
+            vec![("tests/a.rs".to_string(), (1, 1), false)]
+        );
     }
 
     #[test]
