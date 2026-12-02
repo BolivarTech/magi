@@ -1719,6 +1719,23 @@ mod tests {
     }
 
     #[test]
+    fn a_python_test_class_with_a_wrapped_header_is_a_test_unit() {
+        // [Loop3 2C I1] Black wraps a long base list over lines; the `):` line is indented like the class, which ended
+        // the member scan before it saw the first method.
+        let reg = LanguageRegistry::new();
+        let path = "tests/test_pay.py";
+        let ex = reg.get(path).expect("known");
+        for (src, is_test) in [
+            ("class TestPay(\n    Base,\n):\n    def test_x(self):\n        assert 1\n", true),
+            ("class TestPay(\n    Base,\n    Mixin[int],\n):\n\n    def make(self):\n        return 1\n", false),
+        ] {
+            let units = ex.extract_units(src, path, ChangedLines::All);
+            let unit = units.iter().find(|u| u.name == "TestPay").expect("fixture: the class is one unit");
+            assert_eq!(ex.is_test_unit(unit), is_test, "{src}");
+        }
+    }
+
+    #[test]
     fn the_typescript_and_cpp_test_blocks_are_not_split_today() {
         // [CP2-2-C16] Precondition of the `foo.test.ts` and `main.cc` rows of UNIT_ROWS under RD2-U1 (option A): they
         // expect the block names `describe`/`TEST_CASE`, which only survive `units_one_level_down` if `split_block`
