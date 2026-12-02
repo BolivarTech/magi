@@ -1666,6 +1666,12 @@ mod tests {
             ("import pytest\n@pytest.mark.skip(reason=\"slow\")\nclass TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n\ndef test_other():\n    assert pay(0) == 1\n", 7, false),
             ("import unittest\n@unittest.skipIf(True, \"x\")\nclass TestPay(unittest.TestCase):\n    def test_pay(self):\n        self.assertEqual(pay(1), 2)\n", 4, true),
             ("X = \"pytestmark = pytest.mark.skip\"\n\ndef test_pay():\n    assert pay(1) == 2\n", 3, false),
+            // [Loop3 2B L10] A blank line, a comment line or a multi-line argument list (Black layout) between the
+            // skip decorator and `class` does not detach it; a decorator that ends elsewhere does not reach the class.
+            ("import pytest\n@pytest.mark.skip\n\nclass TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n", 5, true),
+            ("import pytest\n@pytest.mark.skip\n# why\nclass TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n", 5, true),
+            ("import sys\nimport pytest\n@pytest.mark.skipif(\n    sys.platform == \"win32\",\n    reason=\"no\",\n)\nclass TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n", 8, true),
+            ("import pytest\n@pytest.mark.skip\ndef helper():\n    pass\n\nclass TestPay:\n    def test_pay(self):\n        assert pay(1) == 2\n", 7, false),
         ] {
             assert_eq!(covered(py.skipped_scopes(text), line), skipped, "python line {line}: {text}");
             assert_eq!(covered(py.skipped_scopes(&text.replace('\n', "\r\n")), line), skipped, "python CRLF {line}");
@@ -1692,6 +1698,9 @@ mod tests {
             ("src/main/java/a/Foo.java", "class Foo {\n    int f() { return 1; }\n}\n", "Foo", false),
             // [CP2-9-C3] Direct members only: a production class holding a nested test class is not a test unit.
             ("src/main/java/a/Outer.java", "class Outer {\n    static class InnerTest {\n        @Test\n        void a() { assertEquals(1, f()); }\n    }\n}\n", "Outer", false),
+            // [Loop3 2B L9] Python: a `def test_` nested in another method's body does not make the class a container.
+            ("tests/test_pay.py", "class TestHelpers:\n    def make(self):\n        def test_x():\n            assert 1\n        return test_x\n", "TestHelpers", false),
+            ("tests/test_pay.py", "class TestHelpers:\n\n    def make(self):\n        return 1\n\n    def test_y(self):\n        assert 1\n", "TestHelpers", true),
         ] {
             let ex = reg.get(path).expect("known");
             let units = ex.extract_units(src, path, ChangedLines::All);
