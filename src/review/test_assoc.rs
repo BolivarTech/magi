@@ -2289,6 +2289,33 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_test_pairs_by_path_with_a_changed_mod_rs_named_by_its_folder() {
+        // [Loop2 review M3] The module index keyed `src/pay/mod.rs` as `mod`, so `tests/pay.rs` (base name `pay`)
+        // did not pair by path; with `associated` cut as common, the path was the only route.
+        let mut new: Vec<(String, String)> =
+            vec![("src/pay/mod.rs".into(), "pub fn associated() {}\n".into())];
+        for i in 0..11 {
+            new.push((format!("src/c{i}.rs"), "fn f() { associated(); }\n".into()));
+        }
+        new.push((
+            "tests/pay.rs".into(),
+            "#[test]\nfn t() { associated(); assert!(true); }\n".into(),
+        ));
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let mut changed: Vec<(&str, &str, (u32, u32))> =
+            vec![("src/pay/mod.rs", "associated", (1, 1))];
+        for (p, _) in &refs[1..] {
+            changed.push((*p, "", (1, 3)));
+        }
+        let (a, u) = associated(&refs, &changed);
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        // The folder names the module only for a Rust `mod.rs` that is not the package's `src/mod.rs`.
+        assert_eq!(module_key("src/pay/mod.rs"), "src/pay");
+        assert_eq!(module_key("src/mod.rs"), "src/mod");
+        assert_eq!(module_key("lib/mod.py"), "lib/mod");
+    }
+
+    #[test]
     fn a_reference_cut_as_common_leaves_the_unit_undetermined_not_untested() {
         // T-S25: only link is a common name, no path, no import.
         let mut new: Vec<(String, String)> =
