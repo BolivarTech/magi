@@ -3244,6 +3244,85 @@ void a() {
         );
     }
 
+    /// The import budget of one test file: twice the largest file a review reads. The import readers must never
+    /// emit more module-path bytes than this for one file, whatever the text holds.
+    fn import_output_budget() -> usize {
+        usize::try_from(MAX_REVIEW_FILE_BYTES.saturating_mul(2)).unwrap_or(usize::MAX)
+    }
+
+    /// The bytes of module paths an import list holds.
+    fn import_bytes(found: &[String]) -> usize {
+        found.iter().map(String::len).sum()
+    }
+
+    /// The number of `a` segments of the hostile prefixes below (about 3 KB of prefix).
+    const HOSTILE_PREFIX_SEGMENTS: usize = 1_500;
+
+    /// The number of group items or imported names of the hostile statements below: with the prefix above, about
+    /// 30 MB of module paths when every one is built, past the budget.
+    const HOSTILE_IMPORT_ITEMS: usize = 10_000;
+
+    #[test]
+    fn a_long_use_prefix_with_many_group_items_stays_within_the_import_budget() {
+        // L1: each item of a group repeats the whole prefix before it, so the paths grow with prefix × items: an
+        // 8 MiB file reached terabytes. The reader stops at its budget and keeps what it read first.
+        let items: Vec<String> = (0..HOSTILE_IMPORT_ITEMS).map(|i| format!("b{i}")).collect();
+        let text = format!(
+            "use {}{{{}}};\n",
+            "a::".repeat(HOSTILE_PREFIX_SEGMENTS),
+            items.join(",")
+        );
+        let found = LanguageRegistry::new()
+            .get("tests/x.rs")
+            .expect("known")
+            .imported_modules(&text);
+        assert!(
+            import_bytes(&found) <= import_output_budget(),
+            "{}",
+            import_bytes(&found)
+        );
+        let prefix = "a/".repeat(HOSTILE_PREFIX_SEGMENTS);
+        assert_eq!(found.first(), Some(&format!("{prefix}b0")));
+    }
+
+    #[test]
+    fn a_long_python_from_module_with_many_names_stays_within_the_import_budget() {
+        // L1: `from <long module> import (b0, b1, …)` builds `<module>/<name>` per name: the same product.
+        let names: Vec<String> = (0..HOSTILE_IMPORT_ITEMS).map(|i| format!("b{i}")).collect();
+        let text = format!(
+            "from {}a import ({})\n",
+            "a.".repeat(HOSTILE_PREFIX_SEGMENTS),
+            names.join(", ")
+        );
+        let found = LanguageRegistry::new()
+            .get("tests/test_x.py")
+            .expect("known")
+            .imported_modules(&text);
+        assert!(
+            import_bytes(&found) <= import_output_budget(),
+            "{}",
+            import_bytes(&found)
+        );
+        let module = format!("{}a", "a/".repeat(HOSTILE_PREFIX_SEGMENTS));
+        assert_eq!(found.first(), Some(&module));
+        assert_eq!(found.get(1), Some(&format!("{module}/b0")));
+    }
+
+    #[test]
+    fn a_use_path_of_many_segments_is_read_in_linear_time() {
+        // L1: a path of two million segments (6 MB). Building it by copying the whole path at every segment copied
+        // about 4·10^12 bytes; built in place, it is one pass.
+        const SEGMENTS: usize = 2_000_000;
+        let text = format!("use {}b;\n", "a::".repeat(SEGMENTS));
+        let found = finishes_in_linear_time("rust use path", move || {
+            LanguageRegistry::new()
+                .get("tests/x.rs")
+                .expect("known")
+                .imported_modules(&text)
+        });
+        assert_eq!(found, vec![format!("{}b", "a/".repeat(SEGMENTS))]);
+    }
+
     #[test]
     fn many_unclosed_js_import_specifiers_are_read_in_linear_time() {
         // C2: 50 000 lines `import x from '` whose string never closes, for each quote kind. This pins a property,
