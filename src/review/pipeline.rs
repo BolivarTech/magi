@@ -2154,7 +2154,8 @@ fn test_spot(test: &AssociatedTest) -> DedupKey {
 /// [`TESTS_LEFT_OUT_NOTE`] when one of its tests was trimmed for space; [`TESTS_CAPPED_NOTE`] when
 /// one of its tests is among the cap cuts (membership by test, [CP2-8-C6]); and
 /// [`JUDGE_TESTS_NOTE`] when it is tested and the text of one of its tests reaches the batch. A unit that is undetermined, or one of whose tests was
-/// withheld or never read back (REQ-T14c, T-S8), gets no line at all. For a changed test reviewed here:
+/// withheld or never read back (REQ-T14c, T-S8), gets no line at all. For a changed test an item of
+/// this batch shows (in every batch that shows part of it, not only the first):
 /// [`CODE_ELSEWHERE_NOTE`] when a code unit associated with it is reviewed in another batch (the
 /// first such batch). A label [`note_line`] refuses leaves its unit without any line.
 /// O(i · (log u + k + c) + Σ|tests_of| · log t) over the batch, for i items, u changed units, k of
@@ -2178,10 +2179,13 @@ fn batch_notes(
                 per_unit.push(unit_notes(unit, batch.index, placement, tests, delivered));
             }
         }
-        for changed in placement.tests.values().filter(|c| {
-            c.batch == Some(batch.index)
-                && item_reviews(item, &c.test.file, c.test.old_side, c.test.lines)
-        }) {
+        // MAGI Loop 2 L14, REQ-T09: every batch whose items show part of a changed test names
+        // the code's batch, not only the first batch reviewing it.
+        for changed in placement
+            .tests
+            .values()
+            .filter(|c| item_reviews(item, &c.test.file, c.test.old_side, c.test.lines))
+        {
             if seen_tests.insert(changed.test.companion_key.as_str()) {
                 per_unit.push(test_notes(changed, batch.index, placement, tests));
             }
