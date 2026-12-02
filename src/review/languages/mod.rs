@@ -2091,6 +2091,11 @@ mod tests {
         // space, never a longer name.
         ("a.rs", "#[test]\n#[ignore = \"slow\"]\nfn slow() { assert!(true); }\n", true),
         ("a.rs", "#[test]\n#[ignored_by_ci]\nfn fast() { assert!(true); }\n", false),
+        // L6: blanks, a line break included, may stand between the mark and its `]` or `=`.
+        ("a.rs", "#[test]\n#[ignore ]\nfn slow() { assert!(true); }\n", true),
+        ("a.rs", "#[test]\n#[ignore\n]\nfn slow() { assert!(true); }\n", true),
+        ("a.rs", "#[test]\n#[ignore\n    = \"slow\"]\nfn slow() { assert!(true); }\n", true),
+        ("a.rs", "#[test]\n#[ignored_by_tool]\nfn fast() { assert!(true); }\n", false),
         ("a.rs", "#[test]\nfn fast() { assert!(true); }\n", false),
         // [CP2-6-C5] `#[should_panic]` is an assertion mark (REQ-T16 b), never a skip: the test runs.
         ("a.rs", "#[test]\n#[should_panic]\nfn panics() { boom(); }\n", false),
