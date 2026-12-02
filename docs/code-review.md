@@ -65,7 +65,7 @@ The search for tests outside the diff is bounded, and the repository is never li
 
 For each changed unit the search ends in one of five states, and the batch's prompt says only what that state supports.
 
-- Tests found: the batch carries the tests and the judging instruction.
+- Tests found: the batch carries the tests and the judging instruction. When every one of them was left out (by the test-count limit or for space), the batch carries the left-out note and no judging instruction, since there is nothing to judge.
 - Tests without an assertion: the batch carries the no-assertion note.
 - All tests marked skipped: the batch carries the skipped note.
 - No test: the batch carries the no-test note, which names only what was searched.

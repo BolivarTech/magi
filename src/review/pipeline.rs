@@ -2074,12 +2074,17 @@ struct DeliveredTests {
     /// The selected tests that give their unit no line ([`TestFate::Silent`]): withheld for a
     /// secret (REQ-T11) or never read back by the source.
     silent: BTreeSet<DedupKey>,
+    /// The associated tests whose text the prompt carries: sent as `test` context, or reviewed as
+    /// code by an item of the batch. A unit judges its tests ([`JUDGE_TESTS_NOTE`]) only when one
+    /// of them is here (REQ-T16c).
+    shown: BTreeSet<DedupKey>,
 }
 
 impl DeliveredTests {
     /// What `batch` did with its tests: its selection over `tests`, what reached egress and was
     /// trimmed around it (`fates`), and what its prompt carries (`sent`), each selected test
-    /// classified by [`test_fate`]. O(t log t).
+    /// classified by [`test_fate`], and which associated tests' text the prompt carries
+    /// (`shown`). O(t log t + a · i) for a associated tests of the batch's units and i items.
     fn new(
         tests: &TestAssociation,
         batch: &ReviewBatch,
@@ -2098,6 +2103,18 @@ impl DeliveredTests {
             .filter(|i| i.kind == ContextKind::Test)
             .filter_map(dedup_key)
             .collect();
+        let mut shown: BTreeSet<DedupKey> = units
+            .iter()
+            .flat_map(|unit| tests.tests_of(unit))
+            .filter(|t| {
+                batch
+                    .items
+                    .iter()
+                    .any(|item| item_reviews(item, &t.file, t.old_side, t.lines))
+            })
+            .map(test_spot)
+            .collect();
+        shown.extend(sent.iter().cloned());
         let mut trimmed = BTreeSet::new();
         let mut silent = BTreeSet::new();
         for test in selection.mandatory.iter().chain(&selection.optional) {
@@ -2116,6 +2133,7 @@ impl DeliveredTests {
             capped,
             trimmed,
             silent,
+            shown,
         }
     }
 }
@@ -2135,7 +2153,7 @@ fn test_spot(test: &AssociatedTest) -> DedupKey {
 /// ([`NO_TEST_FOUND_NOTE`], [`NO_ASSERTION_NOTE`] or [`ALL_SKIPPED_NOTE`]);
 /// [`TESTS_LEFT_OUT_NOTE`] when one of its tests was trimmed for space; [`TESTS_CAPPED_NOTE`] when
 /// one of its tests is among the cap cuts (membership by test, [CP2-8-C6]); and
-/// [`JUDGE_TESTS_NOTE`] when it is tested. A unit that is undetermined, or one of whose tests was
+/// [`JUDGE_TESTS_NOTE`] when it is tested and the text of one of its tests reaches the batch. A unit that is undetermined, or one of whose tests was
 /// withheld or never read back (REQ-T14c, T-S8), gets no line at all. For a changed test reviewed here:
 /// [`CODE_ELSEWHERE_NOTE`] when a code unit associated with it is reviewed in another batch (the
 /// first such batch). A label [`note_line`] refuses leaves its unit without any line.
@@ -2218,7 +2236,10 @@ fn unit_notes(
     {
         texts.push(TESTS_CAPPED_NOTE.to_string());
     }
-    if state == UnitTestState::Tested {
+    // REQ-T16c: judged only when a test's text reaches the batch; a unit whose every test was
+    // capped or trimmed keeps its left-out note alone.
+    if state == UnitTestState::Tested && own.iter().any(|t| delivered.shown.contains(&test_spot(t)))
+    {
         texts.push(JUDGE_TESTS_NOTE.to_string());
     }
     texts
