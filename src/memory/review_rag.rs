@@ -999,10 +999,10 @@ impl<'a> StoreRag<'a> {
     /// order, its [`TestAssociation::reserved_tests`], each at the escaped cost of its text
     /// (`test_cost`), a test shared by two units of the item once, and never a changed test
     /// anchored to any unit of the item ([`TestAssociation::anchored_in`]: it travels with the
-    /// item as code). The tests stop at
-    /// the first one that would make the item, alone in an empty batch, pass the planner's limit
-    /// (`alone_tokens`, the planner's own rule): that test and every later one stay optional
-    /// context. Pure over the review's content: the planner, the pre-check and the delivery all ask
+    /// item as code). A unit's tests stop at the first one that would make the item, alone in an
+    /// empty batch, pass the planner's limit (`alone_tokens`, the planner's own rule): that test and
+    /// every later test of the same unit stay optional context (the per-unit prefix of REQ-T10b),
+    /// while the next unit of the item still reserves the tests that fit. Pure over the review's content: the planner, the pre-check and the delivery all ask
     /// it. O(units · [`TestAssociation::reserved_tests`] · companions) plus the reads.
     ///
     /// # Errors
@@ -1027,7 +1027,7 @@ impl<'a> StoreRag<'a> {
         let mut tests: Vec<&'a AssociatedTest> = Vec::new();
         if let Some(selection) = self.tests {
             let placed = selection.tests.units_placed_on(item);
-            'cut: for key in &placed {
+            for key in &placed {
                 for test in selection.tests.reserved_tests(key) {
                     if companions.iter().any(|(k, _)| *k == test.companion_key) {
                         continue;
@@ -1043,7 +1043,9 @@ impl<'a> StoreRag<'a> {
                     companions.push((test.companion_key.clone(), cost));
                     if alone_tokens(item, &companions) > selection.plan_limit {
                         companions.pop();
-                        break 'cut;
+                        // MAGI Loop 2 L6 (ruling): the unit keeps its prefix (REQ-T10b), but
+                        // a later unit of the item still reserves the tests that fit.
+                        break;
                     }
                     tests.push(test);
                 }
