@@ -2690,6 +2690,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unnamed_default_export_is_undetermined_not_untested() {
+        // [Loop3 2A L2] `export default function() {}` is named by the `unnamed` sentinel, never a callable name. The
+        // test calls the default import as `pay()`, so a search for `unnamed(` found nothing and read the unit as «no
+        // hay» (REQ-T14c). A unit with no callable name is never searched by name: it is incomplete.
+        let (a, u) = associated(
+            &[
+                ("src/pay.js", "export default function() {\n  return 1;\n}\n"),
+                (
+                    "src/pay.test.js",
+                    "import pay from './pay';\ntest('pays', () => {\n  expect(pay()).toBe(1);\n});\n",
+                ),
+            ],
+            &[("src/pay.js", "unnamed", (1, 3))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+        assert!(a.tests_of(&u[0]).is_empty());
+    }
+
+    #[test]
     fn test_infrastructure_files_do_not_associate_by_path_and_get_no_line() {
         // T-S18 / REQ-T01b. The support files carry test-shaped content (a test unit with an assertion that
         // calls `make`), so only their infrastructure role keeps them from pairing with `src/pkg/helpers.py`.
