@@ -463,9 +463,10 @@ const CATCH2_HIDDEN_TAGS: &[&str] = &["[.]", "[!hide]"];
 /// one of [`RUST_SKIP_MARK_FOLLOWERS`] must follow it.
 const RUST_SKIP_MARK: &str = "#[ignore";
 
-/// The characters that may follow [`RUST_SKIP_MARK`]: the attribute's `]`, the `=` of its reason, or blanks before
-/// either. Any other character makes another attribute (`#[ignored_by_tool]`).
-const RUST_SKIP_MARK_FOLLOWERS: &[char] = &[']', '=', ' ', '\t'];
+/// The characters that may follow [`RUST_SKIP_MARK`] once the blanks after it are skipped (spaces, tabs, line
+/// breaks): the attribute's `]` or the `=` of its reason. Any other character makes another attribute
+/// (`#[ignored_by_tool]`).
+const RUST_SKIP_MARK_FOLLOWERS: &[char] = &[']', '='];
 
 /// The Rust attributes of a test function (REQ-T16 a), each without its closing bracket and followed by one of
 /// [`RUST_ATTRIBUTE_ENDS`]: the standard `#[test]`, the async runtimes' `#[tokio::test]` and `#[async_std::test]`
@@ -1815,11 +1816,12 @@ fn go_receivers(view: &str) -> Vec<String> {
     names
 }
 
-/// Rust skips (REQ-T16d): [`RUST_SKIP_MARK`] followed by one of [`RUST_SKIP_MARK_FOLLOWERS`]. O(n).
+/// Rust skips (REQ-T16d): [`RUST_SKIP_MARK`] followed, after any blanks, by one of [`RUST_SKIP_MARK_FOLLOWERS`].
+/// O(n): the blanks read after a mark end before the next mark starts, so no byte is read twice.
 fn rust_is_skipped(view: &str) -> bool {
     view.match_indices(RUST_SKIP_MARK).any(|(idx, _)| {
         view.get(idx.saturating_add(RUST_SKIP_MARK.len())..)
-            .and_then(|s| s.chars().next())
+            .and_then(|s| s.chars().find(|c| !c.is_whitespace()))
             .is_some_and(|c| RUST_SKIP_MARK_FOLLOWERS.contains(&c))
     })
 }
