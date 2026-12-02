@@ -1736,6 +1736,27 @@ mod tests {
     }
 
     #[test]
+    fn a_python_test_class_holding_only_a_nested_test_class_is_a_test_unit() {
+        // [Loop3 2C M2] pytest collects a `class Test*` nested in a `class Test*`; the outer class is a container when
+        // its tests live there, and a `def test_` inside a method body or a non-test nested class still is not one.
+        let reg = LanguageRegistry::new();
+        let path = "tests/test_pay.py";
+        let ex = reg.get(path).expect("known");
+        for (src, is_test) in [
+            ("class TestOuter:\n    class TestInner:\n        def test_a(self):\n            assert 1\n", true),
+            ("class TestOuter:\n    def test_b(self):\n        assert 1\n\n    class TestInner:\n        def test_a(self):\n            assert 1\n", true),
+            ("class TestOuter:\n    class TestInner(\n        Base,\n    ):\n        def test_a(self):\n            assert 1\n", true),
+            ("class TestOuter:\n    class Helper:\n        def test_a(self):\n            assert 1\n", false),
+            ("class TestOuter:\n    def make(self):\n        class TestInner:\n            def test_a(self):\n                assert 1\n", false),
+            ("class TestOuter:\n    class TestInner:\n        def make(self):\n            assert 1\n", false),
+        ] {
+            let units = ex.extract_units(src, path, ChangedLines::All);
+            let unit = units.iter().find(|u| u.name == "TestOuter").expect("fixture: the class is one unit");
+            assert_eq!(ex.is_test_unit(unit), is_test, "{src}");
+        }
+    }
+
+    #[test]
     fn the_typescript_and_cpp_test_blocks_are_not_split_today() {
         // [CP2-2-C16] Precondition of the `foo.test.ts` and `main.cc` rows of UNIT_ROWS under RD2-U1 (option A): they
         // expect the block names `describe`/`TEST_CASE`, which only survive `units_one_level_down` if `split_block`
