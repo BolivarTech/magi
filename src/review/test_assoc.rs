@@ -655,18 +655,16 @@ fn container_names(
         .filter(|unit| unit.kind == UnitKind::Impl)
         .chain(units.iter().filter(|unit| unit.kind.holds_methods()))
         .map(|unit| {
-            let mut names: Vec<String> = Vec::new();
-            let mut kept: BTreeSet<String> = BTreeSet::new();
             let methods = extractor
                 .split_block(unit)
                 .into_iter()
                 .filter(|piece| matches!(piece.kind, UnitKind::Function | UnitKind::Method))
                 .map(|piece| piece.name);
-            for name in std::iter::once(unit.name.clone()).chain(methods) {
-                if !name.is_empty() && kept.insert(name.clone()) {
-                    names.push(name);
-                }
-            }
+            let names = unique_in_order(
+                std::iter::once(unit.name.clone())
+                    .chain(methods)
+                    .filter(|name| !name.is_empty()),
+            );
             let mut signals = vec![unit.name.clone()];
             if unit.kind == UnitKind::Impl {
                 let view = extractor.code_only_view(&unit.content);
@@ -678,6 +676,16 @@ fn container_names(
             }
             ((unit.start_line, unit.end_line), signals, names)
         })
+        .collect()
+}
+
+/// `items` with every repeat after the first dropped, in first-seen order. O(k log k) comparisons
+/// for k items (a set of the items kept), never a scan of the kept items per item.
+fn unique_in_order<T: Ord + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut kept: BTreeSet<T> = BTreeSet::new();
+    items
+        .into_iter()
+        .filter(|item| kept.insert(item.clone()))
         .collect()
 }
 
