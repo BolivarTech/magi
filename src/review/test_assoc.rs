@@ -20,6 +20,7 @@ use super::context::file_extension;
 use super::filter::content_verdict;
 use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
 use super::input::ReviewFile;
+use super::languages::brace_family::UNNAMED_CONSTRUCT;
 use super::languages::{
     rust_module_folder, ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry,
     SemanticUnit, TestPathRole, UnitKind,
@@ -1499,8 +1500,9 @@ impl<'a> Search<'a> {
     /// trait) answers to its own name and its methods' ([`container_names`]); any other unit to the
     /// narrowest named unit of its file, on its side, that holds its first line, or to that unit's
     /// container names when it is a container itself (a class's header piece). Unit keys are
-    /// untouched: only the names searched change. A unit with no name cannot be searched by call: it
-    /// is incomplete. The old side read for an old-side unit is released when the search ends, like
+    /// untouched: only the names searched change. An empty name and the [`UNNAMED_CONSTRUCT`]
+    /// sentinel are dropped (a real construct spelled `unnamed` is dropped too, toward silence), and a
+    /// unit left with no name cannot be searched by call: it is incomplete. The old side read for an old-side unit is released when the search ends, like
     /// a candidate it does not keep.
     fn resolve_names(&mut self) {
         let mut defs: BTreeMap<(&str, bool), NamedUnits> = BTreeMap::new();
@@ -1559,7 +1561,10 @@ impl<'a> Search<'a> {
                 *slot = owner;
             }
         }
-        for (names, flag) in self.names.iter().zip(self.incomplete.iter_mut()) {
+        // MAGI FIX (Loop3 2A L2): an empty name or the `unnamed` sentinel was searched as `unnamed(`, found
+        // nothing and read the unit as «no hay»; neither is callable, so it is dropped before the emptiness check.
+        for (names, flag) in self.names.iter_mut().zip(self.incomplete.iter_mut()) {
+            names.retain(|name| !name.is_empty() && name != UNNAMED_CONSTRUCT);
             if names.is_empty() {
                 *flag = true;
             }

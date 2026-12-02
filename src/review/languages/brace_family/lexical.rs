@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.25.0
-// Date: 2026-11-18
+// Version: 0.27.0
+// Date: 2026-12-02
 
 //! Free text helpers over one line or signature: identifiers, operator and declarator
 //! names, keyword and modifier stripping, C and Rust attribute skipping, and construct naming.
@@ -1312,8 +1312,9 @@ pub(super) fn balanced_end_outside_quotes(
     None
 }
 
-/// The name of a construct that has none (`export default function() {`, `class {`).
-const UNNAMED_CONSTRUCT: &str = "unnamed";
+/// The name of a construct that has none (`export default function() {`, `class {`). A sentinel, never
+/// a callable name: the test association drops it before searching a unit by name.
+pub(crate) const UNNAMED_CONSTRUCT: &str = "unnamed";
 
 /// The prefix of a Rust raw identifier (`r#match`), which [`construct_name`] keeps in the name.
 const RAW_IDENTIFIER_PREFIX: &str = "r#";

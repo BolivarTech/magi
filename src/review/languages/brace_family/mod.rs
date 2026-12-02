@@ -44,6 +44,7 @@ mod detect;
 mod lexical;
 mod search;
 
+pub(crate) use lexical::UNNAMED_CONSTRUCT;
 use lexical::*;
 use search::*;
 
