@@ -2821,6 +2821,27 @@ mod tests {
     }
 
     #[test]
+    fn a_method_really_named_unnamed_is_searched_by_name() {
+        // [Loop4 3A L5] The sentinel of an anonymous construct was the legal identifier `unnamed`: a method of that
+        // name was dropped from its impl's names, `f.unnamed()` in the conventional test no longer paired, and the impl
+        // got a false REQ-T14 line.
+        let (a, u) = associated(
+            &[
+                (
+                    "src/foo.rs",
+                    "pub struct Foo;\nimpl Foo {\n    pub fn unnamed(&self) -> u8 { 1 }\n}\n",
+                ),
+                (
+                    "tests/foo.rs",
+                    "#[test]\nfn t() {\n    let f = Foo;\n    assert_eq!(f.unnamed(), 1);\n}\n",
+                ),
+            ],
+            &[("src/foo.rs", "Foo", (2, 4))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
     fn test_infrastructure_files_do_not_associate_by_path_and_get_no_line() {
         // T-S18 / REQ-T01b. The support files carry test-shaped content (a test unit with an assertion that
         // calls `make`), so only their infrastructure role keeps them from pairing with `src/pkg/helpers.py`.

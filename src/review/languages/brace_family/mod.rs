@@ -3204,7 +3204,7 @@ void g(void) {
         );
         let rust = "impl";
         let units = extract(&rust_extractor(), rust, &[1]);
-        assert_eq!(spans(&units), vec![("unnamed", UnitKind::Impl, 1, 1)]);
+        assert_eq!(spans(&units), vec![("<anonymous>", UnitKind::Impl, 1, 1)]);
     }
 
     #[test]
@@ -3817,7 +3817,7 @@ void g(void) {
                 let units = extract(&ext, &code, &every_line(&code));
                 assert_eq!(
                     spans(&units),
-                    vec![("unnamed", UnitKind::Function, 1, 3)],
+                    vec![("<anonymous>", UnitKind::Function, 1, 3)],
                     "{head}"
                 );
             }
@@ -4660,7 +4660,7 @@ int g(void) {
             vec![
                 ("v1", UnitKind::Module, 1, 5),
                 ("a::b", UnitKind::Module, 6, 10),
-                ("unnamed", UnitKind::Module, 11, 15),
+                ("<anonymous>", UnitKind::Module, 11, 15),
                 ("m", UnitKind::Module, 16, 20)
             ]
         );
