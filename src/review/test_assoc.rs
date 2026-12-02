@@ -744,7 +744,7 @@ fn identifiers_where(
 ) -> Vec<(usize, usize)> {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     let text = view.get(from..to).unwrap_or("");
-    let mut called = Vec::new();
+    let mut kept = Vec::new();
     let mut start: Option<usize> = None;
     for (at, c) in text
         .char_indices()
@@ -758,12 +758,12 @@ fn identifiers_where(
             continue;
         };
         if keep(text.get(at..).unwrap_or("")) {
-            called.push((from.saturating_add(first), from.saturating_add(at)));
+            kept.push((from.saturating_add(first), from.saturating_add(at)));
         }
     }
-    called.sort_by(|&(a, b), &(c, d)| view.get(a..b).cmp(&view.get(c..d)));
-    called.dedup_by(|&mut (a, b), &mut (c, d)| view.get(a..b) == view.get(c..d));
-    called
+    kept.sort_by(|&(a, b), &(c, d)| view.get(a..b).cmp(&view.get(c..d)));
+    kept.dedup_by(|&mut (a, b), &mut (c, d)| view.get(a..b) == view.get(c..d));
+    kept
 }
 
 /// Whether `view` calls `name` ([`called_identifiers`] over the whole view). For tests of the call

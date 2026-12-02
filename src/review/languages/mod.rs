@@ -336,10 +336,13 @@ pub trait LanguageExtractor {
     /// decorators directly above it hold `@pytest.mark.skip`, `@pytest.mark.skipif`,
     /// `@unittest.skip`, `@unittest.skipIf` or `@unittest.skipUnless`, and the whole file when a
     /// top-level `pytestmark = …` assignment holds `pytest.mark.skip` or `pytest.mark.skipif`
-    /// (alone or in a list; `xfail` is no skip). Marks are read on the code-only view and matched
-    /// as in [`Self::has_assertion`]. Every other language has no scope mark.
+    /// (alone or in a list; `xfail` is no skip). Only the first 64 lines of a `pytestmark` value
+    /// are read, a bound on untrusted text: a mark past them is ignored. Marks are read on the
+    /// code-only view and matched as in [`Self::has_assertion`]. Every other language has no scope
+    /// mark.
     ///
-    /// Meant to be computed once per file: O(F) in the file's bytes, never once per test unit.
+    /// Meant to be computed once per file: O(F·k) for the file's F bytes and the language's k skip
+    /// marks (a fixed handful), never once per test unit.
     ///
     /// # Arguments
     ///

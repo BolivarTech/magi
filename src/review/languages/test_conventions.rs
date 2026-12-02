@@ -1010,8 +1010,8 @@ impl TestLanguage {
     ///
     /// # Returns
     ///
-    /// Inclusive, 1-based line ranges; empty for every other language. O(F + c·k) for a file of F bytes with c
-    /// classes of k lines each.
+    /// Inclusive, 1-based line ranges; empty for every other language. O(F·k) for a file of F bytes and the k skip
+    /// marks of the language's table (a fixed handful): each line is read a bounded number of times.
     pub(crate) fn skipped_scopes(self, file_text: &str) -> Vec<(u32, u32)> {
         let view = code_only_view(self.lexical_rules(), file_text);
         match self {
