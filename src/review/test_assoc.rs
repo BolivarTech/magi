@@ -2272,7 +2272,7 @@ mod tests {
     }
 
     #[test]
-    fn a_common_name_counts_only_non_test_occurrences() {
+    fn a_cut_reference_does_not_block_the_path_route() {
         // T-S5 + D1: 11 production callers make `associated` common; 11 test callers alone would not.
         // [CP2-2-C19] The unit label is `associated` too (it was `run`, a leftover that named nothing in the code).
         let mut new: Vec<(String, String)> =
@@ -3751,7 +3751,7 @@ mod tests {
                 &[("src/pay.py", code), ("tests/test_pay.py", test)],
                 &[
                     ("src/pay.py", "pay", (1, 2)),
-                    ("tests/test_pay.py", "", (1, 9)),
+                    ("tests/test_pay.py", "", (1, 8)),
                 ],
             );
             a.state(&u[0])
@@ -4384,7 +4384,7 @@ mod tests {
                 ("src/a.rs".to_string(), format!("f{i}"), (line, line))
             })
             .collect();
-        changed.push(("checks/x.rs".into(), String::new(), (1, 5_003)));
+        changed.push(("checks/x.rs".into(), String::new(), (1, 5_004)));
         let refs: Vec<(&str, &str, (u32, u32))> = changed
             .iter()
             .map(|(p, l, r)| (p.as_str(), l.as_str(), *r))
