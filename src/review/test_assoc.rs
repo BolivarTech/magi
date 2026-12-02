@@ -2350,6 +2350,57 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_through_an_index_past_its_occurrence_cap_leaves_the_unit_undetermined() {
+        // [Loop3 2A L3] Eleven production callers make `pay` common (T-S25), but the index stopped recording
+        // occurrences after the first few: the common-name count saw too few callers, the test's call (listed first)
+        // associated by reference and the unit read Tested on an undercounted cut. An index past its cap cannot
+        // tell a common name from a rare one, so the reference route is cut and the unit is Undetermined (REQ-T14c,
+        // «índice que llegó a su tope»).
+        let mut new: Vec<(String, String)> = vec![
+            (
+                "checks/x.rs".into(),
+                "#[test]\nfn t() { pay(); assert!(true); }\n".into(),
+            ),
+            ("src/r.rs".into(), "pub fn pay() {}\n".into()),
+        ];
+        for i in 0..11 {
+            new.push((format!("src/c{i}.rs"), "fn f() { pay(); }\n".into()));
+        }
+        let reg = LanguageRegistry::new();
+        let index = LexicalIndex::build_with_occurrence_cap(&new, &reg, 18);
+        let recorded = index.occurrences("pay").count();
+        assert!(!index.callers_complete(), "fixture: the cap is reached");
+        assert!(
+            (2..=MAX_CALLERS_PER_NAME).contains(&recorded),
+            "fixture: the callers are undercounted ({recorded})"
+        );
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let src = MapSource::new(&refs, &[]);
+        let files: Vec<ReviewFile> = new
+            .iter()
+            .map(|(p, _)| ReviewFile {
+                path: p.clone(),
+                diff: None,
+            })
+            .collect();
+        let unit = UnitKey {
+            file: "src/r.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let a = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        assert_eq!(a.state(&unit), UnitTestState::Undetermined);
+        assert!(a.tests_of(&unit).is_empty());
+    }
+
+    #[test]
     fn eleven_test_callers_alone_do_not_make_a_name_common() {
         // [PM-P-C7] D1 itself (REQ-T04, [PM-C4]): the common-name cut counts only non-test occurrences.
         // Eleven tests call `associated`, no production code does, and nothing links them by path or import:
