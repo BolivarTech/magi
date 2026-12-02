@@ -153,6 +153,14 @@ const TEST_KEY_PREFIX: &str = "test:";
 /// The marker of an old-side companion key, as in `review_rag::companion_key`.
 const OLD_SIDE_KEY_MARKER: &str = "old:";
 
+/// The Rust keyword that introduces the implementing type of a trait impl (`impl Trait for Type`),
+/// read by [`rust_impl_self_type`].
+const RUST_IMPL_FOR_KEYWORD: &str = "for";
+
+/// Words that may precede the implementing type of a Rust trait impl and are not its name
+/// (`impl Trait for &mut Type`, `impl Trait for dyn Other`), skipped by [`rust_impl_self_type`].
+const RUST_SELF_TYPE_PREFIX_WORDS: [&str; 2] = ["mut", "dyn"];
+
 /// The openers of an attribute or decorator line read by [`MarkRuns`]: Rust `#[`, and `@` for
 /// Python decorators and Java or TypeScript annotations.
 const MARK_LINE_OPENERS: [&str; 2] = ["#[", "@"];
@@ -590,9 +598,10 @@ impl MarkRuns {
 /// The named units of one side of a file, with [`narrowest_by_line`] over them.
 type NamedUnits = (Vec<SemanticUnit>, Vec<Option<u32>>, Vec<ContainerNames>);
 
-/// The lines of a container unit of a file, its own name, and the names it answers to
-/// ([`container_names`]).
-type ContainerNames = ((u32, u32), String, Vec<String>);
+/// The lines of a container unit of a file, the type names that confirm one of its method names
+/// (U27: its own name, and for a Rust trait impl the implementing type too), and the names it
+/// answers to ([`container_names`]).
+type ContainerNames = ((u32, u32), Vec<String>, Vec<String>);
 
 /// Each container unit of `text` with its names: its own name, then the names of its methods (the
 /// functions [`LanguageExtractor::split_block`] cuts from it), each once, in that order (U25). A
@@ -602,9 +611,11 @@ type ContainerNames = ((u32, u32), String, Vec<String>);
 /// class, a Java interface), at any depth. A test reaches a container by calling its name
 /// (`Class(`) or one of its methods (`obj.decide(`, REQ-T16 c); each name is subject to the D1
 /// common-name cut like any other, and a method name counts only in a test file that also names
-/// the container on a code line (U27, [`TestFile::names`]). A C or C++ `struct` and an enum never split at their members,
-/// so they keep their own name only. O(bytes of `text`) for the extraction plus the bytes of the
-/// containers for their split.
+/// the container on a code line (U27, [`TestFile::names`]): its own name, or, for a Rust
+/// `impl Trait for Type` (named after the trait), the implementing type as well
+/// ([`rust_impl_self_type`]). A C or C++ `struct` and an enum never split at their members, so
+/// they keep their own name only. O(bytes of `text`) for the extraction plus the bytes of the
+/// containers for their split and their impl headers.
 fn container_names(
     extractor: &ExtractorKind,
     file: &str,
@@ -628,9 +639,76 @@ fn container_names(
                     names.push(name);
                 }
             }
-            ((unit.start_line, unit.end_line), unit.name.clone(), names)
+            let mut signals = vec![unit.name.clone()];
+            if unit.kind == UnitKind::Impl {
+                let view = extractor.code_only_view(&unit.content);
+                if let Some(self_type) = rust_impl_self_type(&view) {
+                    if self_type != unit.name {
+                        signals.push(self_type.to_string());
+                    }
+                }
+            }
+            ((unit.start_line, unit.end_line), signals, names)
         })
         .collect()
+}
+
+/// The implementing type of a Rust trait impl, read from the code-only view of its header (the
+/// text before its first `{`): the path after the `for` keyword at generic depth 0, without a
+/// leading `&`, lifetimes, `mut` or `dyn`, cut at its generics and reduced to its last `::`
+/// segment (`impl<'a, T> Trait for a::Wrap<'a, T>` gives `Wrap`). `None` for an inherent impl
+/// (no such `for`) or a header it cannot read. The `->` of an `Fn` bound is no closing `>`, and a
+/// higher-ranked `for<'b>` is no keyword. O(bytes of the header).
+fn rust_impl_self_type(view: &str) -> Option<&str> {
+    let header = view.split('{').next().unwrap_or("");
+    let mut depth = 0usize;
+    let mut prev = ' ';
+    let mut start = None;
+    for (at, c) in header.char_indices() {
+        match c {
+            '<' => depth = depth.saturating_add(1),
+            '>' if prev != '-' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0
+            && c == 'f'
+            && !prev.is_alphanumeric()
+            && prev != '_'
+            && header.get(at..).is_some_and(|rest| {
+                rest.strip_prefix(RUST_IMPL_FOR_KEYWORD)
+                    .and_then(|after| after.chars().next())
+                    .is_some_and(char::is_whitespace)
+            })
+        {
+            start = Some(at.saturating_add(RUST_IMPL_FOR_KEYWORD.len()));
+        }
+        prev = c;
+    }
+    let mut rest = header.get(start?..)?.trim_start();
+    loop {
+        let before = rest;
+        rest = rest.trim_start_matches('&').trim_start();
+        if rest.starts_with('\'') {
+            rest = rest.trim_start_matches(|c: char| c == '\'' || c.is_alphanumeric() || c == '_');
+            rest = rest.trim_start();
+        }
+        for word in RUST_SELF_TYPE_PREFIX_WORDS {
+            if let Some(after) = rest.strip_prefix(word) {
+                if after.starts_with(char::is_whitespace) {
+                    rest = after.trim_start();
+                }
+            }
+        }
+        if rest == before {
+            break;
+        }
+    }
+    let path_end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+        .unwrap_or(rest.len());
+    let path = rest.get(..path_end)?;
+    let name = path.rsplit("::").next().unwrap_or("");
+    (!name.is_empty()).then_some(name)
 }
 
 /// The named units of `text` ([`definition_units`]), their narrowest by line, and its container
@@ -1157,10 +1235,11 @@ struct Search<'a> {
     /// By unit, the names it answers to: one for a definition, its own name and its methods' for a
     /// container (an `impl`, a class, a trait: [`container_names`]); empty when none resolves.
     names: Vec<Vec<String>>,
-    /// By unit, the container's own name when its names come from a container (U27): its other
-    /// names are method names, which count only in a test file that names the container
-    /// ([`Search::name_counts`]); `None` for any other unit.
-    owners: Vec<Option<String>>,
+    /// By unit, the type names that confirm a method name when its names come from a container
+    /// (U27): its own name, and for a Rust trait impl the implementing type too; its other names
+    /// are method names, which count only in a test file that names one of these
+    /// ([`Search::name_counts`]). Empty for any other unit.
+    owners: Vec<Vec<String>>,
     /// By unit, whether its search could not complete.
     incomplete: Vec<bool>,
     /// By unit, its relations.
@@ -1209,7 +1288,7 @@ impl<'a> Search<'a> {
             candidates: Vec::new(),
             memo: BTreeMap::new(),
             names: vec![Vec::new(); units.len()],
-            owners: vec![None; units.len()],
+            owners: vec![Vec::new(); units.len()],
             incomplete: vec![false; units.len()],
             found: units.iter().map(|_| Vec::new()).collect(),
             seen: BTreeSet::new(),
@@ -1344,7 +1423,7 @@ impl<'a> Search<'a> {
                         containers
                             .iter()
                             .find(|(at, _, _)| *at == lines)
-                            .map(|(_, own, names)| (Some(own.clone()), names.clone()))
+                            .map(|(_, signals, names)| (signals.clone(), names.clone()))
                     };
                     if let Some(found) = names_at(unit.lines) {
                         return found;
@@ -1356,7 +1435,7 @@ impl<'a> Search<'a> {
                         .and_then(|at| units.get(at as usize))
                         .map(|u| {
                             names_at((u.start_line, u.end_line))
-                                .unwrap_or_else(|| (None, vec![u.name.clone()]))
+                                .unwrap_or_else(|| (Vec::new(), vec![u.name.clone()]))
                         })
                         .unwrap_or_default()
                 })
@@ -1760,12 +1839,15 @@ impl<'a> Search<'a> {
 
     /// Whether a call of `name` in `file` may associate unit `unit` (U27): always for a unit's
     /// only name or a container's own name; for a container's method name only when `file` also
-    /// names the container on a code line ([`TestFile::names`]), so a generic method name
-    /// (`.get(`) in an unrelated test file associates no class. O(log k) for the file's k
-    /// identifiers.
+    /// names the container on a code line ([`TestFile::names`]), by its own name or, for a Rust
+    /// trait impl, by its implementing type, so a generic method name (`.get(`) in an unrelated
+    /// test file associates no class. O(s·log k) for the unit's s confirming names (one or two)
+    /// and the file's k identifiers.
     fn name_counts(&self, unit: usize, name: &str, file: &TestFile) -> bool {
         match self.owners.get(unit) {
-            Some(Some(own)) if own != name => file.names(own),
+            Some(signals) if !signals.is_empty() && !signals.iter().any(|s| s == name) => {
+                signals.iter().any(|s| file.names(s))
+            }
             _ => true,
         }
     }
