@@ -1648,6 +1648,12 @@ mod tests {
             ("// @Disabled\nclass PayTest {\n    @Test\n    void pays() { assertEquals(2, pay(1)); }\n}\n", 4, false),
             // A class that ended before the test does not cover it.
             ("@Disabled\nclass Old {\n}\nclass PayTest {\n    @Test\n    void pays() { assertEquals(2, pay(1)); }\n}\n", 6, false),
+            // [Loop3 2B L12] Annotation arguments over several lines keep the run; a mark covers only the declaration
+            // that follows it on the same line.
+            ("@Disabled(\n    \"reason\"\n)\nclass PayTest {\n    @Test\n    void pays() { assertEquals(2, pay(1)); }\n}\n", 6, true),
+            ("@Disabled class A { } class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 1, true),
+            ("@Disabled class A { } class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 3, false),
+            ("@Disabled class A { } @Disabled class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 3, true),
         ] {
             assert_eq!(covered(java.skipped_scopes(text), line), skipped, "java line {line}: {text}");
             // [CP2-13-C5] Review Focus 2: CRLF gives the same ranges.
