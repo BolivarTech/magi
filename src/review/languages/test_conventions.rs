@@ -2995,12 +2995,15 @@ fn c_imports(view: &str, text: &str) -> Vec<String> {
     out.into_vec()
 }
 
-/// Whether `prefix` is a C preprocessor [`C_INCLUDE_DIRECTIVE`] directive, blanks allowed after the `#`. O(n).
+/// Whether `prefix`, the text of a line before its first `"`, is a C preprocessor [`C_INCLUDE_DIRECTIVE`]
+/// directive: blanks allowed after the `#`, and only blanks between the directive's name and the quote, so a longer
+/// directive (`#include_next`) is another one. O(n).
 fn is_include_directive(prefix: &str) -> bool {
     prefix
         .trim_start()
         .strip_prefix('#')
-        .is_some_and(|after| after.trim_start().starts_with(C_INCLUDE_DIRECTIVE))
+        .and_then(|after| after.trim_start().strip_prefix(C_INCLUDE_DIRECTIVE))
+        .is_some_and(|rest| rest.chars().all(char::is_whitespace))
 }
 
 /// `path` with the extension of its last segment stripped (`a/b.h` gives `a/b`; a dot in a directory name is
