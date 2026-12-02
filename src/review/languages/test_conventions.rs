@@ -1876,7 +1876,8 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let runs = annotation_runs(&lines);
     let mut scopes = Vec::new();
     for (i, &(start, line)) in lines.iter().enumerate() {
-        let mut line_mark_end: Option<Option<usize>> = None;
+        let mut line_mark_ends: Option<Vec<usize>> = None;
+        let mut previous_end = 0usize;
         for (rel, _) in line.match_indices(JAVA_CLASS_KEYWORD) {
             let before = line.get(..rel).unwrap_or("");
             let after = line
@@ -1895,11 +1896,15 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
             }
             let (above, run_marked) = runs.get(i).copied().unwrap_or((0, false));
             let first = i.saturating_sub(above);
-            // A mark before the keyword lies wholly before it: the line's first mark ends at or before `rel`
-            // (computed once per line, so many declarations on one line never reread it).
-            let mark_end =
-                *line_mark_end.get_or_insert_with(|| first_mark_end(line, JAVA_SKIP_MARKS));
-            let marked = run_marked || mark_end.is_some_and(|end| end <= rel);
+            // A mark before the keyword lies wholly before it, and after the previous declaration of the line (a
+            // mark covers the declaration that follows it); the annotation lines above cover the line's first
+            // declaration only. The line's marks are computed once, so many declarations on one line never reread it.
+            let mark_ends = line_mark_ends.get_or_insert_with(|| mark_ends(line, JAVA_SKIP_MARKS));
+            let marked = (previous_end == 0 && run_marked)
+                || mark_ends
+                    .iter()
+                    .any(|&end| end > previous_end && end <= rel);
+            previous_end = rel.saturating_add(JAVA_CLASS_KEYWORD.len());
             if !marked {
                 continue;
             }
@@ -1959,41 +1964,66 @@ impl BraceBlocks {
     }
 }
 
-/// For each line of `lines`, how many lines directly above it start with `@` (Java annotations, counted upwards to
-/// the first line that does not), and whether one of them holds a [`JAVA_SKIP_MARKS`] mark. One pass, so a long run
-/// of annotation lines is never recounted per declaration. O(F·k) for the k marks.
+/// For each line of `lines`, how many lines directly above it belong to an annotation run (counted upwards to the
+/// first line that does not), and whether one of them holds a [`JAVA_SKIP_MARKS`] mark. A line starting with `@`
+/// opens an annotation; while its parentheses stay open the following lines are its arguments and keep the run
+/// (`@Disabled(\n  "reason")`), for at most [`MAX_PYTESTMARK_VALUE_LINES`] lines, so an unclosed `(` never swallows the
+/// file. One pass, so a long run of annotation lines is never recounted per declaration. O(F·k) for the k marks.
 fn annotation_runs(lines: &[(usize, &str)]) -> Vec<(usize, bool)> {
     let mut runs = Vec::with_capacity(lines.len());
     let mut run = (0usize, false);
+    let mut depth = 0i32;
+    let mut open_lines = 0usize;
     for &(_, line) in lines {
         runs.push(run);
-        run = if line.trim_start().starts_with('@') {
-            (
+        let continues = depth > 0 && open_lines < MAX_PYTESTMARK_VALUE_LINES;
+        if continues || line.trim_start().starts_with('@') {
+            if !continues {
+                depth = 0;
+                open_lines = 0;
+            }
+            for ch in line.chars() {
+                match ch {
+                    '(' => depth = depth.saturating_add(1),
+                    ')' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            open_lines = if depth > 0 {
+                open_lines.saturating_add(1)
+            } else {
+                0
+            };
+            run = (
                 run.0.saturating_add(1),
                 run.1 || has_any_mark(line, JAVA_SKIP_MARKS, true),
-            )
+            );
         } else {
-            (0, false)
-        };
+            depth = 0;
+            open_lines = 0;
+            run = (0, false);
+        }
     }
     runs
 }
 
-/// The byte offset just past the earliest-ending match of any mark of `marks` in `view` ([`mark_matches`]'s rule,
-/// a word required after it), or `None` when none matches. O(n·k) for k marks.
-fn first_mark_end(view: &str, marks: &[&str]) -> Option<usize> {
-    marks
+/// The byte offsets just past every match of any mark of `marks` in `view` ([`mark_matches`]'s rule, a word required
+/// after it), ascending. O(n·k) for k marks.
+fn mark_ends(view: &str, marks: &[&str]) -> Vec<usize> {
+    let mut ends: Vec<usize> = marks
         .iter()
-        .filter_map(|mark| {
+        .flat_map(|mark| {
             view.match_indices(mark)
                 .map(|(idx, _)| idx)
-                .find(|&idx| {
+                .filter(|&idx| {
                     before_boundary(view, idx)
                         && is_word_boundary_after(view, idx.saturating_add(mark.len()))
                 })
                 .map(|idx| idx.saturating_add(mark.len()))
         })
-        .min()
+        .collect();
+    ends.sort_unstable();
+    ends
 }
 
 /// Python skipped scopes (REQ-T16d): the whole file when a top-level `pytestmark` skips ([`pytestmark_skips`]);
