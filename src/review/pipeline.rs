@@ -215,7 +215,7 @@ const NOTE_LINE_MAX_BYTES: usize = 2 * (MAX_NOTE_FIELD_BYTES + LABEL_CUT_MARK.le
 /// of its parts. 581 tokens. Taken off the planner's limit once per batch, as [`CONTEXT_HEADING`]
 /// is, only when the review can write a note at all ([`notes_reserved`]); a batch the planner had
 /// to plan without it carries no note ([`carries_notes`]).
-const NOTES_RESERVE_TOKENS: usize = (NOTES_OPEN.len()
+pub const NOTES_RESERVE_TOKENS: usize = (NOTES_OPEN.len()
     + MAX_NOTES_PER_BATCH * NOTE_LINE_MAX_BYTES
     + widest_note_text(&[NOTES_LEFT_OUT_SUMMARY])
     + 1)

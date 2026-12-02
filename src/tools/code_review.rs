@@ -6328,7 +6328,7 @@ mod tests {
         // are charged at planning. Mutation (no test companions) → they are trimmed and the left-out line appears.
         let limit = runner_limit(&pool());
         // [CP2-5-C1] Sized for both limits it meets: T5's (the whole planner limit) and, from T6 on, the effective
-        // one of a diff review (minus NOTES_RESERVE_TOKENS, ~14 %, which [CP2-4-C5] routes into the companion cut).
+        // one of a diff review (minus NOTES_RESERVE_TOKENS, 581 tokens or ~3.6 %, which [CP2-4-C5] routes into the companion cut).
         // With 50 the function and its two tests weighed ~94 %, so T6 cut the second test. 35 gives ~43 % + 2 × ~16.5 %
         // (≈ 79 % with headers) — under ~86 % — and the ~30 % filler still opens the next batch only when the tests
         // are reserved. The dry run measures both limits.
@@ -6345,13 +6345,13 @@ mod tests {
         let tests = format!(
             "from app import parse\n\ndef test_a():\n    assert parse() is None\n{pad}\ndef test_b():\n    assert parse() is None\n{pad}"
         );
-        // [RD6-D2] Measured (sixth dry run, prototype of T3–T6, planner limit 16 268, T6 reserve 2 349): the function
+        // [RD6-D2] Measured (sixth dry run, prototype of T3–T6, planner limit 16 268; the reserve was 2 349 then, 581 now): the function
         // weighs 42.7 % of the planner limit and each test 11.5 % (their companion cost has no line numbers), not
         // 16.5 %. With a filler of 25 (30.5 %) function + filler took 73.3 % and both unreserved tests still fitted as
         // optional context, so mutation (a) stayed green at T5's limit. 32 (39.0 %): reserved, function + tests take
-        // 65.7 % (76.7 % of T6's effective limit) and the filler opens the next batch; under (a) function + filler take
-        // 81.7 % (95.5 % after T6) and the tests no longer fit, red at both limits. It holds for a reserve up to
-        // ~2 970 tokens (the filler must still join the function under (a)).
+        // 65.7 % (68.2 % of the effective limit) and the filler opens the next batch; under (a) function + filler take
+        // 81.7 % (84.7 % of the effective limit) and the tests no longer fit, red at both limits. It holds for a reserve up to
+        // ~2 970 tokens (the filler must still join the function under (a)); the 581 now is well inside.
         let filler = python_function("filler", lines_for(limit, 32));
         let (_t, ws) = two_commits(
             &[
@@ -7562,25 +7562,53 @@ mod tests {
     #[tokio::test]
     async fn a_whole_file_review_is_packed_without_the_notes_reserve() {
         // [CP2-2-C25] U-b, wiring half: `plan_limit` is what the File mode plans with. A file of two functions that
-        // fill one batch to within the reserve of its limit (~97 %; the dry run measures the size, PM-P-3) is one
-        // batch; taking the reserve off in this mode too would split it. Passes in Red by design (declared): in Red
-        // no reserve is taken off anywhere; its red is mutation (q), which the dry run confirms on this fixture.
-        let limit = runner_limit(&pool());
-        // [RD3-D5] Measured in the third dry run: two `lines_for(limit, 48)` functions render at ~117 % (lines_for
-        // targets the unit cost; the whole file is rendered with line numbers), so they were two batches with or
-        // without the reserve and the test failed in Red. The file is one batch up to `lines_for(limit, 41)` each and
-        // two from 36 on when the reserve (~14 % of the limit) is taken off: 39 sits in the middle of that window.
+        // fills one batch to within the reserve of its limit is one batch; taking the reserve off in this mode too
+        // would split it. Passes in Red by design (declared): in Red no reserve is taken off anywhere; its red is
+        // mutation (q).
+        // [Loop1 W-R1] The reserve is `NOTES_RESERVE_TOKENS` (581 tokens, ~3.6 % of the limit), so a fixed
+        // percentage no longer lands inside the window `(limit - reserve, limit]`. The window of the runner is
+        // bisected instead: at the smallest one that plans the file as one batch, the file costs more than the
+        // limit one window token lower, which is within one reserve of this limit (asserted below).
         let text = format!(
             "{}{}",
-            python_function("fa", lines_for(limit, 39)),
-            python_function("fb", lines_for(limit, 39))
+            python_function("fa", 200),
+            python_function("fb", 200)
         );
         let (_t, ws) = two_commits(
             &[("src/app.py", &text)],
             &[("src/app.py", Some(&text.replacen("= 0", "= 1", 1)))],
         );
+        let window = |w: usize| vec![("m".to_string(), Some(w))];
+        let one_batch = |w: usize| {
+            production_runner_with(&ws, Arc::new(RecordingConsult::default()), window(w))
+                .plan(&ReviewInput::File("src/app.py".into()))
+                .is_ok_and(|p| p.batches() == 1)
+        };
+        let (mut lo, mut hi) = (1_000usize, 400_000usize);
+        assert!(
+            !one_batch(lo) && one_batch(hi),
+            "fixture: the search brackets the window"
+        );
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if one_batch(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let limit = runner_limit(&window(hi));
+        let below = runner_limit(&window(hi - 1));
+        assert!(
+            limit - below < magi_rs::review::pipeline::NOTES_RESERVE_TOKENS,
+            "fixture: one window token moves the limit by less than the reserve ({below} -> {limit})"
+        );
+        assert!(
+            !one_batch(hi - 1),
+            "fixture: the file costs more than {below} tokens, so more than the limit {limit} less the reserve"
+        );
         let (run, prompts) =
-            review_recording(&ws, ReviewInput::File("src/app.py".into()), pool()).await;
+            review_recording(&ws, ReviewInput::File("src/app.py".into()), window(hi)).await;
         assert!(
             !matches!(run, Err(ReviewError::TooLargeForBatch { .. })),
             "{:?}",
