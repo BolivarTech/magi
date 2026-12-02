@@ -964,7 +964,7 @@ impl TestLanguage {
     /// # Examples
     ///
     /// ```text
-    /// TestLanguage::Python.imported_modules("import os\nfrom pkg.audit import run\n")  // ["pkg/audit"]
+    /// TestLanguage::Python.imported_modules("import os\nfrom pkg.audit import run\n")  // ["pkg/audit", "pkg/audit/run"]
     /// TestLanguage::Cpp.imported_modules("#include <vector>\n#include \"my_lib.h\"\n") // ["my_lib"]
     /// ```
     pub(crate) fn imported_modules(self, text: &str) -> Vec<String> {
@@ -2190,9 +2190,11 @@ fn unwrap_group(s: &str) -> &str {
     t.get(1..t.len().saturating_sub(1)).unwrap_or("")
 }
 
-/// Python imports (REQ-T02b, T02c): `import a.b, c` gives `a/b` and `c`; `from a.b import x` gives `a/b`;
-/// `from . import x` gives `./x`; `from ..a import x` gives `../a`. An absolute import whose first segment is a
-/// standard-library module ([`PYTHON_STDLIB_MODULES`]) is dropped.
+/// Python imports (REQ-T02b, T02c): `import a.b, c` gives `a/b` and `c`; `from a.b import x, y as z` gives
+/// `a/b`, `a/b/x` and `a/b/y` (each name may be a module of the package; one that is a symbol falls back to `a/b`
+/// through the association's suffix search), `from a import *` gives `a` alone; `from . import x` gives `./x`;
+/// `from ..a import x` gives `../a`. A parenthesized name list may span lines. An absolute import whose first
+/// segment is a standard-library module ([`PYTHON_STDLIB_MODULES`]) is dropped.
 ///
 /// # Arguments
 ///
@@ -2204,7 +2206,8 @@ fn unwrap_group(s: &str) -> &str {
 /// expected for L bytes ([`UniqueStrings`]).
 fn python_imports(view: &str) -> Vec<String> {
     let mut out = UniqueStrings::new();
-    for line in view.lines() {
+    let mut lines = view.lines();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix(PYTHON_IMPORT_PREFIX) {
             for token in parse_comma_list(rest, 0) {
@@ -2224,21 +2227,23 @@ fn python_imports(view: &str) -> Vec<String> {
             let Some(names_rest) = after.trim_start().strip_prefix(PYTHON_IMPORT_PREFIX) else {
                 continue;
             };
+            let names = python_from_names(names_rest, &mut lines);
             let dots = module_token.chars().take_while(|&c| c == '.').count();
             let rest_module = module_token.get(dots..).unwrap_or("");
             if dots == 0 {
                 let module = rest_module.replace('.', "/");
                 if !module.is_empty() && !is_python_stdlib_first(&module) {
+                    let submodules: Vec<String> = python_imported_names(&names)
+                        .map(|name| format!("{module}/{name}"))
+                        .collect();
                     out.push(module);
+                    for submodule in submodules {
+                        out.push(submodule);
+                    }
                 }
             } else if rest_module.is_empty() {
-                for token in parse_comma_list(names_rest, 0) {
-                    let name = token.split_whitespace().next().unwrap_or("");
-                    if name.is_empty() {
-                        continue;
-                    }
-                    let module = format!("{}{}", relative_prefix(dots), name.replace('.', "/"));
-                    out.push(module);
+                for name in python_imported_names(&names) {
+                    out.push(format!("{}{}", relative_prefix(dots), name));
                 }
             } else {
                 let module = format!("{}{}", relative_prefix(dots), rest_module.replace('.', "/"));
@@ -2247,6 +2252,34 @@ fn python_imports(view: &str) -> Vec<String> {
         }
     }
     out.into_vec()
+}
+
+/// The name list of a `from … import` whose text after `import` on its line is `first`: `first` itself, or,
+/// when it opens a parenthesized list it does not close, `first` joined with the following lines of `lines` up
+/// to and including the one that closes it (or the end of the text). The lines joined are consumed, so each
+/// line of the file is read once. O(bytes of the list).
+fn python_from_names(first: &str, lines: &mut std::str::Lines<'_>) -> String {
+    let mut names = first.to_string();
+    if !first.trim_start().starts_with('(') || first.contains(')') {
+        return names;
+    }
+    for next in lines.by_ref() {
+        names.push(' ');
+        names.push_str(next);
+        if next.contains(')') {
+            break;
+        }
+    }
+    names
+}
+
+/// The names a `from … import` list binds: the first word of each top-level entry (an `as` alias is dropped),
+/// kept only when it is an identifier, so `*` and stray punctuation name nothing. O(bytes of the list).
+fn python_imported_names(names: &str) -> impl Iterator<Item = &str> {
+    parse_comma_list(names, 0).into_iter().filter_map(|token| {
+        let name = token.split_whitespace().next()?;
+        name.chars().all(is_ident_char).then_some(name)
+    })
 }
 
 /// Whether the first segment of `module` is in [`PYTHON_STDLIB_MODULES`]. O(s) for the table's s names.
