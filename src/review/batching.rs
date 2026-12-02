@@ -1398,7 +1398,9 @@ impl Fit<'_> {
 /// The items of a file reviewed whole: none when empty, the whole file when it fits in an empty
 /// batch with its header and its companion (`fit`), otherwise its non-blank units, a block unit
 /// that does not fit alone with its companion split one level down by
-/// [`LanguageExtractor::split_block`].
+/// [`LanguageExtractor::split_block`]. A file that cannot be split (no extractor, or no non-blank
+/// unit) stays whole when it fits the relaxed alone limit, and is too large against that limit
+/// otherwise.
 ///
 /// The companion closure is asked here and again by the packer for the same item, so it must
 /// give one key the same token count every time it is asked.
@@ -1433,22 +1435,21 @@ fn whole_file_items(
     if alone <= fit.limit_tokens {
         return Ok(vec![whole]);
     }
-    let too_large = || ReviewError::TooLargeForBatch {
-        what: whole.describe(),
-        tokens: alone,
-        limit: fit.limit_tokens,
-    };
-    // MAGI Loop 2 L3: a file with no extractor cannot be split, so it is one item that the packer
-    // places alone under the relaxed limit; only past that limit is it too large.
-    let Some(extractor) = registry.get(path) else {
+    // MAGI Loop 2 L3: a file that cannot be split (no extractor, or, Loop3 2A L4, no non-blank
+    // unit) is one item that the packer places alone under the relaxed limit; only past that
+    // limit is it too large.
+    let unsplit = |whole: BatchItem| -> Result<Vec<BatchItem>, ReviewError> {
         if alone <= fit.alone_limit {
             return Ok(vec![whole]);
         }
-        return Err(ReviewError::TooLargeForBatch {
+        Err(ReviewError::TooLargeForBatch {
             what: whole.describe(),
             tokens: alone,
             limit: fit.alone_limit,
-        });
+        })
+    };
+    let Some(extractor) = registry.get(path) else {
+        return unsplit(whole);
     };
     let unit_item = |u: SemanticUnit| BatchItem::Unit {
         file: path.to_string(),
@@ -1478,7 +1479,7 @@ fn whole_file_items(
         );
     }
     if units.is_empty() {
-        return Err(too_large());
+        return unsplit(whole);
     }
     Ok(units)
 }
