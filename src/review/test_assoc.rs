@@ -4203,6 +4203,28 @@ mod tests {
     }
 
     #[test]
+    fn a_turbofish_holding_an_array_or_a_const_block_is_a_call() {
+        // [Loop2 L10] A `;` inside `[u8; 4]` or the braces of a const generic argument are no statement end or
+        // block: stopping there read the call as none and left the unit untested, a false REQ-T14 line.
+        assert!(
+            calls("let x = parse::<[u8; 4]>(x);", "parse"),
+            "an array type"
+        );
+        assert!(calls("let x = f::<{ 3 }>();", "f"), "a const block");
+        assert!(
+            calls("let x = f::<Vec<[u8; 4]>, { N + 1 }>();", "f"),
+            "nested generics, an array and a const block"
+        );
+        assert!(calls("let x = f::<[[u8; 2]; 3]>();", "f"), "nested arrays");
+        // Malformed or unterminated: still no call, still bounded.
+        assert!(!calls("parse::<[u8; 4>(x)", "parse"), "an unclosed `[`");
+        assert!(!calls("parse::<u32]>(x)", "parse"), "a stray `]`");
+        assert!(!calls("parse::<{ 3 >(x)", "parse"), "an unclosed `{{`");
+        let long = format!("parse::<[{}]>(x)", "u8; ".repeat(1024));
+        assert!(!calls(&long, "parse"), "past the bound inside brackets");
+    }
+
+    #[test]
     fn thousands_of_unclosed_turbofish_finish_and_do_not_associate() {
         // Security: an adversarial test body with thousands of `parse::<` never closed. Unbounded, each
         // occurrence scanned to the end of the unit (quadratic); bounded, it ends at its line.
