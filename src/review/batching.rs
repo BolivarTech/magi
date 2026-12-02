@@ -797,7 +797,8 @@ pub fn plan_batches_with(
 /// [`plan_batches_with`].
 ///
 /// O(n log n) in items plus O(bytes) for rendering and the egress scan; each item's anchor lookup
-/// costs O(log t + k) and the unit-to-item rule scans the items of one file.
+/// costs O(log t + k), the unit-to-item rule scans the items of one file, and the move check costs
+/// O(k · (g + c)) per anchor with k candidates, groups of g items and c companions (`group_order`).
 ///
 /// # Arguments
 ///
@@ -1192,7 +1193,13 @@ fn unit_item(
 
 /// The order the packer receives the items in, as groups of positions in `slots`: each anchor item
 /// followed by the changed test items moved to it, every other item alone, in range order. With no
-/// anchor, one group per item in range order (REQ-T06b). O(n log n) in items.
+/// anchor, one group per item in range order (REQ-T06b).
+///
+/// O(n log n) in items for the lookups and the sort, plus the move check: for each candidate test
+/// item of an anchor, the trial group (the anchor, the tests already moved to it and the candidate)
+/// is rebuilt and charged again, O(g + c) for a group of g items and c companions, so one anchor
+/// with k candidates costs O(k · (g + c)). A group only grows while it fits an empty batch, so g is
+/// bounded by the batch limit, not by the range.
 fn group_order(slots: &[Slot], tests: &TestAssociation, limit: usize) -> Vec<Vec<usize>> {
     let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, slot) in slots.iter().enumerate() {
