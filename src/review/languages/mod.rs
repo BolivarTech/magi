@@ -2630,6 +2630,31 @@ mod tests {
     }
 
     #[test]
+    fn python_imports_accept_any_whitespace_and_semicolon_separated_statements() {
+        // [Loop4 3A L8] `import\tpkg.audit` was skipped, and `import os; import pkg.audit` read `os;` and lost the
+        // second statement.
+        let reg = LanguageRegistry::new();
+        let im = |t: &str| reg.get("t.py").expect("known").imported_modules(t);
+        assert_eq!(im("import\tpkg.audit\n"), vec!["pkg/audit".to_string()]);
+        assert_eq!(im("import  pkg.audit\n"), vec!["pkg/audit".to_string()]);
+        assert_eq!(
+            im("import os; import pkg.audit\n"),
+            vec!["pkg/audit".to_string()]
+        );
+        assert_eq!(im("import pkg.audit;\n"), vec!["pkg/audit".to_string()]);
+        assert_eq!(
+            im("x = 1; from pkg.audit import check\n"),
+            vec!["pkg/audit".to_string(), "pkg/audit/check".to_string()]
+        );
+        assert_eq!(
+            im("from\tpkg.audit\timport\tcheck\n"),
+            vec!["pkg/audit".to_string(), "pkg/audit/check".to_string()]
+        );
+        // A name that only starts like the keyword is no import.
+        assert!(im("importer = 1\nfromage = 2\n").is_empty());
+    }
+
+    #[test]
     fn java_method_annotations_are_read_in_the_header_only() {
         // [Loop4 3A L7] `@Test`, `@Disabled` and `@Ignore` of a method count before its signature, not anywhere in
         // its body: an annotated method of an anonymous class inside a helper made the helper a test (or skipped).
