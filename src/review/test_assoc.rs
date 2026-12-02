@@ -953,7 +953,8 @@ struct TestUnit {
     called: Vec<(usize, usize)>,
 }
 
-/// A named top-level unit of a range file, for the common-name count.
+/// A named top-level unit of a range file, with its pieces, for the common-name count and the
+/// REQ-T03 whole-file clause.
 struct Span {
     /// Its first and last line.
     lines: (u32, u32),
@@ -984,6 +985,19 @@ impl Span {
             name: unit.name.clone(),
             test,
             pieces,
+        }
+    }
+
+    /// Appends to `out` the names of every non-test span of `spans` at any depth: top-level units
+    /// and their pieces (methods and associated functions of an impl or a class), so a call such as
+    /// `Cfg::new()` counts as a reference to the file (REQ-T03 second clause). Test spans and their
+    /// pieces are skipped. O(spans), depth at most [`MAX_DEFINITION_DEPTH`].
+    fn names<'a>(spans: &'a [Span], out: &mut Vec<&'a str>) {
+        for span in spans.iter().filter(|s| !s.test) {
+            if !span.name.is_empty() {
+                out.push(span.name.as_str());
+            }
+            Self::names(&span.pieces, out);
         }
     }
 
@@ -1548,7 +1562,8 @@ impl<'a> Search<'a> {
     }
 
     /// Associates the test units of `file` (at `origin`) with the units of `code` on `old_side`
-    /// that they call; with `whole_file`, a test unit that calls none of `code`'s named units
+    /// that they call; with `whole_file`, a test unit that calls none of `code`'s named units (at any
+    /// depth: methods and associated functions included, [`Span::names`])
     /// associates with all of them (REQ-T03). `false` once the relation cap is reached.
     fn pair(&mut self, origin: usize, code: &str, old_side: bool, whole_file: bool) -> bool {
         let units = self.units_of(code, old_side);
@@ -1560,11 +1575,9 @@ impl<'a> Search<'a> {
                 .get(code)
                 .and_then(|&p| self.range.get(p))
                 .map(|r| {
-                    r.spans
-                        .iter()
-                        .filter(|s| !s.test)
-                        .map(|s| s.name.as_str())
-                        .collect()
+                    let mut names = Vec::new();
+                    Span::names(&r.spans, &mut names);
+                    names
                 })
                 .unwrap_or_default()
         } else {
