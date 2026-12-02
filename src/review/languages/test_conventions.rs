@@ -598,6 +598,13 @@ const RUST_MOD_KEYWORD: &str = "mod";
 /// crate root.
 const RUST_CRATE_PREFIX: &str = "crate/";
 
+/// The prefix that marks a Rust module as relative to the importing file's own folder: a `mod name;` declaration
+/// and a `use crate::…` path. Imports are paired only for a test file, where `crate` is the test crate itself (an
+/// integration test under `tests/` is its own crate), so both name modules beside that file (`tests/name.rs` or
+/// `tests/name/mod.rs`), never a same-named module elsewhere in the repository. Same form as a JS/TS or Python
+/// relative import.
+const RUST_RELATIVE_PREFIX: &str = "./";
+
 /// The `self` segment of a Rust `use` group (`use a::{self, b}`): it imports the group's own path.
 const RUST_SELF_SEGMENT: &str = "self";
 
@@ -2289,7 +2296,8 @@ fn next_word(view: &str, from: usize) -> Option<(usize, &str)> {
 ///
 /// # Returns
 ///
-/// The module paths, `/`-separated and without a leading `crate`, in text order, without duplicates. The text is
+/// The module paths, `/`-separated, in text order, without duplicates. A `mod name;` and a path under `crate` are
+/// relative to the file ([`RUST_RELATIVE_PREFIX`]); any other `use` path is not. The text is
 /// read word by word once and the `;`, line break and `{` searches never reread it ([`NextChar`]): O(n), plus each
 /// statement's expansion ([`expand_use_groups`]) and O(L) expected per module of L bytes kept
 /// ([`UniqueStrings`]).
@@ -2324,7 +2332,7 @@ fn rust_imports(view: &str) -> Vec<String> {
                         .next()
                         .and_then(|t| t.strip_suffix(';'));
                     if let Some(name) = declared {
-                        out.push(name.to_string());
+                        out.push(format!("{RUST_RELATIVE_PREFIX}{name}"));
                         pos = end_abs.saturating_add(1);
                     }
                 }
@@ -2426,13 +2434,17 @@ fn expand_use_groups(prefix: &str, path: &str, depth: usize, out: &mut UniqueStr
     }
 }
 
-/// Pushes a Rust module path into `out`, dropping a leading [`RUST_CRATE_PREFIX`] and skipping a path that is empty
-/// or starts with a [`RUST_SKIP_SEGMENTS`] segment. O(n) expected ([`UniqueStrings`]).
+/// Pushes a Rust module path into `out`, skipping a path that is empty or starts with a [`RUST_SKIP_SEGMENTS`]
+/// segment. A leading [`RUST_CRATE_PREFIX`] is replaced by [`RUST_RELATIVE_PREFIX`]: the path is relative to the
+/// importing file. O(n) expected ([`UniqueStrings`]).
 fn push_rust_module(out: &mut UniqueStrings, full: &str) {
     if full.is_empty() {
         return;
     }
-    let without_crate = full.strip_prefix(RUST_CRATE_PREFIX).unwrap_or(full);
+    let (without_crate, in_test_crate) = match full.strip_prefix(RUST_CRATE_PREFIX) {
+        Some(rest) => (rest, true),
+        None => (full, false),
+    };
     if without_crate.is_empty() {
         return;
     }
@@ -2440,7 +2452,11 @@ fn push_rust_module(out: &mut UniqueStrings, full: &str) {
     if RUST_SKIP_SEGMENTS.contains(&first) {
         return;
     }
-    out.push(without_crate.to_string());
+    if in_test_crate {
+        out.push(format!("{RUST_RELATIVE_PREFIX}{without_crate}"));
+    } else {
+        out.push(without_crate.to_string());
+    }
 }
 
 /// The deepest nesting of import groups expanded: Rust `use` brace groups and Python parenthesized import lists. A
