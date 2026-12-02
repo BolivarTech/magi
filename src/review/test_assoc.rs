@@ -407,6 +407,18 @@ impl TestAssociation {
             .collect()
     }
 
+    /// Whether `test` is a changed new-side test whose [`Self::anchor_of`] is one of `units` (the
+    /// changed units of one item, [`Self::units_placed_on`]): such a test is grouped with that item
+    /// and reviewed as code with it, so no unit of the item reserves it as a companion (REQ-T06,
+    /// T10e). O(log t + k + |units|).
+    pub fn anchored_in(&self, test: &AssociatedTest, units: &[&UnitKey]) -> bool {
+        test.changed
+            && !test.old_side
+            && self
+                .anchor_of(&test.file, test.lines)
+                .is_some_and(|anchor| units.contains(&anchor))
+    }
+
     /// The one per-batch selection of tests (REQ-T10, T10b, T12): the only place
     /// [`MAX_TESTS_TOTAL`] and the REQ-T10b batch order are applied, shared by the planner (through
     /// `reserved`), the pre-check and the delivery.

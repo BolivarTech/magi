@@ -997,7 +997,9 @@ impl<'a> StoreRag<'a> {
     /// of the changed units `item` is the item of ([`TestAssociation::units_placed_on`], the
     /// unit-to-item rule over `changed_units`, never the containing units): for each such unit, in
     /// order, its [`TestAssociation::reserved_tests`], each at the escaped cost of its text
-    /// (`test_cost`), a test shared by two units of the item once. The tests stop at
+    /// (`test_cost`), a test shared by two units of the item once, and never a changed test
+    /// anchored to any unit of the item ([`TestAssociation::anchored_in`]: it travels with the
+    /// item as code). The tests stop at
     /// the first one that would make the item, alone in an empty batch, pass the planner's limit
     /// (`alone_tokens`, the planner's own rule): that test and every later one stay optional
     /// context. Pure over the review's content: the planner, the pre-check and the delivery all ask
@@ -1024,9 +1026,15 @@ impl<'a> StoreRag<'a> {
             .collect();
         let mut tests: Vec<&'a AssociatedTest> = Vec::new();
         if let Some(selection) = self.tests {
-            'cut: for key in selection.tests.units_placed_on(item) {
+            let placed = selection.tests.units_placed_on(item);
+            'cut: for key in &placed {
                 for test in selection.tests.reserved_tests(key) {
                     if companions.iter().any(|(k, _)| *k == test.companion_key) {
+                        continue;
+                    }
+                    // MAGI Loop 2 L1: a changed test anchored to any unit of this item travels
+                    // with the item as code, never also as its companion (REQ-T06).
+                    if selection.tests.anchored_in(test, &placed) {
                         continue;
                     }
                     let Some(cost) = self.test_cost(test)? else {
