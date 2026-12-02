@@ -2709,6 +2709,25 @@ void a() {
             .has_assertion("def test_a():\n    café = 1\n    assert a()\n"));
     }
 
+    #[test]
+    fn should_panic_is_an_assertion_only_as_a_whole_attribute() {
+        // [Loop2 L12] `#[should_panic` matched as a prefix, so `#[should_panic_on_ci]`, another attribute, counted
+        // as an assertion.
+        let ex = LanguageRegistry::new();
+        let ex = ex.get("a.rs").expect("known");
+        for (attribute, asserts) in [
+            ("#[should_panic]", true),
+            ("#[should_panic(expected = \"x\")]", true),
+            ("#[should_panic ]", true),
+            ("#[should_panic (expected = \"x\")]", true),
+            ("#[should_panic_on_ci]", false),
+            ("#[should_panicky]", false),
+        ] {
+            let text = format!("#[test]\n{attribute}\nfn t() {{\n    a();\n}}\n");
+            assert_eq!(ex.has_assertion(&text), asserts, "{attribute}");
+        }
+    }
+
     /// Nesting depth far past any bound on import groups: an unbounded recursion overflows the small stack below.
     const HOSTILE_IMPORT_DEPTH: usize = 100_000;
     /// A deliberately small stack: a bounded expansion fits, one frame per nesting level does not.
