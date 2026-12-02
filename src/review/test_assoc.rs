@@ -624,7 +624,9 @@ type ContainerNames = ((u32, u32), Vec<String>, Vec<String>);
 /// `impl Trait for Type` (named after the trait), the implementing type as well
 /// ([`rust_impl_self_type`]). A C or C++ `struct` and an enum never split at their members, so
 /// they keep their own name only. O(bytes of `text`) for the extraction plus the bytes of the
-/// containers for their split and their impl headers.
+/// containers for their split and their impl headers, and O(k log k) name comparisons for a
+/// container of k methods (a set of the names kept, so a hostile class of many methods is not
+/// quadratic).
 fn container_names(
     extractor: &ExtractorKind,
     file: &str,
@@ -638,13 +640,14 @@ fn container_names(
         .chain(units.iter().filter(|unit| unit.kind.holds_methods()))
         .map(|unit| {
             let mut names: Vec<String> = Vec::new();
+            let mut kept: BTreeSet<String> = BTreeSet::new();
             let methods = extractor
                 .split_block(unit)
                 .into_iter()
                 .filter(|piece| matches!(piece.kind, UnitKind::Function | UnitKind::Method))
                 .map(|piece| piece.name);
             for name in std::iter::once(unit.name.clone()).chain(methods) {
-                if !name.is_empty() && !names.contains(&name) {
+                if !name.is_empty() && kept.insert(name.clone()) {
                     names.push(name);
                 }
             }
