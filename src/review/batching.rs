@@ -854,7 +854,8 @@ pub(crate) struct Limits {
 /// `tokens + companion_tokens` passes `limits.packed`, which is how a reader tells it (the room it
 /// was planned without is not there). Only a group that does not fit `limits.alone` either is
 /// [`ReviewError::TooLargeForBatch`], reported against `limits.alone`. With equal limits, it is
-/// [`plan_batches_grouped`] exactly. Grouping and a whole file's split read `limits.packed`.
+/// [`plan_batches_grouped`] exactly. Grouping and a whole file's split read `limits.packed`; a
+/// whole file with no extractor, which cannot split, is one item sized against `limits.alone`.
 /// Complexity as [`plan_batches_grouped`].
 ///
 /// # Errors
@@ -881,6 +882,7 @@ pub(crate) fn plan_batches_relaxed(
                 registry,
                 Fit {
                     limit_tokens,
+                    alone_limit: limits.alone,
                     header_tokens,
                     companion,
                 },
@@ -1360,9 +1362,13 @@ fn side_range(side: &str) -> Option<(u32, u32)> {
 }
 
 /// What decides whether an item of a file reviewed whole fits in an empty batch: the per-batch
-/// limit, the file's header tokens and the companion the packer will charge for the item.
+/// limit, the relaxed limit of a group alone ([`Limits::alone`]), the file's header tokens and
+/// the companion the packer will charge for the item.
 struct Fit<'c> {
     limit_tokens: usize,
+    /// The limit a file that cannot be split may still take in a batch of its own (the packer
+    /// relaxes a single-item group to it); equal to `limit_tokens` without a reserve.
+    alone_limit: usize,
     header_tokens: usize,
     companion: &'c dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
 }
@@ -1432,7 +1438,18 @@ fn whole_file_items(
         tokens: alone,
         limit: fit.limit_tokens,
     };
-    let extractor = registry.get(path).ok_or_else(too_large)?;
+    // MAGI Loop 2 L3: a file with no extractor cannot be split, so it is one item that the packer
+    // places alone under the relaxed limit; only past that limit is it too large.
+    let Some(extractor) = registry.get(path) else {
+        if alone <= fit.alone_limit {
+            return Ok(vec![whole]);
+        }
+        return Err(ReviewError::TooLargeForBatch {
+            what: whole.describe(),
+            tokens: alone,
+            limit: fit.alone_limit,
+        });
+    };
     let unit_item = |u: SemanticUnit| BatchItem::Unit {
         file: path.to_string(),
         name: u.name,
