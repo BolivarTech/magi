@@ -331,12 +331,21 @@ const RUST_ASSERTION_MARKS: &[&str] = &[
 ];
 
 /// The Rust `#[should_panic]` attribute (REQ-T16 b): an assertion only as a whole attribute, so the next
-/// non-whitespace character after it must be one of [`RUST_SHOULD_PANIC_ENDS`] (`#[should_panic_on_ci]` is another
+/// non-whitespace character after it must be one of [`RUST_ATTRIBUTE_ENDS`] (`#[should_panic_on_ci]` is another
 /// attribute).
 const RUST_SHOULD_PANIC_MARK: &str = "#[should_panic";
 
-/// What may follow [`RUST_SHOULD_PANIC_MARK`]: the attribute's end or its argument list (`expected = "..."`).
-const RUST_SHOULD_PANIC_ENDS: [char; 2] = [']', '('];
+/// What may follow a Rust attribute mark written without its closing bracket ([`RUST_SHOULD_PANIC_MARK`],
+/// [`RUST_TEST_ATTRIBUTES`]): the attribute's end or its argument list (`expected = "..."`, `flavor = "..."`), so a
+/// longer attribute name (`#[should_panic_on_ci]`, `#[rstest_reuse]`) is another attribute.
+const RUST_ATTRIBUTE_ENDS: [char; 2] = [']', '('];
+
+/// The C assertion macro of `<assert.h>` / `<cassert>` (REQ-T16 b): an assertion when it is called, a `(` after
+/// optional whitespace ([`C_ASSERT_CALL_OPEN`]), and not part of a longer name (`static_assert(`, `my_assert(`).
+const C_ASSERT_MARK: &str = "assert";
+
+/// What must follow [`C_ASSERT_MARK`] for it to be a call.
+const C_ASSERT_CALL_OPEN: [char; 1] = ['('];
 
 /// The Python assertion keyword (REQ-T16 b): a keyword mark, so an identifier character may not follow it.
 const PYTHON_ASSERTION_KEYWORD: &str = "assert";
@@ -375,11 +384,15 @@ const CPP_ASSERTION_MARKS: &[&str] = &["REQUIRE", "CHECK", "EXPECT_", "ASSERT_"]
 const CPP_FAMILY_SEPARATOR: char = '_';
 
 /// Callees that open a JavaScript / TypeScript test unit (REQ-T16 a): Jest's, Vitest's and Mocha's `it`, `test`
-/// and `describe`, their skip forms ([`JS_SKIP_CALLEES`]) and their parameterized `.each` forms.
+/// and `describe`, their focused `.only` forms, their skip forms ([`JS_SKIP_CALLEES`]) and their parameterized
+/// `.each` forms.
 const JS_TEST_CALLEES: &[&str] = &[
     "it",
     "test",
     "describe",
+    "it.only",
+    "test.only",
+    "describe.only",
     "it.skip",
     "test.skip",
     "describe.skip",
@@ -441,8 +454,17 @@ const RUST_SKIP_MARK: &str = "#[ignore";
 /// either. Any other character makes another attribute (`#[ignored_by_tool]`).
 const RUST_SKIP_MARK_FOLLOWERS: &[char] = &[']', '=', ' ', '\t'];
 
-/// The Rust attribute of a test function (REQ-T16 a).
-const RUST_TEST_ATTRIBUTE: &str = "#[test]";
+/// The Rust attributes of a test function (REQ-T16 a), each without its closing bracket and followed by one of
+/// [`RUST_ATTRIBUTE_ENDS`]: the standard `#[test]`, the async runtimes' `#[tokio::test]` and `#[async_std::test]`
+/// (also with arguments, `#[tokio::test(flavor = "multi_thread")]`), and the parameterized `#[rstest]` and
+/// `#[test_case(…)]`. A runtime's `#[tokio::main]` or a longer attribute name (`#[rstest_reuse::template]`) is none.
+const RUST_TEST_ATTRIBUTES: &[&str] = &[
+    "#[test",
+    "#[tokio::test",
+    "#[async_std::test",
+    "#[rstest",
+    "#[test_case",
+];
 
 /// The Rust attribute of a test module (REQ-T16 a): `#[cfg(test)] mod …`.
 const RUST_TEST_CFG_ATTRIBUTE: &str = "#[cfg(test)]";
@@ -573,8 +595,16 @@ const RUST_SELF_SEGMENT: &str = "self";
 /// The glob segment of a Rust `use` path (`use a::*`): it imports the path before it.
 const RUST_GLOB_SEGMENT: &str = "*";
 
-/// The JUnit annotation that marks a test method (`@Test`, JUnit 4 and 5); `@TestFactory` is not it.
-const JAVA_TEST_ANNOTATION: &str = "@Test";
+/// The JUnit annotations of a test method (REQ-T16 a), matched whole: JUnit 4 and 5 `@Test`, and JUnit 5's
+/// `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory` and `@TestTemplate` (`@Tested`, `@TestInstance` are
+/// not).
+const JAVA_TEST_ANNOTATIONS: &[&str] = &[
+    "@Test",
+    "@ParameterizedTest",
+    "@RepeatedTest",
+    "@TestFactory",
+    "@TestTemplate",
+];
 
 /// The packages of the Java platform (`java.`, `javax.`, `jdk.`, `sun.`), never a repository module (REQ-T02c).
 const JAVA_STDLIB_PREFIXES: &[&str] = &["java.", "javax.", "jdk.", "sun."];
@@ -960,9 +990,12 @@ impl TestLanguage {
             TestLanguage::JavaScript | TestLanguage::TypeScript => {
                 has_any_mark(&view, JS_ASSERTION_MARKS, false)
             }
-            TestLanguage::C | TestLanguage::Cpp => CPP_ASSERTION_MARKS
-                .iter()
-                .any(|mark| cpp_mark_matches(&view, mark)),
+            TestLanguage::C | TestLanguage::Cpp => {
+                CPP_ASSERTION_MARKS
+                    .iter()
+                    .any(|mark| cpp_mark_matches(&view, mark))
+                    || mark_then(&view, C_ASSERT_MARK, &C_ASSERT_CALL_OPEN)
+            }
         }
     }
 
@@ -1337,19 +1370,27 @@ fn mark_matches(view: &str, mark: &str, needs_word_after: bool) -> bool {
     })
 }
 
-/// Rust assertions (REQ-T16 b): a [`RUST_ASSERTION_MARKS`] macro, or [`RUST_SHOULD_PANIC_MARK`] followed, after
-/// optional whitespace, by one of [`RUST_SHOULD_PANIC_ENDS`]. O(n·k) for the k marks.
+/// Rust assertions (REQ-T16 b): a [`RUST_ASSERTION_MARKS`] macro, or [`RUST_SHOULD_PANIC_MARK`] followed by one of
+/// [`RUST_ATTRIBUTE_ENDS`] ([`mark_then`]). O(n·k) for the k marks.
 fn rust_has_assertion(view: &str) -> bool {
     has_any_mark(view, RUST_ASSERTION_MARKS, false)
-        || view
-            .match_indices(RUST_SHOULD_PANIC_MARK)
-            .any(|(idx, mark)| {
-                before_boundary(view, idx)
-                    && view
-                        .get(idx.saturating_add(mark.len())..)
-                        .and_then(|rest| rest.trim_start().chars().next())
-                        .is_some_and(|c| RUST_SHOULD_PANIC_ENDS.contains(&c))
-            })
+        || mark_then(view, RUST_SHOULD_PANIC_MARK, &RUST_ATTRIBUTE_ENDS)
+}
+
+/// Whether `mark` occurs in `view` at the left boundary of [`mark_matches`] with, after optional whitespace, one
+/// of `ends` next: a mark written without its closing character (`#[should_panic` then `]` or `(`, C `assert`
+/// then `(`). O(n) in the view.
+fn mark_then(view: &str, mark: &str, ends: &[char]) -> bool {
+    if mark.is_empty() {
+        return false;
+    }
+    view.match_indices(mark).any(|(idx, _)| {
+        before_boundary(view, idx)
+            && view
+                .get(idx.saturating_add(mark.len())..)
+                .and_then(|rest| rest.trim_start().chars().next())
+                .is_some_and(|c| ends.contains(&c))
+    })
 }
 
 /// Whether any mark of `marks` matches in `view` ([`mark_matches`]). O(n·k) for k marks.
@@ -1404,11 +1445,13 @@ fn is_callee_char(c: char) -> bool {
     is_ident_char(c) || c == '.'
 }
 
-/// Rust test units (REQ-T16 a): a function or method carrying [`RUST_TEST_ATTRIBUTE`], or a module named
+/// Rust test units (REQ-T16 a): a function or method carrying one of [`RUST_TEST_ATTRIBUTES`], or a module named
 /// [`RUST_TEST_MODULE_NAME`] or carrying [`RUST_TEST_CFG_ATTRIBUTE`] that holds its braced body. O(n).
 fn rust_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
-        UnitKind::Function | UnitKind::Method => mark_matches(view, RUST_TEST_ATTRIBUTE, false),
+        UnitKind::Function | UnitKind::Method => RUST_TEST_ATTRIBUTES
+            .iter()
+            .any(|mark| mark_then(view, mark, &RUST_ATTRIBUTE_ENDS)),
         UnitKind::Module => {
             (unit.name == RUST_TEST_MODULE_NAME
                 || mark_matches(view, RUST_TEST_CFG_ATTRIBUTE, false))
@@ -1448,11 +1491,11 @@ fn go_is_test_unit(unit: &SemanticUnit) -> bool {
     !after.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
 
-/// Java test units (REQ-T16 a): a method carrying [`JAVA_TEST_ANNOTATION`], or a class with such a method among
+/// Java test units (REQ-T16 a): a method carrying one of [`JAVA_TEST_ANNOTATIONS`], or a class with such a method among
 /// its direct members (brace depth 1; a nested test class does not make its outer class a test). O(n).
 fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
-        UnitKind::Function | UnitKind::Method => mark_matches(view, JAVA_TEST_ANNOTATION, true),
+        UnitKind::Function | UnitKind::Method => has_any_mark(view, JAVA_TEST_ANNOTATIONS, true),
         UnitKind::Class => {
             let mut depth = 0i32;
             for (idx, ch) in view.char_indices() {
@@ -1463,10 +1506,10 @@ fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
                 }
                 if ch == '@'
                     && depth == 1
-                    && view
-                        .get(idx..)
-                        .is_some_and(|s| s.starts_with(JAVA_TEST_ANNOTATION))
-                    && is_word_boundary_after(view, idx.saturating_add(JAVA_TEST_ANNOTATION.len()))
+                    && JAVA_TEST_ANNOTATIONS.iter().any(|annotation| {
+                        view.get(idx..).is_some_and(|s| s.starts_with(annotation))
+                            && is_word_boundary_after(view, idx.saturating_add(annotation.len()))
+                    })
                 {
                     return true;
                 }
