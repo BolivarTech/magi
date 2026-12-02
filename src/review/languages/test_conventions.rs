@@ -1269,13 +1269,14 @@ fn is_plain_repository_path(path: &str) -> bool {
 }
 
 /// The module name a Rust code file's candidate test is named after: its stem, or for a `mod.rs`
-/// ([`RUST_MODULE_FILE_STEM`]) the name of its folder; `None` for a `mod.rs` with no folder. O(n).
+/// ([`RUST_MODULE_FILE_STEM`]) the name of its folder; `None` for a `mod.rs` with no folder or
+/// whose folder is the package's [`RUST_SOURCE_DIR`] (it names no module). O(n).
 fn rust_module_name<'a>(parts: &PathParts<'a>) -> Option<&'a str> {
     if parts.stem != RUST_MODULE_FILE_STEM {
         return Some(parts.stem);
     }
     let folder = parts.dir.rsplit('/').next().unwrap_or("");
-    (!folder.is_empty()).then_some(folder)
+    (!folder.is_empty() && folder != RUST_SOURCE_DIR).then_some(folder)
 }
 
 /// The integration-test directory of the Rust package holding a code file in `dir`: [`RUST_TEST_DIR`] beside the
