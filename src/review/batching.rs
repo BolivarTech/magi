@@ -2396,6 +2396,57 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_file_with_no_unit_that_fits_alone_is_planned_under_the_reserve() {
+        // [Loop3 2A L4] The twin of the test above with an extractor: a whitespace-only `.rs` file gives no
+        // non-blank unit, so it cannot be split either, yet it was refused against the packed limit. It takes a batch
+        // of its own under the alone limit, and past that limit is too large against it.
+        let text = "    \n".repeat(200);
+        let files = vec![ReviewFile {
+            path: "src/blank.rs".into(),
+            diff: None,
+        }];
+        let src = MapSource::new(&[("src/blank.rs", &text)], &[]);
+        let reg = LanguageRegistry::new();
+        assert!(reg.get("src/blank.rs").is_some(), "fixture: an extractor");
+        let whole = BatchItem::WholeFile {
+            file: "src/blank.rs".into(),
+            text: text.clone(),
+            lines: 200,
+        };
+        let alone = alone_tokens(&whole, &[]);
+        let limits = Limits {
+            packed: alone - 1,
+            alone: alone + 581,
+        };
+        let batches = plan_batches_relaxed(
+            &files,
+            &src,
+            &reg,
+            limits,
+            &|_| Ok(Vec::new()),
+            &TestAssociation::empty(),
+        )
+        .expect("a file with no unit that fits alone is planned");
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].items.len(), 1);
+        let tight = Limits {
+            packed: alone - 2,
+            alone: alone - 1,
+        };
+        match plan_batches_relaxed(
+            &files,
+            &src,
+            &reg,
+            tight,
+            &|_| Ok(Vec::new()),
+            &TestAssociation::empty(),
+        ) {
+            Err(ReviewError::TooLargeForBatch { limit, .. }) => assert_eq!(limit, alone - 1),
+            other => panic!("expected TooLargeForBatch, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_whole_file_that_fits_only_without_its_companion_splits_into_units() {
         // [MAGI S6 loop 5, B1-c1] the whole-file-or-units decision ignored the companion, so a
         // file that fit alone but not with its companion failed as too large instead of being
