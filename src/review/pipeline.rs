@@ -3899,6 +3899,76 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_ignore_check_reads_no_candidate_test() {
+        // [Loop3 2S] REQ-T15 b, fail closed: planning asks the review's ignore check about the candidate paths once,
+        // before the association. A candidate it names is not read; when the check fails, no candidate is read at
+        // all (never "read anyway") and the unit is Undetermined. With an empty answer the same fixture is Tested.
+        use crate::review::test_support::MapSource;
+        use std::sync::Mutex;
+        let code = "def parse():\n    return 1\n";
+        let test = "from app import parse\n\ndef test_parse():\n    assert parse() == 1\n";
+        let inner = MapSource::new(&[("src/app.py", code), ("tests/test_app.py", test)], &[]);
+        let source = CachedSource::new(&inner);
+        let registry = LanguageRegistry::new();
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let fake = FakeRag(assembled(vec![]));
+        let unit = UnitKey {
+            file: "src/app.py".into(),
+            lines: (1, 2),
+            old_side: false,
+        };
+        let asked: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+        let state = |answer: &dyn Fn() -> Result<HashSet<String>, ReviewError>| {
+            let check = |paths: &[String]| {
+                asked.lock().expect("lock").push(paths.to_vec());
+                answer()
+            };
+            let planned = filter_and_plan_with(
+                vec![ReviewFile {
+                    path: "src/app.py".into(),
+                    diff: None,
+                }],
+                &source,
+                false,
+                false,
+                &registry,
+                &|_| false,
+                &check,
+                &pool,
+                Some(&fake as &dyn RagSource),
+            )
+            .expect("plans");
+            (
+                planned.tests.state(&unit),
+                planned.tests.tests_of(&unit).len(),
+            )
+        };
+        assert_eq!(
+            state(&|| Ok(HashSet::new())),
+            (UnitTestState::Tested, 1),
+            "fixture: a candidate nothing ignores associates"
+        );
+        let asked_once = asked.lock().expect("lock").clone();
+        assert_eq!(asked_once.len(), 1, "one ignore check per planning");
+        assert!(
+            asked_once
+                .first()
+                .is_some_and(|paths| paths.iter().any(|p| p == "tests/test_app.py")),
+            "the check is asked about the candidate: {asked_once:?}"
+        );
+        assert_eq!(
+            state(&|| Ok(HashSet::from(["tests/test_app.py".to_string()]))),
+            (UnitTestState::Undetermined, 0),
+            "an ignored candidate is not read"
+        );
+        assert_eq!(
+            state(&|| Err(ReviewError::Git("check-ignore failed".into()))),
+            (UnitTestState::Undetermined, 0),
+            "a failed check reads no candidate"
+        );
+    }
+
+    #[test]
     fn batch_index_is_its_position() {
         // [MAGI S6 MS3 loop13, R4] Prompts, contexts and metrics pair with batches by position
         // (`zip`, `contexts.get(i)`), so the planner's `index` must equal the position.

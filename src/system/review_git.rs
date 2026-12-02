@@ -964,6 +964,113 @@ mod tests {
         assert!(made.is_ok(), "{:?}", made.err());
     }
 
+    /// The candidate paths of the ignore-check tests, workspace-relative.
+    fn candidates(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| (*p).to_string()).collect()
+    }
+
+    #[test]
+    fn the_candidate_ignore_check_names_tracked_untracked_and_missing_ignored_paths() {
+        // [Loop3 2S] REQ-T15 b: one `check-ignore --stdin` call through the runner (whose literal pathspecs git
+        // refuses on stdin paths) names every candidate a rule excludes: untracked, tracked (`--no-index`), or
+        // absent from the tree. A candidate no rule excludes is not named.
+        let d = repo();
+        std::fs::create_dir_all(d.path().join("tests")).expect("dir");
+        std::fs::write(d.path().join(".gitignore"), "tests/ignored_*.py\n").expect("write");
+        std::fs::write(d.path().join("tests/ignored_tracked.py"), "x = 1\n").expect("write");
+        std::fs::write(d.path().join("tests/plain.py"), "x = 1\n").expect("write");
+        git(d.path(), &["add", ".gitignore", "tests/plain.py"]);
+        git(d.path(), &["add", "-f", "tests/ignored_tracked.py"]);
+        git(d.path(), &["commit", "-q", "-m", "1"]);
+        std::fs::write(d.path().join("tests/ignored_untracked.py"), "x = 1\n").expect("write");
+        let g = ScrubbedGit::new(d.path().to_path_buf());
+        let asked = candidates(&[
+            "tests/ignored_untracked.py",
+            "tests/ignored_tracked.py",
+            "tests/ignored_missing.py",
+            "tests/plain.py",
+            "tests/absent.py",
+        ]);
+        for input in [ReviewInput::Uncommitted, ReviewInput::Directory(".".into())] {
+            let ignored = magi_rs::review::filter::ignored_candidates(&input, &asked, d.path(), &g)
+                .expect("the check runs");
+            let expected: std::collections::HashSet<String> = candidates(&[
+                "tests/ignored_untracked.py",
+                "tests/ignored_tracked.py",
+                "tests/ignored_missing.py",
+            ])
+            .into_iter()
+            .collect();
+            assert_eq!(ignored, expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_candidate_ignore_check_that_matches_nothing_is_an_empty_set_not_a_failure() {
+        // [Loop3 2S] git exits 1 when no path is ignored: that is an answer, not an error.
+        let d = repo();
+        std::fs::write(d.path().join(".gitignore"), "build/\n").expect("write");
+        let g = ScrubbedGit::new(d.path().to_path_buf());
+        let ignored = magi_rs::review::filter::ignored_candidates(
+            &ReviewInput::Uncommitted,
+            &candidates(&["tests/test_a.py", "-x.py"]),
+            d.path(),
+            &g,
+        )
+        .expect("exit 1 is no failure");
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+
+    #[test]
+    fn the_candidate_ignore_check_applies_the_rules_outside_any_repository() {
+        // [Loop3 2S] A directory outside any repository is walked under git's ignore rules against an empty
+        // repository of its own; its candidates are checked the same way.
+        let d = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(d.path().join("tests")).expect("dir");
+        std::fs::write(d.path().join(".gitignore"), "tests/test_a.py\n").expect("write");
+        std::fs::write(d.path().join("tests/test_a.py"), "x = 1\n").expect("write");
+        let g = ScrubbedGit::new(d.path().to_path_buf());
+        let ignored = magi_rs::review::filter::ignored_candidates(
+            &ReviewInput::Directory(".".into()),
+            &candidates(&["tests/test_a.py", "tests/test_b.py"]),
+            d.path(),
+            &g,
+        )
+        .expect("the check runs");
+        assert_eq!(
+            ignored,
+            candidates(&["tests/test_a.py"]).into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn a_history_review_asks_git_nothing_about_its_candidates() {
+        // [Loop3 2S] Revision content holds no untracked file: no git call (a runner outside any repository whose
+        // every call would fail still answers with the empty set).
+        let d = repo();
+        let g = ScrubbedGit::new(d.path().join("missing"));
+        for input in [
+            ReviewInput::Commit(None),
+            ReviewInput::Range {
+                from: "a".into(),
+                to: "b".into(),
+            },
+            ReviewInput::Branches {
+                base: "a".into(),
+                head: "b".into(),
+            },
+        ] {
+            let ignored = magi_rs::review::filter::ignored_candidates(
+                &input,
+                &candidates(&["tests/test_a.py"]),
+                d.path(),
+                &g,
+            )
+            .expect("no git call");
+            assert!(ignored.is_empty(), "{input:?}");
+        }
+    }
+
     #[test]
     fn an_ignored_file_with_glob_characters_in_its_name_keeps_its_ignore_verdict() {
         // [MAGI S6 loop 5, A2-m1, false positive] every call carries GIT_LITERAL_PATHSPECS=1, and
@@ -1564,6 +1671,10 @@ mod tests {
             );
         }
         git(d.path(), &["config", "alias.zz", "!touch PWNED-zz"]);
+        git(
+            d.path(),
+            &["config", "alias.check-ignore", "!touch PWNED-check-ignore"],
+        );
         let g = ScrubbedGit::new(d.path().to_path_buf());
         for call in calls {
             g.run_bytes(call).expect("the built-in runs");
@@ -1573,6 +1684,13 @@ mod tests {
                 "the alias `{name}` ran"
             );
         }
+        // [Loop3 2S] `check-ignore` reads its paths on stdin, through `query_paths`.
+        g.query_paths(&["check-ignore", "--no-index", "--stdin", "-z"], b"a.rs\0")
+            .expect("the built-in runs");
+        assert!(
+            !d.path().join("PWNED-check-ignore").exists(),
+            "the alias `check-ignore` ran"
+        );
         let _ = g.run_bytes(&["zz"]);
         assert!(
             d.path().join("PWNED-zz").exists(),
