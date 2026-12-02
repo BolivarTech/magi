@@ -1807,6 +1807,45 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_inside_a_code_files_test_module_is_not_a_caller() {
+        // [Loop4 3A L6] An occurrence inside a test unit of a CODE file (a helper of a Rust `#[cfg(test)] mod tests`)
+        // is no caller either (REQ-T10d, D1); the pins so far covered Test-role files only. A production caller in
+        // another file shows the search itself works.
+        struct Texts(Vec<(String, String)>);
+        impl ContentSource for Texts {
+            fn read(&self, p: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                Ok(self
+                    .0
+                    .iter()
+                    .find(|(path, _)| path == p)
+                    .map(|(_, text)| text.clone().into_bytes()))
+            }
+            fn read_old(&self, _p: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                Ok(None)
+            }
+        }
+        let files = vec![
+            ("src/a.rs".to_string(), "pub fn parse() {}\n".to_string()),
+            (
+                "src/b.rs".to_string(),
+                "pub fn other() {}\n#[cfg(test)]\nmod tests {\n    fn helper() {\n        super::parse();\n    }\n    #[test]\n    fn t() {\n        helper();\n        assert!(true);\n    }\n}\n"
+                    .to_string(),
+            ),
+            (
+                "src/c.rs".to_string(),
+                "pub fn use_it() {\n    parse();\n}\n".to_string(),
+            ),
+        ];
+        let reg = LanguageRegistry::new();
+        let index = LexicalIndex::build(&files, &reg);
+        let mut unread = Vec::new();
+        let (callers, _) = callers_for(&["parse"], &index, &Texts(files), &reg, &mut unread);
+        assert!(unread.is_empty(), "{unread:?}");
+        let found: Vec<&str> = callers.iter().map(|c| c.file.as_str()).collect();
+        assert_eq!(found, vec!["src/c.rs"], "only the production caller counts");
+    }
+
+    #[test]
     fn a_context_file_that_reads_back_gone_is_declared_like_an_unreadable_one() {
         // [MAGI S6 MS3 loop17, R2 Caspar] A definition or caller file the index knows but the
         // source answers `Ok(None)` for (gone since the index was built) was dropped silently.
