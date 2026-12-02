@@ -7177,6 +7177,70 @@ mod tests {
         assert!(!prompts[0].contains(NO_TEST));
     }
 
+    /// Reviews `input` over a repository whose `src/app.py` changed and whose conventional test path
+    /// `tests/test_app.py` exists in the working tree, untracked and excluded by `.gitignore`, and
+    /// checks that the test never reaches the trio or the report and leaves the unit Undetermined.
+    async fn assert_git_ignored_candidate_is_never_sent(input: ReviewInput) {
+        let test = "from app import parse\n\ndef test_parse():\n    assert parse() == 2\n";
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical");
+        std::fs::create_dir_all(ws.join("src")).expect("dir");
+        std::fs::create_dir_all(ws.join("tests")).expect("dir");
+        std::fs::write(ws.join("src/app.py"), APP_V1).expect("write");
+        std::fs::write(ws.join(".gitignore"), "tests/test_app.py\n").expect("write");
+        git_in(&ws, &["init", "-q"]);
+        git_in(&ws, &["add", "-A"]);
+        git_in(&ws, &["commit", "-q", "-m", "v1"]);
+        std::fs::write(ws.join("src/app.py"), APP_V2).expect("write");
+        std::fs::write(ws.join("tests/test_app.py"), test).expect("write");
+        let (run, prompts) = review_recording(&ws, input, pool()).await;
+        let rendered = run.expect("the review runs");
+        assert!(
+            prompts.iter().any(|p| p.contains("### src/app.py")),
+            "fixture: the code is reviewed"
+        );
+        for prompt in &prompts {
+            assert!(
+                !prompt.contains("test_app.py"),
+                "the ignored test is named or sent: {prompt}"
+            );
+            assert!(
+                !prompt.contains("def test_parse"),
+                "the ignored test is sent"
+            );
+            assert!(
+                !prompt.contains(NO_TEST),
+                "an unread candidate is no «no hay»"
+            );
+            assert!(!prompt.contains(JUDGE), "no test is associated");
+        }
+        assert!(
+            !rendered.json.to_string().contains("test_app.py"),
+            "the report names the ignored test"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_git_ignored_candidate_test_is_never_read_nor_named() {
+        // [Loop3 2A L7] REQ-T15 b, T-S26: the conventional test path of src/app.py exists in the working tree but
+        // `.gitignore` excludes it. The filter's path rules reach the association through `path_is_readable`: the
+        // candidate is not read, so its text and its path never reach the trio or the report, and the unit is
+        // Undetermined (no REQ-T14 line, no judging instruction). Without the check the test is read and sent.
+        assert_git_ignored_candidate_is_never_sent(ReviewInput::Uncommitted).await;
+    }
+
+    #[tokio::test]
+    async fn a_git_ignored_candidate_test_is_never_read_in_a_directory_review() {
+        // [Loop3 2S] REQ-T15 b: a directory review reads candidates from the working tree too.
+        assert_git_ignored_candidate_is_never_sent(ReviewInput::Directory("src".into())).await;
+    }
+
+    #[tokio::test]
+    async fn a_git_ignored_candidate_test_is_never_read_in_a_file_review() {
+        // [Loop3 2S] REQ-T15 b: a file review reads candidates from the working tree too.
+        assert_git_ignored_candidate_is_never_sent(ReviewInput::File("src/app.py".into())).await;
+    }
+
     #[tokio::test]
     async fn a_test_of_two_units_names_the_reviewing_batch_in_the_other_one() {
         // T-S22, T-S23 (note), REQ-T09. [PM-P-C14] Moved here from T5, over T5's own fixture: T6 listed both
