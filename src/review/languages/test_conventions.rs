@@ -450,6 +450,13 @@ const RUST_TEST_DIR: &str = "tests";
 /// Rust test directory names (`tests/**`).
 const RUST_TEST_DIRS: &[&str] = &[RUST_TEST_DIR];
 
+/// The stem of a Rust module file named after its folder (`pay/mod.rs` is module `pay`): the Rust reference's
+/// module-file layout.
+const RUST_MODULE_FILE_STEM: &str = "mod";
+
+/// Cargo's source directory: the package root is its parent, where the package's [`RUST_TEST_DIR`] lives.
+const RUST_SOURCE_DIR: &str = "src";
+
 /// The conventional Python test directory (REQ-T01): pytest's and unittest's `tests/**`.
 const PYTHON_TEST_DIR: &str = "tests";
 
@@ -802,7 +809,9 @@ impl TestLanguage {
     /// components; a path with no extension has none either. Each candidate maps back to the code file's module
     /// through [`Self::test_base_name`].
     ///
-    /// - Rust: `tests/{s}.rs`.
+    /// - Rust: `{p}tests/{s}.rs`, `{p}` being the path before the code file's nearest `src/` ancestor (the
+    ///   package root, Cargo's layout; empty without one) and `{s}` the folder name for a `mod.rs` (none for a
+    ///   `mod.rs` without a folder).
     /// - Python: `test_{s}`, `{s}_test` and `{s}` under `tests/` and `tests/unit/`, then the siblings `test_{s}`
     ///   and `{s}_test`.
     /// - Go: the sibling `{s}_test.go`.
@@ -835,7 +844,9 @@ impl TestLanguage {
         let mut cands = UniqueStrings::new();
         match self {
             TestLanguage::Rust => {
-                push_cand(&mut cands, RUST_TEST_DIR, &format!("{stem}.rs"));
+                if let Some(name) = rust_module_name(&parts) {
+                    push_cand(&mut cands, &rust_test_dir(parts.dir), &format!("{name}.rs"));
+                }
             }
             TestLanguage::Python => {
                 for dir in PYTHON_CANDIDATE_TEST_DIRS {
@@ -1215,6 +1226,33 @@ fn is_plain_repository_path(path: &str) -> bool {
     }
     path.split('/')
         .all(|comp| !(comp.is_empty() || comp == "." || comp == ".."))
+}
+
+/// The module name a Rust code file's candidate test is named after: its stem, or for a `mod.rs`
+/// ([`RUST_MODULE_FILE_STEM`]) the name of its folder; `None` for a `mod.rs` with no folder. O(n).
+fn rust_module_name<'a>(parts: &PathParts<'a>) -> Option<&'a str> {
+    if parts.stem != RUST_MODULE_FILE_STEM {
+        return Some(parts.stem);
+    }
+    let folder = parts.dir.rsplit('/').next().unwrap_or("");
+    (!folder.is_empty()).then_some(folder)
+}
+
+/// The integration-test directory of the Rust package holding a code file in `dir`: [`RUST_TEST_DIR`] beside the
+/// nearest [`RUST_SOURCE_DIR`] ancestor (`crates/a/src/net` gives `crates/a/tests`), or at the repository root when
+/// no ancestor is named so. O(n).
+fn rust_test_dir(dir: &str) -> String {
+    let components: Vec<&str> = dir.split('/').collect();
+    let package = components
+        .iter()
+        .rposition(|&c| c == RUST_SOURCE_DIR)
+        .and_then(|i| components.get(..i))
+        .unwrap_or(&[]);
+    if package.is_empty() {
+        RUST_TEST_DIR.to_string()
+    } else {
+        format!("{}/{RUST_TEST_DIR}", package.join("/"))
+    }
 }
 
 /// Pushes `dir/file` (or `file` alone when `dir` is empty) into `cands` unless it is already there. O(L) expected
