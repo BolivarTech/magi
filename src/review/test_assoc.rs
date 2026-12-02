@@ -188,9 +188,13 @@ const TURBOFISH_OPENER: &str = "::<";
 /// test (its unit at worst reads as untested, never as falsely tested).
 const MAX_TURBOFISH_BYTES: usize = 256;
 
-/// Characters a list of type arguments never holds: the scan stops at the first one (a statement
-/// end, a block, a call's own `(` or a line break).
-const TURBOFISH_STOPS: [char; 5] = [';', '{', '}', '(', '\n'];
+/// Characters a list of type arguments never holds outside brackets: the scan stops at the first
+/// one (a statement end, a stray closer, a call's own `(` or a line break). Inside an array type
+/// (`[u8; 4]`) or a const block (`{ N + 1 }`) only [`TURBOFISH_NESTED_STOPS`] apply.
+const TURBOFISH_STOPS: [char; 5] = [';', '}', ']', '(', '\n'];
+
+/// Characters that stop the scan even inside brackets: a call's own `(` and a line break.
+const TURBOFISH_NESTED_STOPS: [char; 2] = ['(', '\n'];
 
 /// The prefix of a relative import, resolved against the test's folder only.
 const RELATIVE_CURRENT: &str = "./";
@@ -867,26 +871,47 @@ fn calls(view: &str, name: &str) -> bool {
 
 /// `rest` past a leading turbofish (`::<…>`, nested angle brackets balanced), `rest` itself when
 /// it opens with none, or `""` when the turbofish does not close within [`MAX_TURBOFISH_BYTES`] or
-/// meets one of [`TURBOFISH_STOPS`] first. The text is untrusted, so the scan is bounded: each
-/// occurrence costs O([`MAX_TURBOFISH_BYTES`]), whatever follows it.
+/// meets a stop first. Brackets nest: an array type (`[u8; 4]`, at any position) and a const block
+/// (`{ 3 }`, only where a generic argument starts: after `<` or `,`) are skipped whole, so inside
+/// them only [`TURBOFISH_NESTED_STOPS`] stop the scan and their `<`, `>` and `;` are not counted;
+/// outside them [`TURBOFISH_STOPS`] and any other `{` stop it. A malformed or unterminated list
+/// reads as no call. The text is untrusted, so the scan is bounded: each occurrence costs
+/// O([`MAX_TURBOFISH_BYTES`]), whatever follows it.
 fn skip_turbofish(rest: &str) -> &str {
     let Some(args) = rest.strip_prefix(TURBOFISH_OPENER) else {
         return rest;
     };
-    let mut depth = 1usize;
+    let mut angles = 1usize;
+    let mut brackets = 0usize;
+    let mut argument_start = true;
     for (at, c) in args.char_indices() {
-        if at >= MAX_TURBOFISH_BYTES || TURBOFISH_STOPS.contains(&c) {
+        if at >= MAX_TURBOFISH_BYTES || TURBOFISH_NESTED_STOPS.contains(&c) {
             return "";
         }
+        if brackets > 0 {
+            match c {
+                '[' | '{' => brackets = brackets.saturating_add(1),
+                ']' | '}' => brackets = brackets.saturating_sub(1),
+                _ => {}
+            }
+            continue;
+        }
         match c {
-            '<' => depth = depth.saturating_add(1),
+            '[' => brackets = 1,
+            '{' if argument_start => brackets = 1,
+            '{' => return "",
+            c if TURBOFISH_STOPS.contains(&c) => return "",
+            '<' => angles = angles.saturating_add(1),
             '>' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
+                angles = angles.saturating_sub(1);
+                if angles == 0 {
                     return args.get(at.saturating_add(1)..).unwrap_or("");
                 }
             }
             _ => {}
+        }
+        if !c.is_whitespace() {
+            argument_start = matches!(c, '<' | ',');
         }
     }
     ""
