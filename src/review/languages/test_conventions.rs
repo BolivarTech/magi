@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use super::scanner::{code_only_view, read_callee, LexicalRules};
 use super::{SemanticUnit, TestPathRole, UnitKind};
+use crate::review::source::MAX_REVIEW_FILE_BYTES;
 
 /// Python modules shipped with CPython 3.12 (`sys.stdlib_module_names`), less `test` and `__phello__`: a repository's
 /// own `test` package must stay importable. Regenerate this list when the minimum
@@ -1039,7 +1040,8 @@ impl TestLanguage {
     ///
     /// # Returns
     ///
-    /// The module paths, `/`-separated, in text order, without duplicates. Linear in the text for Python, Java and
+    /// The module paths, `/`-separated, in text order, without duplicates, at most [`MAX_IMPORT_OUTPUT_BYTES`]
+    /// bytes of them (the first read are kept). Linear in the text for Python, Java and
     /// C / C++, duplicates dropped through a hash set ([`UniqueStrings`], O(L) expected per module of L bytes);
     /// see [`rust_imports`] and [`js_imports`] for theirs.
     ///
@@ -1354,20 +1356,52 @@ struct UniqueStrings {
     items: Vec<String>,
     /// The same strings, for the membership test.
     seen: HashSet<String>,
+    /// The bytes of the strings kept.
+    bytes: usize,
+    /// The most bytes the list may keep.
+    budget: usize,
+    /// Whether a string was refused for the budget: every later one is refused too.
+    full: bool,
 }
 
 impl UniqueStrings {
-    /// An empty list. O(1).
+    /// An empty list without a byte budget: the candidate lists, a handful of paths per file. O(1).
     fn new() -> Self {
+        Self::bounded(usize::MAX)
+    }
+
+    /// An empty list that keeps at most `budget` bytes of strings: the import lists
+    /// ([`MAX_IMPORT_OUTPUT_BYTES`]). O(1).
+    fn bounded(budget: usize) -> Self {
         Self {
             items: Vec::new(),
             seen: HashSet::new(),
+            bytes: 0,
+            budget,
+            full: false,
         }
     }
 
-    /// Pushes `s` unless it is already kept, keeping first-seen order. O(L) expected for a string of L bytes.
+    /// Whether a string of `len` bytes still fits the budget. The first answer `false` fills the list: no later
+    /// string is kept, so a reader can ask before it builds a string and stop once the list is full. O(1).
+    fn fits(&mut self, len: usize) -> bool {
+        if !self.full && self.bytes.saturating_add(len) <= self.budget {
+            return true;
+        }
+        self.full = true;
+        false
+    }
+
+    /// Whether the list refused a string for its budget. O(1).
+    fn is_full(&self) -> bool {
+        self.full
+    }
+
+    /// Pushes `s` unless it is already kept or no longer fits the budget ([`Self::fits`]), keeping first-seen
+    /// order. O(L) expected for a string of L bytes.
     fn push(&mut self, s: String) {
-        if !self.seen.contains(&s) {
+        if !self.seen.contains(&s) && self.fits(s.len()) {
+            self.bytes = self.bytes.saturating_add(s.len());
             self.seen.insert(s.clone());
             self.items.push(s);
         }
@@ -2340,14 +2374,18 @@ fn next_word(view: &str, from: usize) -> Option<(usize, &str)> {
 /// relative to the file ([`RUST_RELATIVE_PREFIX`]); any other `use` path is not. The text is
 /// read word by word once and the `;`, line break and `{` searches never reread it ([`NextChar`]): O(n), plus each
 /// statement's expansion ([`expand_use_groups`]) and O(L) expected per module of L bytes kept
-/// ([`UniqueStrings`]).
+/// ([`UniqueStrings`]), at most [`MAX_IMPORT_OUTPUT_BYTES`] in all: reading stops once the budget is reached.
 fn rust_imports(view: &str) -> Vec<String> {
-    let mut out = UniqueStrings::new();
+    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
     let mut semicolons = NextChar::new(view, ';');
     let mut line_ends = NextChar::new(view, '\n');
     let mut braces = NextChar::new(view, '{');
+    let mut path = String::new();
     let mut pos = 0usize;
     while let Some((idx, word)) = next_word(view, pos) {
+        if out.is_full() {
+            break;
+        }
         let end = idx.saturating_add(word.len());
         pos = end;
         if !before_boundary(view, idx) {
@@ -2356,7 +2394,7 @@ fn rust_imports(view: &str) -> Vec<String> {
         if word == RUST_USE_KEYWORD {
             if let Some(semi_abs) = semicolons.at_or_after(end) {
                 let content = view.get(end..semi_abs).unwrap_or("").trim();
-                expand_use_groups("", content, 0, &mut out);
+                expand_use_groups(&mut path, content, 0, &mut out);
                 pos = semi_abs.saturating_add(1);
             }
         } else if word == RUST_MOD_KEYWORD {
@@ -2432,15 +2470,20 @@ impl<'a> NextChar<'a> {
     }
 }
 
-/// Expands a Rust `use` path below `prefix`, recursing into brace groups, and pushes each imported module into
-/// `out` ([`push_rust_module`]): the path itself, or, for a group, each item's path; a [`RUST_SELF_SEGMENT`] or
-/// [`RUST_GLOB_SEGMENT`] item imports the path before it. `depth` counts the groups already entered; a group past
-/// [`MAX_IMPORT_GROUP_DEPTH`] is ignored. O(n·d) for a path of n bytes nested d groups deep, d at most the bound.
-fn expand_use_groups(prefix: &str, path: &str, depth: usize, out: &mut UniqueStrings) {
-    let components = split_top_level_double_colon(path);
-    let mut current = prefix.to_string();
+/// Expands a Rust `use` path below the prefix held in `current`, recursing into brace groups, and pushes each
+/// imported module into `out` ([`push_rust_module`]): the path itself, or, for a group, each item's path; a
+/// [`RUST_SELF_SEGMENT`] or [`RUST_GLOB_SEGMENT`] item imports the path before it. The path is built in place in
+/// `current`, which is restored to the prefix on return, so a segment costs its own bytes, never a copy of the
+/// prefix. `depth` counts the groups already entered; a group past [`MAX_IMPORT_GROUP_DEPTH`] is ignored. The
+/// expansion stops once `out` is full ([`MAX_IMPORT_OUTPUT_BYTES`]). O(n·d) for a path of n bytes nested d groups
+/// deep, d at most the bound, plus the bytes of the modules kept, at most the budget.
+fn expand_use_groups(current: &mut String, path: &str, depth: usize, out: &mut UniqueStrings) {
+    let base = current.len();
     let mut saw_group = false;
-    for comp in components {
+    for comp in split_top_level_double_colon(path) {
+        if out.is_full() {
+            break;
+        }
         let comp = comp.trim();
         if comp.is_empty() {
             continue;
@@ -2453,30 +2496,34 @@ fn expand_use_groups(prefix: &str, path: &str, depth: usize, out: &mut UniqueStr
             for item in split_top_level_commas(unwrap_group(comp)) {
                 let item = item.trim();
                 if !item.is_empty() {
-                    expand_use_groups(&current, item, depth.saturating_add(1), out);
+                    expand_use_groups(current, item, depth.saturating_add(1), out);
+                }
+                if out.is_full() {
+                    break;
                 }
             }
         } else {
             let first = comp.split_whitespace().next().unwrap_or(comp);
             if first == RUST_SELF_SEGMENT || first == RUST_GLOB_SEGMENT {
-                push_rust_module(out, &current);
+                push_rust_module(out, current);
             } else if !first.is_empty() {
-                current = if current.is_empty() {
-                    first.to_string()
-                } else {
-                    format!("{current}/{first}")
-                };
+                if !current.is_empty() {
+                    current.push('/');
+                }
+                current.push_str(first);
             }
         }
     }
     if !saw_group {
-        push_rust_module(out, &current);
+        push_rust_module(out, current);
     }
+    current.truncate(base);
 }
 
 /// Pushes a Rust module path into `out`, skipping a path that is empty or starts with a [`RUST_SKIP_SEGMENTS`]
 /// segment. A leading [`RUST_CRATE_PREFIX`] is replaced by [`RUST_RELATIVE_PREFIX`]: the path is relative to the
-/// importing file. O(n) expected ([`UniqueStrings`]).
+/// importing file. A path that no longer fits the budget of `out` is never built ([`UniqueStrings::fits`]). O(n)
+/// expected ([`UniqueStrings`]).
 fn push_rust_module(out: &mut UniqueStrings, full: &str) {
     if full.is_empty() {
         return;
@@ -2493,8 +2540,13 @@ fn push_rust_module(out: &mut UniqueStrings, full: &str) {
         return;
     }
     if in_test_crate {
-        out.push(format!("{RUST_RELATIVE_PREFIX}{without_crate}"));
-    } else {
+        let len = RUST_RELATIVE_PREFIX
+            .len()
+            .saturating_add(without_crate.len());
+        if out.fits(len) {
+            out.push(format!("{RUST_RELATIVE_PREFIX}{without_crate}"));
+        }
+    } else if out.fits(without_crate.len()) {
         out.push(without_crate.to_string());
     }
 }
@@ -2504,6 +2556,24 @@ fn push_rust_module(out: &mut UniqueStrings, full: &str) {
 /// one, so this starting point leaves wide headroom. A group nested deeper is ignored, which leaves its import
 /// unpaired (the unit can end undetermined, never a crash), and keeps the recursion and the rescans it costs bounded.
 const MAX_IMPORT_GROUP_DEPTH: usize = 32;
+
+/// The most bytes of module paths the import reader keeps for one test file
+/// ([`TestLanguage::imported_modules`]): twice [`MAX_REVIEW_FILE_BYTES`], the largest file a review reads. A
+/// security bound on untrusted text, not a measurement: a path can repeat a prefix it already read (each item of a
+/// Rust `use a::…::{b, c, …}` group, each name of a Python `from a.….x import b, c, …`), so without a bound the
+/// paths of one 8 MiB file grow with the square of its size, terabytes before any model call. Real test files emit a
+/// few kilobytes; a reader that reaches the bound keeps the paths it read first and drops the rest, never building
+/// a path that would not fit.
+///
+/// Dropping imports is the safe direction. An import pairs a test only with the units of the imported file that
+/// the test calls, the call condition of the reference route (REQ-T04): for a rare name the reference route
+/// makes the same pair without the import, and a common name leaves the unit undetermined (silent) anyway. A
+/// dropped import therefore loses at most a pair, never turns a search complete, and can never produce a false
+/// "no test" line.
+const MAX_IMPORT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+// The import budget stays twice the file cap: raising the cap raises the budget with it, or the build fails.
+const _: () = assert!(MAX_IMPORT_OUTPUT_BYTES as u64 == MAX_REVIEW_FILE_BYTES.saturating_mul(2));
 
 /// Splits `s` on the `::` that are not inside a brace group. O(n).
 fn split_top_level_double_colon(s: &str) -> Vec<&str> {
@@ -2553,11 +2623,15 @@ fn unwrap_group(s: &str) -> &str {
 /// # Returns
 ///
 /// The module paths in text order, without duplicates. O(n): the duplicate check of each pushed path is O(L)
-/// expected for L bytes ([`UniqueStrings`]).
+/// expected for L bytes ([`UniqueStrings`]), at most [`MAX_IMPORT_OUTPUT_BYTES`] in all: reading stops once the
+/// budget is reached, and a path that would not fit is never built.
 fn python_imports(view: &str) -> Vec<String> {
-    let mut out = UniqueStrings::new();
+    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
     let mut lines = view.lines();
     while let Some(line) = lines.next() {
+        if out.is_full() {
+            break;
+        }
         // A line may hold several statements (`import os; import pkg.mod`).
         for statement in line.split(PYTHON_STATEMENT_SEPARATOR) {
             python_statement_imports(statement.trim_start(), &mut lines, &mut out);
@@ -2607,17 +2681,21 @@ fn python_statement_imports(
         if dots == 0 {
             let module = rest_module.replace('.', "/");
             if !module.is_empty() && !is_python_stdlib_first(&module) {
-                let submodules: Vec<String> = python_imported_names(&names)
-                    .map(|name| format!("{module}/{name}"))
-                    .collect();
-                out.push(module);
-                for submodule in submodules {
-                    out.push(submodule);
+                out.push(module.clone());
+                for name in python_imported_names(&names) {
+                    if !out.fits(module.len().saturating_add(1).saturating_add(name.len())) {
+                        break;
+                    }
+                    out.push(format!("{module}/{name}"));
                 }
             }
         } else if rest_module.is_empty() {
+            let prefix = relative_prefix(dots);
             for name in python_imported_names(&names) {
-                out.push(format!("{}{}", relative_prefix(dots), name));
+                if !out.fits(prefix.len().saturating_add(name.len())) {
+                    break;
+                }
+                out.push(format!("{prefix}{name}"));
             }
         } else {
             let module = format!("{}{}", relative_prefix(dots), rest_module.replace('.', "/"));
@@ -2734,7 +2812,7 @@ fn balanced(s: &str, open: char, close: char) -> bool {
 /// import its package; [`JAVA_STDLIB_PREFIXES`] packages are dropped. O(n) expected, duplicates dropped through
 /// [`UniqueStrings`].
 fn java_imports(view: &str) -> Vec<String> {
-    let mut out = UniqueStrings::new();
+    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
     for line in view.lines() {
         let trimmed = line.trim_start();
         let Some(rest) = trimmed
@@ -2772,7 +2850,7 @@ fn java_imports(view: &str) -> Vec<String> {
 /// The module paths in text order, without duplicates. The text is read word by word once, O(n), plus each
 /// specifier string read and O(L) expected per module of L bytes kept ([`UniqueStrings`]).
 fn js_imports(view: &str, text: &str) -> Vec<String> {
-    let mut out = UniqueStrings::new();
+    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
     let mut pos = 0usize;
     while let Some((idx, word)) = next_word(view, pos) {
         let end = idx.saturating_add(word.len());
@@ -2876,7 +2954,7 @@ fn strip_js_extension(path: &str) -> String {
 /// The module paths in text order, without duplicates. O(n) expected, duplicates dropped through
 /// [`UniqueStrings`].
 fn c_imports(view: &str, text: &str) -> Vec<String> {
-    let mut out = UniqueStrings::new();
+    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
     let mut offset = 0usize;
     for line in view.split('\n') {
         if let Some(q_idx) = line.find('"') {
