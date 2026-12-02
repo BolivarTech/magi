@@ -1275,10 +1275,34 @@ mod tests {
     fn imported_modules_name_repository_modules_only() {
         let reg = LanguageRegistry::new();
         let im = |p: &str, t: &str| reg.get(p).expect("known").imported_modules(t);
+        // [Loop1 W2] An absolute `from X import n` names X and each X/n: n may be a module of X; a symbol falls
+        // back to X through the association's suffix search.
         assert_eq!(
             im("t.py", "from pkg.audit import check\nimport os\n"),
-            vec!["pkg/audit".to_string()]
+            vec!["pkg/audit".to_string(), "pkg/audit/check".to_string()]
         );
+        assert!(im("t.py", "from pkg import audit\n").contains(&"pkg/audit".to_string()));
+        assert_eq!(
+            im("t.py", "from pkg import audit as a, pay\n"),
+            vec![
+                "pkg".to_string(),
+                "pkg/audit".to_string(),
+                "pkg/pay".to_string()
+            ]
+        );
+        assert_eq!(
+            im(
+                "t.py",
+                "from pkg import (\n    audit,\n    pay as p,\n)\nimport pkg.ring\n"
+            ),
+            vec![
+                "pkg".to_string(),
+                "pkg/audit".to_string(),
+                "pkg/pay".to_string(),
+                "pkg/ring".to_string()
+            ]
+        );
+        assert_eq!(im("t.py", "from pkg import *\n"), vec!["pkg".to_string()]);
         assert_eq!(
             im("main.cc", "#include \"my_lib.h\"\n#include <vector>\n"),
             vec!["my_lib".to_string()]
@@ -1355,7 +1379,11 @@ mod tests {
         // CRLF gives the same modules (Review Focus 2): no module name keeps a trailing carriage return.
         assert_eq!(
             im("t.py", "from pkg.audit import check\r\nimport pkg.pay\r\n"),
-            vec!["pkg/audit".to_string(), "pkg/pay".to_string()]
+            vec![
+                "pkg/audit".to_string(),
+                "pkg/audit/check".to_string(),
+                "pkg/pay".to_string()
+            ]
         );
         assert_eq!(
             im("main.cc", "#include \"my_lib.h\"\r\n"),

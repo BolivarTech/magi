@@ -3234,6 +3234,56 @@ mod tests {
     }
 
     #[test]
+    fn a_from_package_import_of_a_module_confirms_the_prefix_even_when_the_reference_is_cut() {
+        // [Loop1 W2] T-S14 written as `from pkg import audit` (REQ-T02b, T02c): eleven production callers make
+        // `check` and `load` common, so only the import can associate. A symbol import (`from pkg.config import
+        // load`) still pairs with its module.
+        let mut new: Vec<(String, String)> = vec![
+            (
+                "src/pkg/audit.py".into(),
+                "def check():\n    return 1\n".into(),
+            ),
+            (
+                "src/pkg/config.py".into(),
+                "def load():\n    return 1\n".into(),
+            ),
+            (
+                "tests/unit/test_audit_fidelity.py".into(),
+                "from pkg import audit\ndef test_f():\n    assert audit.check() == 1\n".into(),
+            ),
+            (
+                "tests/test_app_startup.py".into(),
+                "from pkg.config import load\ndef test_s():\n    assert load() == 1\n".into(),
+            ),
+        ];
+        for i in 0..11 {
+            new.push((
+                format!("src/pkg/c{i:02}.py"),
+                "def c():\n    return check() + load()\n".into(),
+            ));
+        }
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let mut changed: Vec<(&str, &str, (u32, u32))> = vec![
+            ("src/pkg/audit.py", "check", (1, 2)),
+            ("src/pkg/config.py", "load", (1, 2)),
+        ];
+        for (p, _) in &refs[2..] {
+            changed.push((*p, "", (1, 3)));
+        }
+        let (a, u) = associated(&refs, &changed);
+        assert_eq!(
+            a.state(&u[0]),
+            UnitTestState::Tested,
+            "audit by `from pkg import audit`"
+        );
+        assert_eq!(
+            a.state(&u[1]),
+            UnitTestState::Tested,
+            "config by the symbol import"
+        );
+    }
+
+    #[test]
     fn an_include_associates_even_when_the_reference_is_cut() {
         // [CP2-1-C10] T-S16 isolated from REQ-T04: eleven production callers make `factorial` common, and
         // `tests/main.cc` matches no code file by name; only the include can associate.
