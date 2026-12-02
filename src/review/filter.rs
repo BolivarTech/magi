@@ -1368,6 +1368,22 @@ mod tests {
     }
 
     #[test]
+    fn a_candidate_path_the_filter_would_leave_out_by_name_is_not_readable() {
+        // [Loop3 2A L7] REQ-T15 b: `path_is_readable` is the only gate between a conventional test path and a read
+        // whose text goes to the trio; nothing pinned it, so `→ true` stayed green. An ignored name, a path under a
+        // never-reviewed folder and a secret-shaped name are not read; a plain test path is.
+        let plain = "tests/test_app.py";
+        assert!(path_is_readable(plain, &|_| false));
+        assert!(!path_is_readable(plain, &|p| p == plain), "ignored");
+        assert!(
+            !path_is_readable(".git/tests/test_app.py", &|_| false),
+            "never reviewed"
+        );
+        let secret = concat!("tests/ghp_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ".py"); // allow-secret-scan
+        assert!(!path_is_readable(secret, &|_| false), "secret-shaped name");
+    }
+
+    #[test]
     fn a_file_is_declared_masked_only_when_a_mask_happened() {
         // [MAGI S6 MS3 loop16, R6a1 Melchior] `kept_verdict` took the pattern from
         // `find_secret(diff)` when neither side was masked: a diff quoting a credential that no

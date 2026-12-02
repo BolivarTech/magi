@@ -3804,6 +3804,56 @@ mod tests {
     }
 
     #[test]
+    fn planning_reads_no_candidate_test_the_filter_would_leave_out() {
+        // [Loop3 2A L7] REQ-T15 b: planning hands the association the filter's path rules (`path_is_readable` over
+        // the review's `is_ignored`). Nothing pinned that wiring: association tests inject their own closure, so a
+        // call site passing `|_| true` stayed green. With the conventional test path ignored, the candidate is not
+        // read and the unit is Undetermined; readable, the same fixture is Tested.
+        use crate::review::test_support::MapSource;
+        let code = "def parse():\n    return 1\n";
+        let test = "from app import parse\n\ndef test_parse():\n    assert parse() == 1\n";
+        let inner = MapSource::new(&[("src/app.py", code), ("tests/test_app.py", test)], &[]);
+        let source = CachedSource::new(&inner);
+        let registry = LanguageRegistry::new();
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
+        let fake = FakeRag(assembled(vec![]));
+        let unit = UnitKey {
+            file: "src/app.py".into(),
+            lines: (1, 2),
+            old_side: false,
+        };
+        let state = |ignored: &dyn Fn(&str) -> bool| {
+            let planned = filter_and_plan_with(
+                vec![ReviewFile {
+                    path: "src/app.py".into(),
+                    diff: None,
+                }],
+                &source,
+                false,
+                false,
+                &registry,
+                ignored,
+                &pool,
+                Some(&fake as &dyn RagSource),
+            )
+            .expect("plans");
+            (
+                planned.tests.state(&unit),
+                planned.tests.tests_of(&unit).len(),
+            )
+        };
+        assert_eq!(
+            state(&|_| false),
+            (UnitTestState::Tested, 1),
+            "fixture: a readable candidate associates"
+        );
+        assert_eq!(
+            state(&|p| p == "tests/test_app.py"),
+            (UnitTestState::Undetermined, 0)
+        );
+    }
+
+    #[test]
     fn batch_index_is_its_position() {
         // [MAGI S6 MS3 loop13, R4] Prompts, contexts and metrics pair with batches by position
         // (`zip`, `contexts.get(i)`), so the planner's `index` must equal the position.
