@@ -19,9 +19,9 @@ use magi_core::reporting::MagiReport;
 use sha2::{Digest, Sha256};
 
 use super::batching::{
-    file_header, item_reviews, new_side_hunks, plan_batches, plan_batches_grouped,
+    file_header, item_reviews, new_side_hunks, plan_batches, plan_batches_relaxed,
     prompt_limit_tokens, unit_item_starts, BatchItem, BodyLine, Companion, HunkChange, HunkLine,
-    HunkLines, ReviewBatch, LINE_NUMBER_LEGEND,
+    HunkLines, Limits, ReviewBatch, LINE_NUMBER_LEGEND,
 };
 use super::clock::{batch_wall_clock_secs, pre_budget};
 use super::consolidate::{
@@ -134,12 +134,15 @@ pub(crate) const ALL_SKIPPED_NOTE: &str =
     "Tests named for this unit are all marked skipped or disabled.";
 /// Most per-unit note lines one batch carries (REQ-T08b); the notes of the units past it collapse
 /// into one [`NOTES_LEFT_OUT_SUMMARY`] line, written in addition. Starting point (CP1-1), not a
-/// measurement: it bounds [`NOTES_RESERVE_TOKENS`], which every batch of a diff review pays.
+/// measurement: it bounds [`NOTES_RESERVE_TOKENS`], which a diff batch that can carry notes pays.
 const MAX_NOTES_PER_BATCH: usize = 8;
-/// Most characters of a path, and of a unit label, that a note writes (before [`LABEL_CUT_MARK`]).
-/// Starting point (CP1-1), not a measurement: a path or a label comes from the reviewed code and
-/// has no length bound of its own.
-const MAX_NOTE_LABEL_CHARS: usize = 120;
+/// Most bytes of a path, and of a unit label, that a note writes (before [`LABEL_CUT_MARK`]), cut on
+/// a character boundary. Starting point, not a measurement: a path or a label comes from the
+/// reviewed code and has no length bound of its own; 64 bytes hold the paths and unit names of
+/// typical repositories whole (a real note line is ~150-250 bytes), and bounding it in bytes,
+/// not characters, keeps [`NOTES_RESERVE_TOKENS`] at a few hundred tokens (Loop 1 review W3: a
+/// bound of 120 characters at 4 bytes each made it ~2 245).
+const MAX_NOTE_FIELD_BYTES: usize = 64;
 /// What a note writes between its path and its label.
 const NOTE_PATH_SEPARATOR: &str = ": `";
 /// What a note writes between its label and its fixed text.
@@ -150,8 +153,6 @@ const NOTES_OPEN: &str = "\n";
 const NOTE_NUMBER_PLACEHOLDER_BYTES: usize = 3;
 /// Digits of the widest number a placeholder can take: `usize::MAX` has 20 in decimal.
 const MAX_NOTE_NUMBER_DIGITS: usize = 20;
-/// Bytes one character can take in UTF-8.
-const MAX_UTF8_CHAR_BYTES: usize = 4;
 /// Every fixed text a per-unit note can end with.
 const NOTE_TEXTS: [&str; 8] = [
     TESTS_ELSEWHERE_NOTE,
@@ -196,11 +197,11 @@ const fn widest_note_text(texts: &[&str]) -> usize {
 }
 
 /// The most bytes one per-unit note line takes with its line break: a path and a label, each cut to
-/// [`MAX_NOTE_LABEL_CHARS`] characters of the widest kind followed by [`LABEL_CUT_MARK`], the two
-/// separators and the widest fixed text. Exact: a path and a label of 4-byte characters past the
-/// cut and the widest text reach it (`the_notes_reserve_is_exactly_the_widest_block…`).
-const NOTE_LINE_MAX_BYTES: usize = 2
-    * (MAX_NOTE_LABEL_CHARS * MAX_UTF8_CHAR_BYTES + LABEL_CUT_MARK.len())
+/// [`MAX_NOTE_FIELD_BYTES`] bytes followed by [`LABEL_CUT_MARK`], the two separators and the widest
+/// fixed text. Exact: a path and a label past the cut whose characters end on the cut (ASCII, or
+/// 4-byte characters, 64 being a multiple of 4) and the widest text reach it
+/// (`the_notes_reserve_is_exactly_the_widest_block…`).
+const NOTE_LINE_MAX_BYTES: usize = 2 * (MAX_NOTE_FIELD_BYTES + LABEL_CUT_MARK.len())
     + NOTE_PATH_SEPARATOR.len()
     + NOTE_LABEL_SEPARATOR.len()
     + widest_note_text(&NOTE_TEXTS)
@@ -211,8 +212,9 @@ const NOTE_LINE_MAX_BYTES: usize = 2
 /// line with its widest count, each with its line break: the widest block a batch can write, no more.
 /// An upper bound by construction:
 /// `estimate_tokens` is monotonic in bytes and the rounding of a sum never passes the rounded sum
-/// of its parts. Taken off the planner's limit once per batch, only in diff modes ([`plan_limit`]),
-/// as [`CONTEXT_HEADING`] is.
+/// of its parts. 581 tokens. Taken off the planner's limit once per batch, as [`CONTEXT_HEADING`]
+/// is, only when the review can write a note at all ([`notes_reserved`]); a batch the planner had
+/// to plan without it carries no note ([`carries_notes`]).
 const NOTES_RESERVE_TOKENS: usize = (NOTES_OPEN.len()
     + MAX_NOTES_PER_BATCH * NOTE_LINE_MAX_BYTES
     + widest_note_text(&[NOTES_LEFT_OUT_SUMMARY])
@@ -253,9 +255,24 @@ fn cut_chars(s: &str, max: usize) -> String {
     cut
 }
 
+/// `s` cut to at most `max` bytes on a character boundary, followed by [`LABEL_CUT_MARK`] when it
+/// was longer. O(n).
+fn cut_bytes(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    let mut cut = s.get(..end).unwrap_or_default().to_string();
+    cut.push_str(LABEL_CUT_MARK);
+    cut
+}
+
 /// One note: the unit's path ([`display_path`]) and its label, each masked ([`mask_secrets`]),
-/// escaped ([`escape_fence`], then control characters) and cut to [`MAX_NOTE_LABEL_CHARS`]
-/// characters, followed by `text`. The result is one line: no character of the path or the label
+/// escaped ([`escape_fence`], then control characters) and cut to [`MAX_NOTE_FIELD_BYTES`]
+/// bytes ([`cut_bytes`]), followed by `text`. The result is one line: no character of the path or the label
 /// can break it, open a frame or forge another note ([CP2-2-C11]).
 ///
 /// `None` when the label is empty, still has the shape of a secret after masking, carries a mask
@@ -271,9 +288,9 @@ fn note_line(path: &str, label: &str, text: &str) -> Option<String> {
         return None;
     }
     let field = |s: &str| {
-        cut_chars(
+        cut_bytes(
             &crate::review::secrets::escape_controls(&escape_fence(&mask_secrets(s))),
-            MAX_NOTE_LABEL_CHARS,
+            MAX_NOTE_FIELD_BYTES,
         )
     };
     Some(format!(
@@ -771,6 +788,7 @@ pub async fn run_review(
         index,
         tests,
         labels,
+        notes: notes_on,
     } = with_not_utf8(
         filter_and_plan_with(
             resolved.files,
@@ -842,15 +860,15 @@ pub async fn run_review(
                 rag,
                 &index,
                 &tests,
-                plan_limit(limit, by_diff, true),
+                plan_limit(limit, notes_on, true),
                 &source,
             );
             let given = rag;
             let rag = bound.as_deref().unwrap_or(rag);
             ensure_bound_reserve(given, rag, planned)?;
-            // REQ-T08b: in a diff review the context keeps the room of the notes, as the planner did.
-            let room = plan_limit(limit, by_diff, false);
-            prepare_contexts_tracked(rag, given, &source, &batches, room, &mut summary).await?
+            // REQ-T08b: a batch that carries notes keeps their room, as the planner did.
+            let room = |batch: &ReviewBatch| context_room(batch, notes_on, limit);
+            prepare_contexts_tracked(rag, given, &source, &batches, &room, &mut summary).await?
         }
         None => (
             vec![Vec::new(); batches.len()],
@@ -864,7 +882,8 @@ pub async fn run_review(
         .zip(&fates)
         .map(|((batch, sent), fates)| {
             let delivered = DeliveredTests::new(&tests, batch, fates, sent);
-            batch_notes(batch, &placement, &tests, &delivered, by_diff)
+            let carries = by_diff && carries_notes(batch, notes_on, limit);
+            batch_notes(batch, &placement, &tests, &delivered, carries)
         })
         .collect();
     // MAGI FIX (MS3 §6 loop6): every prompt is rendered now, before a caller's deadline is read
@@ -1238,15 +1257,20 @@ fn filter_and_plan_with(
             // [CP2-3-C8] Each changed unit's item, decided once: what `companion`, the pre-check and
             // the delivery read as the units of an item.
             tests.set_item_starts(unit_item_starts(&filtered.kept, &units, source, registry)?);
-            let plan_limit = plan_limit(limit, by_diff, true);
+            let notes = notes_reserved(by_diff, true, &tests);
+            let plan_limit = plan_limit(limit, notes, true);
             let planned = {
                 let bound = bind(rag, &index, &tests, plan_limit, source);
                 let rag = bound.as_deref().unwrap_or(rag);
-                plan_batches_grouped(
+                // Fail open (REQ-T08b): an item that fits only without the notes room still plans.
+                plan_batches_relaxed(
                     &filtered.kept,
                     source,
                     registry,
-                    plan_limit,
+                    Limits {
+                        packed: plan_limit,
+                        alone: self::plan_limit(limit, false, true),
+                    },
                     &|item| rag.companion(item),
                     &tests,
                 )
@@ -1261,10 +1285,11 @@ fn filter_and_plan_with(
                 &filtered.kept,
                 source,
                 registry,
-                plan_limit(limit, by_diff, false),
+                plan_limit(limit, false, false),
             ),
         ),
     };
+    let notes = notes_reserved(by_diff, rag.is_some(), &tests);
     // MAGI FIX (S6 loop 4): when the kept files give no batch (all empty, or diffs without a
     // hunk), the error names what the filter left out, as the filter's own error does.
     let batches = planned.map_err(|e| with_filter_skips(e, &filtered.skipped))?;
@@ -1275,22 +1300,54 @@ fn filter_and_plan_with(
         index,
         tests,
         labels,
+        notes,
     })
 }
 
 /// The per-batch limit the planner packs with: the prompt limit less [`NOTES_RESERVE_TOKENS`] when
-/// the review is by diff (D7: a whole-file or directory review carries no note, so it keeps that
-/// room) and less [`CONTEXT_HEADING`] with a context source, which every batch with context
-/// carries. The one definition the planner, the bound source and the run read, so `companion`
-/// answers the same in all three. O(1).
-fn plan_limit(prompt_limit: usize, by_diff: bool, with_rag: bool) -> usize {
-    let notes = if by_diff { NOTES_RESERVE_TOKENS } else { 0 };
+/// `notes` (the review can write notes, [`notes_reserved`]) and less [`CONTEXT_HEADING`] with a
+/// context source, which every batch with context carries. The one definition the planner, the
+/// bound source and the run read, so `companion` answers the same in all three. O(1).
+fn plan_limit(prompt_limit: usize, notes: bool, with_rag: bool) -> usize {
+    let notes = if notes { NOTES_RESERVE_TOKENS } else { 0 };
     let heading = if with_rag {
         estimate_tokens(CONTEXT_HEADING)
     } else {
         0
     };
     prompt_limit.saturating_sub(notes).saturating_sub(heading)
+}
+
+/// Whether a review keeps room for fixed notes (REQ-T08b): only a review by diff (D7: a whole-file
+/// or directory review carries no note), with a context source (without one there is no
+/// association) and with a changed unit whose state can give a line
+/// ([`TestAssociation::may_note`]). Otherwise the planner keeps the limit it had before notes
+/// existed. O(u).
+fn notes_reserved(by_diff: bool, with_rag: bool, tests: &TestAssociation) -> bool {
+    by_diff && with_rag && tests.may_note()
+}
+
+/// Whether `batch` carries notes: the review reserved their room (`notes`) and the batch's planned
+/// tokens fit the planner's limit with that room taken off (`plan_limit(prompt_limit, true,
+/// true)`). A batch past it holds the one item that fitted only without the room (fail open,
+/// [`plan_batches_relaxed`]): it gets no note, as an undetermined unit gets none (REQ-T14c), and
+/// its context keeps the whole limit. The one predicate the pre-check's room ([`context_room`])
+/// and the notes read, from the planner's own numbers, so the pre-check charges what the planner
+/// charged (REQ-T08). O(1).
+fn carries_notes(batch: &ReviewBatch, notes: bool, prompt_limit: usize) -> bool {
+    notes
+        && batch.tokens.saturating_add(batch.companion_tokens)
+            <= plan_limit(prompt_limit, true, true)
+}
+
+/// The room the pre-check and the context of `batch` keep under `prompt_limit`: the prompt limit,
+/// less [`NOTES_RESERVE_TOKENS`] when the batch carries notes ([`carries_notes`]). O(1).
+fn context_room(batch: &ReviewBatch, notes: bool, prompt_limit: usize) -> usize {
+    plan_limit(
+        prompt_limit,
+        carries_notes(batch, notes, prompt_limit),
+        false,
+    )
 }
 
 /// The changed units of a review, in range order and, within a file, by line, without duplicates:
@@ -1430,6 +1487,8 @@ struct Planned {
     tests: TestAssociation,
     /// Each changed unit's label, for the notes of its batch; empty without RAG.
     labels: BTreeMap<UnitKey, String>,
+    /// Whether the planner kept room for fixed notes ([`notes_reserved`]).
+    notes: bool,
 }
 
 /// `rag` bound to one review's index, test association and content source, or `None` when it
@@ -2640,7 +2699,8 @@ fn units_over_limit(batch_index: usize, units: &[ContextItem]) -> String {
 /// # Errors
 ///
 /// The first error of `rag`, and [`ReviewError::TooLargeForBatch`] when a batch's containing
-/// units alone pass `limit` (`oversized_unit_fails_closed`), all before any trio call; with the
+/// units alone pass its room (`room(batch)`, `oversized_unit_fails_closed`), all before any trio
+/// call; with the
 /// units the source declares ([`RagSource::units_for`]), before any `context_for` and its
 /// embedder calls (`oversized_units_fail_first`).
 async fn prepare_contexts_tracked(
@@ -2648,7 +2708,7 @@ async fn prepare_contexts_tracked(
     given: &dyn RagSource,
     sources: &dyn ContentSource,
     batches: &[ReviewBatch],
-    limit: usize,
+    room: &(dyn Fn(&ReviewBatch) -> usize + Sync),
     summary: &mut ReviewSummary,
 ) -> Result<(Vec<Vec<ContextItem>>, Vec<TestFates>), ReviewError> {
     // MAGI FIX (MS3 §6 loop10): units past the limit failed after earlier batches' calls.
@@ -2660,6 +2720,7 @@ async fn prepare_contexts_tracked(
     let mut pre_units: Vec<PromisedUnits> = Vec::with_capacity(batches.len());
     let mut seen: HashSet<DedupKey> = HashSet::new();
     for batch in batches {
+        let limit = room(batch);
         let promised = distinct_units(rag.units_for(batch)?, &mut seen);
         let identity = unit_identity(promised.iter());
         let egress: Vec<ContextEgress> = promised.into_iter().map(context_egress).collect();
@@ -2693,6 +2754,7 @@ async fn prepare_contexts_tracked(
     let mut contexts = Vec::with_capacity(batches.len());
     let mut fates = Vec::with_capacity(batches.len());
     for (batch, (pre, promised)) in batches.iter().zip(pre_units) {
+        let limit = room(batch);
         let mut assembled = rag.context_for(batch).await?;
         let mut fate = TestFates {
             reached: test_spots(assembled.items.iter()),
@@ -2851,7 +2913,7 @@ async fn prepare_contexts(
 ) -> Result<Vec<Vec<ContextItem>>, ReviewError> {
     // These callers declare no masked test: an empty source masks nothing.
     let no_source = crate::review::test_support::MapSource::new(&[], &[]);
-    prepare_contexts_tracked(rag, given, &no_source, batches, limit, summary)
+    prepare_contexts_tracked(rag, given, &no_source, batches, &|_| limit, summary)
         .await
         .map(|(contexts, _)| contexts)
 }
@@ -3487,12 +3549,6 @@ mod tests {
     /// numbers) per batch, two never together. Derived from the fraction so the fixture follows
     /// it. (T3.7: it was 120 tokens before the lines were numbered.)
     const POOL_WINDOW: usize = 280 * 100 / BATCH_WINDOW_FRACTION_PERCENT;
-
-    /// [`POOL_WINDOW`] for a review by diff, which plans with [`NOTES_RESERVE_TOKENS`] less (T6,
-    /// REQ-T08b): the same room the fixtures above were sized for. [CP2-5-C1] These reviews have
-    /// no context source, so they never carry a note, but the planner's limit is one definition.
-    const DIFF_POOL_WINDOW: usize =
-        POOL_WINDOW + (NOTES_RESERVE_TOKENS * 100).div_ceil(BATCH_WINDOW_FRACTION_PERCENT);
 
     #[test]
     fn the_index_takes_definitions_and_occurrences_from_the_new_side_only() {
@@ -4539,7 +4595,7 @@ mod tests {
         let client = MockDecisionClient::new();
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
         let r = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4601,7 +4657,7 @@ mod tests {
         let client = MockDecisionClient::new();
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
         let r = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4672,7 +4728,7 @@ mod tests {
             .returning(|r| answer(r.model().unwrap_or(""), "real_defect", 0.95));
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -4928,7 +4984,7 @@ mod tests {
             .returning(|r| answer(r.model().unwrap_or(""), "real_defect", 0.95));
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -5087,7 +5143,7 @@ mod tests {
         let client = gate_always("false_positive");
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -5173,7 +5229,7 @@ mod tests {
         let client = gate_always("real_defect");
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
         let out = run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -5268,7 +5324,7 @@ mod tests {
         let client = gate_always("real_defect");
         let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
         let registry = LanguageRegistry::new();
-        let pool = vec![("m".to_string(), Some(DIFF_POOL_WINDOW))];
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW))];
         run_review(
             ReviewRequest {
                 input: ReviewInput::Uncommitted,
@@ -10439,9 +10495,10 @@ mod tests {
         // [CP2-1-C21] REQ-T08b, proven against the theoretical maximum instead of a fixture: label and path past
         // the cut and made of 4-byte characters, every fixed text (`{n}` at its widest), MAX_NOTES_PER_BATCH such
         // lines and the summary line (`{k}` at its widest), one per line.
-        // Characters `note_line` may spend on separators between path, label and text.
-        const NOTE_LINE_SLACK_CHARS: usize = 16;
-        let wide = "\u{1D11E}".repeat(MAX_NOTE_LABEL_CHARS * 3);
+        // Bytes `note_line` may spend on separators and cut marks between path, label and text. [Loop1 W3] The
+        // fields are cut in bytes now, so the bound is in bytes (it was in characters).
+        const NOTE_LINE_SLACK_BYTES: usize = 16;
+        let wide = "\u{1D11E}".repeat(MAX_NOTE_FIELD_BYTES);
         let path = format!("src/{wide}.py");
         let elsewhere = TESTS_ELSEWHERE_NOTE.replace("{n}", &usize::MAX.to_string());
         let summary = NOTES_LEFT_OUT_SUMMARY.replace("{k}", &usize::MAX.to_string());
@@ -10460,10 +10517,9 @@ mod tests {
             let line = note_line(&path, &wide, text).expect("a plain label gets its line");
             assert!(line.ends_with(text), "{line}");
             assert!(
-                line.chars().count()
-                    <= 2 * MAX_NOTE_LABEL_CHARS + text.chars().count() + NOTE_LINE_SLACK_CHARS,
-                "path and label are both cut: {} chars",
-                line.chars().count()
+                line.len() <= 2 * MAX_NOTE_FIELD_BYTES + text.len() + NOTE_LINE_SLACK_BYTES,
+                "path and label are both cut: {} bytes",
+                line.len()
             );
             // [RD2-D9] `repeat_n`: `repeat(..).take(..)` is `clippy::manual_repeat_n` under `-D warnings`.
             let block: String = std::iter::repeat_n(line.as_str(), MAX_NOTES_PER_BATCH)
@@ -10487,7 +10543,7 @@ mod tests {
         // widest fixed text with its placeholder at 20 digits, MAX_NOTES_PER_BATCH such lines, the summary line with
         // a 20-digit count, and the opener. Dropping the summary term or the placeholder widening shrinks the bound
         // below this block; any slack left in it makes the bound larger than the block.
-        let wide = "\u{1D11E}".repeat(MAX_NOTE_LABEL_CHARS * 3);
+        let wide = "\u{1D11E}".repeat(MAX_NOTE_FIELD_BYTES);
         let digits = usize::MAX.to_string();
         let line = [
             TESTS_ELSEWHERE_NOTE,

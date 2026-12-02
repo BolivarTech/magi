@@ -361,6 +361,15 @@ impl TestAssociation {
             .unwrap_or(UnitTestState::Undetermined)
     }
 
+    /// Whether any changed unit's state can give a fixed note (anything but Undetermined): every
+    /// note, the test side of REQ-T09 included, names a unit in such a state, so without one a
+    /// review writes no note and needs no room for notes (REQ-T08b). O(u).
+    pub(crate) fn may_note(&self) -> bool {
+        self.states
+            .iter()
+            .any(|state| *state != UnitTestState::Undetermined)
+    }
+
     /// Every associated test of a unit, uncapped by the delivery caps, in the order of REQ-T10b:
     /// changed first, then unchanged; within each group the smaller token cost first; at equal
     /// cost, range order (the test file's place among the range files, then its first line; an

@@ -127,7 +127,8 @@ pub struct ReviewBatch {
     /// in `companion_tokens`, and whoever adds their text scans it for secrets.
     pub tokens: usize,
     /// Tokens of the distinct companions ([`plan_batches_with`]) charged to the batch, once per
-    /// key; 0 with no companion. `tokens + companion_tokens` never passes the batch limit.
+    /// key; 0 with no companion. `tokens + companion_tokens` never passes the batch limit (the
+    /// relaxed limit for a batch `plan_batches_relaxed` gave one group of its own).
     pub companion_tokens: usize,
 }
 
@@ -822,6 +823,51 @@ pub(crate) fn plan_batches_grouped(
     companion: &dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
     tests: &TestAssociation,
 ) -> Result<Vec<ReviewBatch>, ReviewError> {
+    plan_batches_relaxed(
+        files,
+        source,
+        registry,
+        Limits {
+            packed: limit_tokens,
+            alone: limit_tokens,
+        },
+        companion,
+        tests,
+    )
+}
+
+/// The two per-batch limits of a plan: what items are packed under, and what one group that does
+/// not fit `packed` may still take alone. `alone` is at least `packed`; they are equal unless a
+/// room is reserved off the packed limit (the notes of a diff review, REQ-T08b).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// The limit items are packed under.
+    pub(crate) packed: usize,
+    /// The limit one group that does not fit `packed` may take, in a batch of its own.
+    pub(crate) alone: usize,
+}
+
+/// [`plan_batches_grouped`] with a relaxed limit for a group alone (fail open, REQ-T08b): a group
+/// that does not fit an empty batch under `limits.packed` but fits under `limits.alone` closes the
+/// open batch and takes one of its own, which nothing joins; that batch is the only kind whose
+/// `tokens + companion_tokens` passes `limits.packed`, which is how a reader tells it (the room it
+/// was planned without is not there). Only a group that does not fit `limits.alone` either is
+/// [`ReviewError::TooLargeForBatch`], reported against `limits.alone`. With equal limits, it is
+/// [`plan_batches_grouped`] exactly. Grouping and a whole file's split read `limits.packed`.
+/// Complexity as [`plan_batches_grouped`].
+///
+/// # Errors
+///
+/// As [`plan_batches_grouped`].
+pub(crate) fn plan_batches_relaxed(
+    files: &[ReviewFile],
+    source: &dyn ContentSource,
+    registry: &LanguageRegistry,
+    limits: Limits,
+    companion: &dyn Fn(&BatchItem) -> Result<Vec<Companion>, ReviewError>,
+    tests: &TestAssociation,
+) -> Result<Vec<ReviewBatch>, ReviewError> {
+    let limit_tokens = limits.packed;
     let mut slots = Vec::new();
     for file in files {
         let header = file_header(&file.path);
@@ -861,7 +907,7 @@ pub(crate) fn plan_batches_grouped(
     }
     let groups = group_order(&slots, tests, limit_tokens);
     let mut taken: Vec<Option<Slot>> = slots.into_iter().map(Some).collect();
-    let mut packer = Packer::new(limit_tokens);
+    let mut packer = Packer::new(limits);
     for group in groups {
         let group: Vec<Slot> = group
             .into_iter()
@@ -1416,6 +1462,7 @@ fn whole_file_items(
 /// The greedy packer: the open batch, the finished ones, and what the open batch already holds.
 struct Packer {
     limit: usize,
+    alone_limit: usize,
     done: Vec<ReviewBatch>,
     items: Vec<BatchItem>,
     tokens: usize,
@@ -1425,10 +1472,12 @@ struct Packer {
 }
 
 impl Packer {
-    /// An empty packer for batches of at most `limit` tokens.
-    fn new(limit: usize) -> Self {
+    /// An empty packer for batches of at most `limits.packed` tokens, a group that fits only
+    /// `limits.alone` taking a batch of its own.
+    fn new(limits: Limits) -> Self {
         Self {
-            limit,
+            limit: limits.packed,
+            alone_limit: limits.alone.max(limits.packed),
             done: Vec::new(),
             items: Vec::new(),
             tokens: 0,
@@ -1445,24 +1494,30 @@ impl Packer {
     ///
     /// # Errors
     ///
-    /// [`ReviewError::TooLargeForBatch`] when the group does not fit an empty batch (naming its
-    /// first item); an empty group adds nothing.
+    /// A group that fits an empty batch only under the alone limit closes the open batch and takes
+    /// one of its own, closed behind it so nothing joins it ([`plan_batches_relaxed`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ReviewError::TooLargeForBatch`] when the group does not fit an empty batch under the alone
+    /// limit (naming its first item); an empty group adds nothing.
     fn add(&mut self, group: Vec<Slot>) -> Result<(), ReviewError> {
         let Some(first) = group.first() else {
             return Ok(());
         };
         let charges: Vec<Charge<'_>> = group.iter().map(Slot::charge).collect();
         let alone = empty_batch_tokens(&charges);
-        if alone > self.limit {
+        if alone > self.alone_limit {
             return Err(ReviewError::TooLargeForBatch {
                 what: first.item.describe(),
                 tokens: alone,
-                limit: self.limit,
+                limit: self.alone_limit,
             });
         }
+        let relaxed = alone > self.limit;
         let need = added_tokens(&charges, &self.files, &self.keys);
         let used = self.tokens.saturating_add(self.companion_tokens);
-        if used.saturating_add(need) > self.limit {
+        if relaxed || used.saturating_add(need) > self.limit {
             self.close();
         }
         for slot in group {
@@ -1476,6 +1531,9 @@ impl Packer {
             }
             self.tokens = self.tokens.saturating_add(slot.tokens);
             self.items.push(slot.item);
+        }
+        if relaxed {
+            self.close();
         }
         Ok(())
     }

@@ -7428,7 +7428,7 @@ mod tests {
             .expect("the line");
         assert!(
             line.chars().count() < 300,
-            "label cut to MAX_NOTE_LABEL_CHARS"
+            "label cut to MAX_NOTE_FIELD_BYTES"
         );
     }
 
@@ -7456,7 +7456,7 @@ mod tests {
         // T-S10). The window is the smallest the plan accepts, so the batch passes the limit less the reserve.
         // Mutation: no relaxation → the smallest accepted window leaves room for the notes and the line appears;
         // relaxation without silencing → the line appears (or the prompt passes its limit).
-        let text = python_function("parse", 40);
+        let text = python_function("parse", 400);
         let (_t, ws) = two_commits(
             &[("src/app.py", &text)],
             &[("src/app.py", Some(&text.replacen("= 0", "= 1", 1)))],
