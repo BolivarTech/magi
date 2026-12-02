@@ -2018,6 +2018,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_combined_jest_each_form_is_a_test_unit_and_its_skip_form_is_skipped() {
+        // L3: `it.skip.each` and `it.only.each` read as one callee that was in no table: a file of only such tests had
+        // no test unit and its code a false «no hay». The `.skip.each` forms are skipped, the `.only.each` forms run.
+        let reg = LanguageRegistry::new();
+        for path in ["bar.test.ts", "bar.test.js"] {
+            let ex = reg.get(path).expect("known");
+            for (callee, skipped) in [
+                ("it.skip.each", true),
+                ("test.skip.each", true),
+                ("describe.skip.each", true),
+                ("it.only.each", false),
+                ("test.only.each", false),
+                ("describe.only.each", false),
+            ] {
+                let src = format!(
+                    "{callee}([[1, 2]])('pays %i', (a, b) => {{\n  expect(pay(a)).toBe(b);\n}});\n"
+                );
+                let units = ex.extract_units(&src, path, ChangedLines::All);
+                let unit = units.first().expect("fixture: one unit");
+                assert!(ex.is_test_unit(unit), "{path}: {callee}");
+                assert_eq!(
+                    ex.is_skipped_test(&unit.content),
+                    skipped,
+                    "{path}: {callee}"
+                );
+            }
+        }
+    }
+
     /// [CP2-2-C22] T-S44 / REQ-T16d, one row per mark and language: (path, unit text with the attribute or
     /// decorator lines above it, skipped?). Includes the mark in a comment or a string (does not count), `xfail`
     /// (runs, so not a skip), a conditional mark (counts) and the Catch2 tag (a string that does count).

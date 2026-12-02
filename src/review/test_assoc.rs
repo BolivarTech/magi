@@ -2640,6 +2640,25 @@ mod tests {
     }
 
     #[test]
+    fn a_combined_jest_only_each_test_associates_its_code() {
+        // L3: a file holding only `it.only.each` tests had no test unit, so `pay` read as «no hay».
+        let (a, u) = associated(
+            &[
+                ("src/pay.js", "export function pay(a) {\n  return a;\n}\n"),
+                (
+                    "src/pay.test.js",
+                    "it.only.each([[1]])('pays', (a) => {\n  expect(pay(a)).toBe(1);\n});\n",
+                ),
+            ],
+            &[
+                ("src/pay.js", "pay", (1, 3)),
+                ("src/pay.test.js", "", (1, 3)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
     fn a_relative_python_import_resolves_against_the_test_folder_only() {
         // [CP2-9-C1] Melchior CP2-9: `from .audit import check` names tests/unit/audit.py, which does not exist. Read as
         // the bare module `audit`, the right-prefix rule paired it with src/pkg/audit.py; with `check` common (cut, D1)
