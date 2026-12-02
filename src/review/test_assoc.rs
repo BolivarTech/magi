@@ -1983,7 +1983,8 @@ impl<'a> Search<'a> {
             return Candidate::Incomplete;
         };
         let Some(extractor) = self.registry.get(path) else {
-            return Candidate::Loaded;
+            // Read but not understood: the search did not complete (REQ-T14c).
+            return Candidate::Incomplete;
         };
         let (file, _) = TestFile::load(extractor, path, &text, None, (old_side, false, true));
         drop(text);
