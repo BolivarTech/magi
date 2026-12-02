@@ -4625,6 +4625,54 @@ mod tests {
         assert_eq!(a.tests_of(&u[0])[0].label, "parses");
     }
 
+    /// A Rust trait impl `impl Parse for Json` with one method `parse_doc`, at lines 3-7 (U27 fix round 1).
+    const U27_TRAIT_IMPL: &str =
+        "pub struct Json;\n\nimpl Parse for Json {\n    pub fn parse_doc(&self, s: &str) -> u32 {\n        1\n    }\n}\n";
+
+    /// Associates `test` (at `path`, 6 lines) with the trait impl of [`U27_TRAIT_IMPL`] and returns the labels of
+    /// the impl's tests.
+    fn trait_impl_tests(path: &str, test: &str) -> Vec<String> {
+        let (a, u) = associated(
+            &[("src/parser.rs", U27_TRAIT_IMPL), (path, test)],
+            &[("src/parser.rs", "Parse", (3, 7)), (path, "", (1, 6))],
+        );
+        a.tests_of(&u[0]).iter().map(|t| t.label.clone()).collect()
+    }
+
+    #[test]
+    fn a_trait_impl_is_associated_through_a_method_when_the_test_file_names_the_implementing_type()
+    {
+        // [U27 fix round 1, I1] `impl Parse for Json` is named after the trait, but a test file that names only the
+        // type (a glob import brings the trait in) is the second signal too: `Json.parse_doc(` associates.
+        let test = "use mycrate::prelude::*;\n\n#[test]\nfn parses() {\n    assert_eq!(Json.parse_doc(\"x\"), 1);\n}\n";
+        assert_eq!(
+            trait_impl_tests("tests/parser.rs", test),
+            vec!["parses".to_string()]
+        );
+        let test = "use crate::x::Json;\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse_doc(\"x\"), 1);\n}\n";
+        assert_eq!(
+            trait_impl_tests("checks/x.rs", test),
+            vec!["parses".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_trait_impl_is_associated_through_a_method_when_the_test_file_names_the_trait() {
+        // [U27 fix round 1, I1] The trait name stays a second signal, as before the fix.
+        let test = "use crate::x::Parse;\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse_doc(\"x\"), 1);\n}\n";
+        assert_eq!(
+            trait_impl_tests("checks/x.rs", test),
+            vec!["parses".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_trait_impl_is_not_associated_through_a_method_when_the_test_file_names_neither() {
+        // [U27 fix round 1, I1] Neither the trait nor the implementing type on a code line: no second signal.
+        let test = "// Json Parse\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse_doc(\"Json\"), 1);\n}\n";
+        assert!(trait_impl_tests("checks/x.rs", test).is_empty());
+    }
+
     #[test]
     fn a_cross_file_generic_method_call_no_longer_silences_an_untested_sibling() {
         // [U27 + U26] Before U27, `cache.get(1)` in an unrelated test made `Store` Tested, so its untested sibling
