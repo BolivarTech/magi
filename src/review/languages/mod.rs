@@ -2687,6 +2687,28 @@ void a() {
         }
     }
 
+    #[test]
+    fn a_mark_glued_to_a_non_ascii_letter_is_part_of_another_identifier() {
+        // [Loop2 L11] Identifiers are Unicode in every language here: an ASCII-only boundary read `caféassert` as
+        // the `assert` keyword, so a test with no assertion counted as one (a false judge note instead of REQ-T16b).
+        let reg = LanguageRegistry::new();
+        for (path, text) in [
+            ("test_a.py", "def test_a():\n    caféassert = 1\n    a()\n"),
+            ("main.cc", "TEST_CASE(\"a\") {\n  ÜCHECK(f() == 1);\n}\n"),
+            ("a.rs", "#[test]\nfn t() {\n    éassert!(a());\n}\n"),
+        ] {
+            assert!(
+                !reg.get(path).expect("known").has_assertion(text),
+                "{path}: {text}"
+            );
+        }
+        // The plain marks still count.
+        assert!(reg
+            .get("test_a.py")
+            .expect("known")
+            .has_assertion("def test_a():\n    café = 1\n    assert a()\n"));
+    }
+
     /// Nesting depth far past any bound on import groups: an unbounded recursion overflows the small stack below.
     const HOSTILE_IMPORT_DEPTH: usize = 100_000;
     /// A deliberately small stack: a bounded expansion fits, one frame per nesting level does not.
