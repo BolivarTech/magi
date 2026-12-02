@@ -1856,8 +1856,16 @@ impl<'a> Search<'a> {
     /// Whether `name` is common: more than [`MAX_CALLERS_PER_NAME`] units name it outside test
     /// files and test units, its definitions and same-named units aside (D1). Each occurrence is
     /// counted in the narrowest unit around it, as `rag::callers_for` counts callers (a method, not
-    /// its class). Memorized per name; O(occurrences of `name` · depth · log s).
+    /// its class). Every name is common when the index stopped recording occurrences
+    /// ([`LexicalIndex::callers_complete`] is false): the callers past the cap are not counted, so
+    /// no name can be shown rare (REQ-T14c, an index at its cap). Memorized per name;
+    /// O(occurrences of `name` · depth · log s).
     fn is_common(&mut self, name: &str) -> bool {
+        // MAGI FIX (Loop3 2A L3): past the occurrence cap a name with more than
+        // MAX_CALLERS_PER_NAME callers counted fewer, and its test associated by reference.
+        if !self.index.callers_complete() {
+            return true;
+        }
         if let Some(&known) = self.common.get(name) {
             return known;
         }
