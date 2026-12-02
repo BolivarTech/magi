@@ -1410,11 +1410,12 @@ mod tests {
                 "tests/a.rs",
                 "use crate::{audit::{check, fix}, pay};\nuse crate::ring as r;\n"
             ),
+            // [Loop4 3A L3] `crate` names the test crate: its modules sit beside the test file.
             vec![
-                "audit/check".to_string(),
-                "audit/fix".to_string(),
-                "pay".to_string(),
-                "ring".to_string()
+                "./audit/check".to_string(),
+                "./audit/fix".to_string(),
+                "./pay".to_string(),
+                "./ring".to_string()
             ]
         );
         // [CP2-1-C2] The other import forms REQ-T02b names: Rust `use`/`mod`, Java `import`, JS/TS `import`.
@@ -1423,7 +1424,8 @@ mod tests {
                 "tests/a.rs",
                 "use crate::audit::check;\nmod helpers;\nuse std::fmt;\nuse super::parse;\n"
             ),
-            vec!["audit/check".to_string(), "helpers".to_string()]
+            // [Loop4 3A L3] `mod helpers;` is the test crate's own module: relative, never repository-wide.
+            vec!["./audit/check".to_string(), "./helpers".to_string()]
         );
         assert_eq!(
             im(
@@ -1448,7 +1450,7 @@ mod tests {
         // A group `use` names each module of the group, in text order.
         assert_eq!(
             im("tests/a.rs", "use crate::{audit, pay};\n"),
-            vec!["audit".to_string(), "pay".to_string()]
+            vec!["./audit".to_string(), "./pay".to_string()]
         );
         // An import in a comment or a string is no import; a bare JS/TS specifier is a package ([CP2-4-C10]).
         assert!(im("main.cc", "/* #include \"my_lib.h\" */\n").is_empty());
@@ -3049,7 +3051,7 @@ void a() {
         let rust = reg.get("tests/x.rs").expect("known");
         assert_eq!(
             rust.imported_modules("mod a;\nuse b::c;\nmod d;\n"),
-            vec!["a".to_string(), "b/c".to_string(), "d".to_string()]
+            vec!["./a".to_string(), "b/c".to_string(), "./d".to_string()]
         );
     }
 
@@ -3144,7 +3146,7 @@ void a() {
         // (path, line text before the number, line text after it, prefix of the module path read back)
         let rows: [(&'static str, &str, &str, &str); 5] = [
             ("tests/test_x.py", "import a", "", "a"),
-            ("tests/x.rs", "mod a", ";", "a"),
+            ("tests/x.rs", "mod a", ";", "./a"),
             ("src/a.test.ts", "import x from './a", "';", "./a"),
             ("tests/x_test.cpp", "#include \"a", ".h\"", "a"),
             ("src/test/java/ATest.java", "import p.A", ";", "p/A"),

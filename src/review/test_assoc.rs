@@ -5629,4 +5629,68 @@ mod tests {
         assert_eq!(a.state(&u[1]), UnitTestState::Tested, "web/pay.ts");
         assert_eq!(a.tests_of(&u[1])[0].file, "web/checkout.test.ts");
     }
+
+    /// [Loop4 3A L3] `src/common.rs` with a common-named `setup` (11 production callers) and an integration test
+    /// `tests/it.rs` that declares or imports its own `common` crate module with `declaration`.
+    fn rust_test_crate_range(declaration: &str) -> (TestAssociation, Vec<UnitKey>) {
+        let mut new: Vec<(String, String)> =
+            vec![("src/common.rs".into(), "pub fn setup() {}\n".into())];
+        for i in 0..11 {
+            new.push((format!("src/c{i}.rs"), "fn f() { setup(); }\n".into()));
+        }
+        new.push((
+            "tests/it.rs".into(),
+            format!("{declaration}\n#[test]\nfn t() {{ common::setup(); assert!(true); }}\n"),
+        ));
+        let refs: Vec<(&str, &str)> = new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let mut changed: Vec<(&str, &str, (u32, u32))> = vec![("src/common.rs", "setup", (1, 1))];
+        for (p, _) in &refs[1..] {
+            changed.push((*p, "", (1, 3)));
+        }
+        associated(&refs, &changed)
+    }
+
+    #[test]
+    fn a_test_crates_mod_declaration_does_not_pair_a_same_named_src_module() {
+        // [Loop4 3A L3] In `tests/it.rs`, `mod common;` and `use crate::common::...` name the test crate's own module
+        // (`tests/common.rs`), never `src/common.rs`; resolved by repository suffix they paired the two, and the
+        // common-name cut was bypassed (a false `Tested`).
+        for declaration in [
+            "mod common;",
+            "use crate::common::setup;",
+            "use crate::{common};",
+        ] {
+            let (a, u) = rust_test_crate_range(declaration);
+            assert_eq!(a.state(&u[0]), UnitTestState::Undetermined, "{declaration}");
+            assert!(a.tests_of(&u[0]).is_empty(), "{declaration}");
+        }
+    }
+
+    #[test]
+    fn a_test_crates_own_module_file_pairs_beside_the_test() {
+        // [Loop4 3A L3] The same declaration resolves against the test file's own folder: `tests/common.rs` and
+        // `tests/common/mod.rs` are the module, and the src module stays unpaired.
+        for module in ["tests/common.rs", "tests/common/mod.rs"] {
+            let mut new: Vec<(String, String)> = vec![
+                ("src/common.rs".into(), "pub fn setup() {}\n".into()),
+                (module.into(), "pub fn helper() {}\n".into()),
+                (
+                    "tests/it.rs".into(),
+                    "mod common;\n#[test]\nfn t() { common::helper(); assert!(true); }\n".into(),
+                ),
+            ];
+            for i in 0..11 {
+                new.push((format!("src/c{i}.rs"), "fn f() { setup(); }\n".into()));
+            }
+            let refs: Vec<(&str, &str)> =
+                new.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+            let mut changed: Vec<(&str, &str, (u32, u32))> =
+                vec![("src/common.rs", "setup", (1, 1))];
+            for (p, _) in &refs[1..] {
+                changed.push((*p, "", (1, 3)));
+            }
+            let (a, u) = associated(&refs, &changed);
+            assert_eq!(a.state(&u[0]), UnitTestState::Undetermined, "{module}");
+        }
+    }
 }
