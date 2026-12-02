@@ -2624,6 +2624,22 @@ mod tests {
     }
 
     #[test]
+    fn a_test_of_two_units_anchors_to_the_first_in_range_order_whatever_its_import_order() {
+        // L9: the test above imports `a` before `b`, so `parse` is paired first and the first stored unit is also the
+        // first in range order. Importing `b` first pairs `render` first: the anchor is still `parse`.
+        let (a, u) = associated(
+        &[("src/a.py", "def parse():\n    return 1\n"), ("src/b.py", "def render():\n    return 1\n"),
+          ("tests/test_api.py", "from b import render\nfrom a import parse\n\ndef test_api():\n    assert render() == 1\n    assert parse() == 1\n")],
+        &[("src/a.py", "parse", (1, 2)), ("src/b.py", "render", (1, 2)), ("tests/test_api.py", "", (1, 6))],
+    );
+        assert_eq!(
+            a.anchor_of("tests/test_api.py", (4, 6)),
+            Some(&u[0]),
+            "range order, not import order"
+        );
+    }
+
+    #[test]
     fn a_relative_python_import_resolves_against_the_test_folder_only() {
         // [CP2-9-C1] Melchior CP2-9: `from .audit import check` names tests/unit/audit.py, which does not exist. Read as
         // the bare module `audit`, the right-prefix rule paired it with src/pkg/audit.py; with `check` common (cut, D1)
