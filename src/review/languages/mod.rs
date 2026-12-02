@@ -2613,6 +2613,23 @@ mod tests {
     }
 
     #[test]
+    fn a_go_test_function_counts_only_as_a_top_level_function_of_a_test_file() {
+        // [Loop4 3A L4] `go test` runs `func TestXxx(*testing.T)` of a `_test.go` file only: a production helper of
+        // that name (a conformance suite) and a method are not tests.
+        let reg = LanguageRegistry::new();
+        for (path, src, is_test) in [
+            ("a_test.go", "func TestFoo(t *testing.T) {\n    if A() != 1 { t.Error(\"x\") }\n}\n", true),
+            ("storetest/store.go", "func TestStore(t *testing.T, s Store) {\n    if s.Get() != 1 { t.Error(\"x\") }\n}\n", false),
+            ("a_test.go", "func (s S) TestFoo(t *testing.T) {\n    if A() != 1 { t.Error(\"x\") }\n}\n", false),
+        ] {
+            let ex = reg.get(path).expect("go");
+            let units = ex.extract_units(src, path, ChangedLines::All);
+            let unit = units.first().expect("fixture: one unit");
+            assert_eq!(ex.is_test_unit(unit), is_test, "{path}: {src}");
+        }
+    }
+
+    #[test]
     fn a_one_line_control_statement_is_not_a_call_unit() {
         // U19 (review round 1): the rule is for calls; a keyword statement is no callee.
         let reg = LanguageRegistry::new();
