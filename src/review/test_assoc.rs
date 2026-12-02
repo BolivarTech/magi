@@ -2041,7 +2041,9 @@ impl<'a> Search<'a> {
         old_side: bool,
         ambiguous: bool,
     ) -> Candidate {
-        if self.stopped {
+        // MAGI FIX (Loop3 2A L6): a relation cap reached before the candidate search (in the range or
+        // by reference) still let one candidate be read; past any cap nothing more is read.
+        if self.stopped || self.full {
             return Candidate::Incomplete;
         }
         if !(self.readable)(path) {
