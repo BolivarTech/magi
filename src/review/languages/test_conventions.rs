@@ -910,7 +910,11 @@ impl TestLanguage {
         let view = code_only_view(self.lexical_rules(), &unit.content);
         match self {
             TestLanguage::Rust => rust_is_test_unit(&view, unit),
-            TestLanguage::Python => python_is_test_unit(&view, unit),
+            // pytest collects only from test files: in a production file a `test_*` is code.
+            TestLanguage::Python => {
+                self.test_path_role(&unit.file) == TestPathRole::Test
+                    && python_is_test_unit(&view, unit)
+            }
             TestLanguage::Go => go_is_test_unit(unit),
             TestLanguage::Java => java_is_test_unit(&view, unit),
             TestLanguage::JavaScript | TestLanguage::TypeScript => js_is_test_unit(&view),
@@ -1355,7 +1359,8 @@ fn rust_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
 
 /// Python test units (REQ-T16 a): a function or method named [`PYTHON_TEST_FUNCTION_NAME`] or starting with
 /// [`PYTHON_TEST_FUNCTION_PREFIX`], or a class starting with [`PYTHON_TEST_CLASS_PREFIX`] that holds a
-/// [`PYTHON_TEST_METHOD_MARK`] method. O(n).
+/// [`PYTHON_TEST_METHOD_MARK`] method. Counts only in a test file, as pytest collects; the caller
+/// (`TestLanguage::is_test_unit`) checks the file's role. O(n).
 fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
         UnitKind::Function | UnitKind::Method => {

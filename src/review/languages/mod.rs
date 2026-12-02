@@ -1196,7 +1196,7 @@ mod tests {
     const UNIT_ROWS: &[(&str, &str, &[&str], &[&str])] = &[
         ("a.rs", "fn parse() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn parses() { assert_eq!(super::parse(), ()); }\n    #[test]\n    fn smoke() { super::parse(); }\n}\n",
             &["parses", "smoke"], &["parses"]),
-        ("t.py", "def helper():\n    pass\n\ndef test_pay():\n    assert pay(1) == 2\n\nclass TestPay:\n    def test_zero(self):\n        self.assertEqual(pay(0), 0)\n",
+        ("test_t.py", "def helper():\n    pass\n\ndef test_pay():\n    assert pay(1) == 2\n\nclass TestPay:\n    def test_zero(self):\n        self.assertEqual(pay(0), 0)\n",
             &["test_pay", "test_zero"], &["test_pay", "test_zero"]),
         ("a_test.go", "func TestPay(t *testing.T) {\n    if Pay(1) != 2 { t.Error(\"x\") }\n}\nfunc helper() {}\n",
             &["TestPay"], &["TestPay"]),
@@ -2351,7 +2351,7 @@ mod tests {
     fn a_python_function_named_test_without_an_underscore_is_not_a_test_unit() {
         // REQ-T16 a (review round 1): the convention is `def test_*` and `class Test*`; `testable()` is code.
         let reg = LanguageRegistry::new();
-        let path = "src/a.py";
+        let path = "tests/test_a.py";
         let ex = reg.get(path).expect("python");
         let src = "def testable():\n    return 1\n\ndef test_a():\n    assert testable() == 1\n\nclass TestB:\n    def testing_mode(self):\n        return 2\n";
         let names: Vec<String> = units_one_level_down(ex, src, path)
