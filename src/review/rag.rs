@@ -92,7 +92,7 @@ pub struct Assembled {
     /// Items the secret detector left out: one per history entry and one per documentation
     /// source (a source is withheld whole, however many of its chunks held the secret; U29).
     pub withheld: usize,
-    /// The `(file, lines, side)` of each test item in `trimmed` ([`dedup_key`]): what tells two
+    /// The `(file, lines, side)` of each test item in `trimmed` (the `assemble` dedup key): what tells two
     /// tests of the same label in different files apart, so a test is declared left out for space
     /// only when that very test was trimmed (REQ-T14b, T14c).
     pub trimmed_tests: Vec<DedupKey>,

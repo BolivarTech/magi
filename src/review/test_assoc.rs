@@ -412,7 +412,7 @@ impl TestAssociation {
             .collect()
     }
 
-    /// Whether `test` is a changed new-side test whose [`Self::anchor_of`] is one of `units` (the
+    /// Whether `test` is a changed new-side test whose `anchor_of` is one of `units` (the
     /// changed units of one item, [`Self::units_placed_on`]): such a test is grouped with that item
     /// and reviewed as code with it, so no unit of the item reserves it as a companion (REQ-T06,
     /// T10e). O(log t + k + |units|).
