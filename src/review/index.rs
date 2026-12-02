@@ -542,7 +542,7 @@ impl Reviewed {
     }
 
     /// Records that a completed batch showed `file` as retrieved context (a definition, a
-    /// caller, documentation or history), not as code under review. A file that also has
+    /// caller, a test, documentation or history), not as code under review. A file that also has
     /// reviewed lines stays reviewed: the context mark only names why an unreviewed file is not
     /// reviewed. O(1) expected.
     ///
@@ -561,7 +561,7 @@ impl Reviewed {
     ///
     /// # Arguments
     ///
-    /// * `batch` - The index of the batch that showed the context.
+    /// * `batch` - The `ReviewBatch::index` of the batch (0-based; reports number from 1).
     /// * `file` - The workspace-relative path of the context item.
     pub(crate) fn add_batch_context(&mut self, batch: usize, file: &str) {
         self.batch_context.insert((batch, file.to_string()));
@@ -572,7 +572,7 @@ impl Reviewed {
     ///
     /// # Arguments
     ///
-    /// * `batch` - The index of the batch whose finding is validated.
+    /// * `batch` - The `ReviewBatch::index` of the batch (0-based; reports number from 1).
     /// * `file` - The workspace-relative path the finding names.
     ///
     /// # Returns

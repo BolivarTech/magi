@@ -260,9 +260,10 @@ pub trait LanguageExtractor {
     /// (`t.Error`, `self.assert`, `pytest.raises`). A mark is matched on the code-only view of the
     /// text, so a mark inside a comment or a string never counts, and only where the character
     /// before it is neither an identifier character nor a `.`: `fmt.Errorf(` holds no `t.Error`
-    /// and `RECHECK(` no `CHECK`. Anything may follow a mark (`t.Error` covers `t.Errorf(`,
-    /// `CHECK` covers `CHECK_FALSE(`), except a keyword mark such as Python's `assert`, which also
-    /// needs a non-identifier character after it (`assertion = …` is no assertion). In Go the
+    /// and `RECHECK(` no `CHECK`. A bare mark also ends at an identifier boundary (`CHECKSUM(`
+    /// holds no `CHECK`), and a mark's family forms (`CHECK_FALSE`, `t.Errorf`) match because the
+    /// table or the family rule names them. A keyword mark such as Python's `assert` also needs a
+    /// non-identifier character after it (`assertion = …` is no assertion). In Go the
     /// receiver `t` stands for the name of the `*testing.T` parameter read from the text's
     /// signatures (`func TestA(tt *testing.T)` asserts with `tt.Error(`); a text with no such
     /// parameter falls back to `t`. In Java a JUnit assertion called through its class

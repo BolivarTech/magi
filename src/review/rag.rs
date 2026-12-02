@@ -856,8 +856,8 @@ pub fn callers_for(
             let Some(Some(units)) = files.get(file) else {
                 continue;
             };
-            // REQ-T10d, D1: a test is never a caller; it takes no caller slot and reaches the
-            // batch as test context when it is associated.
+            // REQ-T10d, D1: no occurrence in a test file, nor inside a test unit, is a caller; an
+            // associated test reaches the batch as test context.
             if units.test_file {
                 continue;
             }

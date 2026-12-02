@@ -1003,7 +1003,8 @@ impl<'a> StoreRag<'a> {
     /// empty batch, pass the planner's limit (`alone_tokens`, the planner's own rule): that test and
     /// every later test of the same unit stay optional context (the per-unit prefix of REQ-T10b),
     /// while the next unit of the item still reserves the tests that fit. Pure over the review's
-    /// content: the planner, the pre-check and the delivery all ask it. O(units · [`TestAssociation::reserved_tests`] · companions) plus the reads.
+    /// content: the planner, the pre-check and the delivery all ask it. O(units ·
+    /// [`TestAssociation::reserved_tests`] · companions) plus the reads.
     ///
     /// # Errors
     ///
