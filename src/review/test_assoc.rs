@@ -5169,46 +5169,91 @@ mod tests {
         assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
     }
 
-    /// The methods of the one class of the container-names cost test below (about 4 MB of Python, half of an
-    /// 8 MiB review file). A check of each name against every one kept compares about 2·10^10 pairs here.
-    const HOSTILE_CLASS_METHODS: usize = 200_000;
+    /// The methods of the one class of the container-names order test below: enough to repeat a name across a
+    /// real extraction, small enough that the extractor's own cost stays negligible.
+    const MANY_CLASS_METHODS: usize = 300;
 
-    /// The failure deadline of the container-names cost test: generous on purpose, it waits on completion and does
-    /// not measure it. Measured in a debug build: the set-based check finishes in about 13 s, the scan of
-    /// every kept name in about 230 s.
-    const CONTAINER_NAMES_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
+    /// The items of the comparison-count guard of `unique_in_order`: a scan of the kept items per item would
+    /// compare about 2·10^8 pairs here, the set about 3·10^5.
+    const COUNTED_ITEMS: u32 = 20_000;
+
+    /// An item that counts every comparison made on it, to bound a dedup's cost without a clock.
+    #[derive(Clone)]
+    struct Counted<'c> {
+        value: u32,
+        comparisons: &'c std::sync::atomic::AtomicUsize,
+    }
+
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.comparisons
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.value == other.value
+        }
+    }
+
+    impl Eq for Counted<'_> {}
+
+    impl PartialOrd for Counted<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for Counted<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.comparisons
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.value.cmp(&other.value)
+        }
+    }
 
     #[test]
-    fn a_class_of_many_methods_is_named_in_linear_time() {
-        // [Loop2 L9] `container_names` kept each method name once by scanning the names already kept: quadratic in
-        // one class's methods, before the review's clock, on an untrusted file.
+    fn the_first_seen_dedup_compares_in_k_log_k() {
+        // [Loop2 L9, review I1] `container_names` kept each method name once by scanning the names already kept:
+        // quadratic in one class's methods, before the review's clock, on an untrusted file. Counted, not timed.
+        let comparisons = std::sync::atomic::AtomicUsize::new(0);
+        let item = |value| Counted {
+            value,
+            comparisons: &comparisons,
+        };
+        let items = (0..COUNTED_ITEMS).map(item).chain(std::iter::once(item(0)));
+        let kept: Vec<u32> = unique_in_order(items).iter().map(|c| c.value).collect();
+        let used = comparisons.load(std::sync::atomic::Ordering::Relaxed);
+        let k = usize::try_from(COUNTED_ITEMS).expect("fits");
+        let bound = 4 * k * (k.ilog2() as usize + 2);
+        assert!(
+            used <= bound,
+            "{used} comparisons for {k} items (bound {bound})"
+        );
+        assert_eq!(kept.len(), k, "the repeat is dropped");
+        assert_eq!(kept.first(), Some(&0));
+        assert_eq!(
+            kept.last(),
+            Some(&(COUNTED_ITEMS - 1)),
+            "first-seen order kept"
+        );
+    }
+
+    #[test]
+    fn a_class_of_many_methods_is_named_once_each_in_first_seen_order() {
         let mut text = String::from("class Big:\n");
-        for i in 0..HOSTILE_CLASS_METHODS {
+        for i in 0..MANY_CLASS_METHODS {
             text.push_str(&format!("    def m{i}(self):\n        return {i}\n"));
         }
         text.push_str("    def m0(self):\n        return 0\n");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let reg = LanguageRegistry::new();
-            let extractor = reg.get("src/big.py").expect("known");
-            let (_, _, containers) = named(extractor, "src/big.py", Some(&text));
-            let _ = tx.send(containers);
-        });
-        let containers = match rx.recv_timeout(CONTAINER_NAMES_DEADLINE) {
-            Ok(value) => value,
-            Err(_) => {
-                panic!("the container names did not finish within {CONTAINER_NAMES_DEADLINE:?}")
-            }
-        };
+        let reg = LanguageRegistry::new();
+        let extractor = reg.get("src/big.py").expect("known");
+        let (_, _, containers) = named(extractor, "src/big.py", Some(&text));
         let names = &containers.first().expect("one class").2;
         assert_eq!(
             names.len(),
-            HOSTILE_CLASS_METHODS + 1,
+            MANY_CLASS_METHODS + 1,
             "the class, then each method once"
         );
         assert_eq!(names.first().map(String::as_str), Some("Big"));
         assert_eq!(names.get(1).map(String::as_str), Some("m0"));
-        let last = format!("m{}", HOSTILE_CLASS_METHODS - 1);
+        let last = format!("m{}", MANY_CLASS_METHODS - 1);
         assert_eq!(names.last(), Some(&last), "first-seen order kept");
     }
 
