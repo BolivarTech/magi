@@ -1975,11 +1975,21 @@ mod tests {
             ("it. skip('x', () => { expect(f()).toBe(1); })\n", true),
             ("it. only('x', () => { expect(f()).toBe(1); })\n", false),
             ("it .only('x', () => { expect(f()).toBe(1); })\n", false),
+            // [Loop4 3A L2] The trailing `;` sends the line through `one_line_call_name`, not the signature path.
+            ("it .skip('x', () => { expect(f()).toBe(1); });\n", true),
+            ("it. skip('x', () => { expect(f()).toBe(1); });\n", true),
+            ("it. only('x', () => { expect(f()).toBe(1); });\n", false),
+            ("it .only('x', () => { expect(f()).toBe(1); });\n", false),
         ] {
             let units = ex.extract_units(src, "bar.test.ts", ChangedLines::All);
             let unit = units.first().expect("fixture: one unit");
             assert!(ex.is_test_unit(unit), "a test unit: {src}");
             assert_eq!(ex.is_skipped_test(&unit.content), skipped, "{src}");
+            // [Loop4 3A L2] Named and shaped as the tight form is, not a gap unit.
+            let tight = src.replace(" .", ".").replace(". ", ".");
+            let tight_units = ex.extract_units(&tight, "bar.test.ts", ChangedLines::All);
+            let tight_unit = tight_units.first().expect("fixture: one tight unit");
+            assert_eq!((&unit.name, unit.kind), (&tight_unit.name, tight_unit.kind), "{src}");
         }
     }
 
