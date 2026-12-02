@@ -31,8 +31,37 @@ fn holds_function_expression(text: &str) -> bool {
             .find(|c: char| !is_js_word_char(c))
             .unwrap_or(rest.len());
         rest.get(name_end..)
+            .map(after_type_parameters)
             .is_some_and(|after| after.trim_start().starts_with('('))
     })
+}
+
+/// The most characters of a TypeScript type parameter list read after a function's name (`<T extends Foo>`). A
+/// security bound on untrusted text, not a measurement: a real list is a few dozen characters, and this starting
+/// point leaves wide headroom. A list that does not close within it is not read as one.
+const MAX_TYPE_PARAMETER_CHARS: usize = 256;
+
+/// `text` after a leading `<…>` type parameter list (and the spaces before it), or `text` itself when it does not
+/// open with a list that closes within [`MAX_TYPE_PARAMETER_CHARS`] characters. Nested angle brackets count, and a
+/// `>` that follows `=` (an arrow type `() => void`) closes none. O([`MAX_TYPE_PARAMETER_CHARS`]).
+fn after_type_parameters(text: &str) -> &str {
+    let Some(list) = text.trim_start().strip_prefix('<') else {
+        return text;
+    };
+    let mut depth = 1usize;
+    let mut previous = '<';
+    for (at, c) in list.char_indices().take(MAX_TYPE_PARAMETER_CHARS) {
+        match c {
+            '<' => depth = depth.saturating_add(1),
+            '>' if previous != '=' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        previous = c;
+        if depth == 0 {
+            return list.get(at.saturating_add(c.len_utf8())..).unwrap_or(text);
+        }
+    }
+    text
 }
 
 /// What a C or C++ declaration line never opens with: a closing brace, a `)` (it closes a list
