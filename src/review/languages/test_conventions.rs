@@ -2666,8 +2666,9 @@ fn python_imports(view: &str) -> Vec<String> {
 }
 
 /// The text after `keyword` in `text` when `keyword` opens it as a whole word followed by whitespace (`import\tx`,
-/// `from  x`); `None` for a longer word (`importer`) or the keyword alone. O(1).
-fn after_python_keyword<'t>(text: &'t str, keyword: &str) -> Option<&'t str> {
+/// `from  x`), its leading whitespace off; `None` for a longer word (`importer`) or the keyword alone. Shared by the
+/// Python and Java import readers. O(1).
+fn after_keyword<'t>(text: &'t str, keyword: &str) -> Option<&'t str> {
     let rest = text.strip_prefix(keyword)?;
     rest.starts_with(char::is_whitespace)
         .then(|| rest.trim_start())
@@ -2681,7 +2682,7 @@ fn python_statement_imports(
     lines: &mut std::str::Lines<'_>,
     out: &mut UniqueStrings,
 ) {
-    if let Some(rest) = after_python_keyword(trimmed, PYTHON_IMPORT_KEYWORD) {
+    if let Some(rest) = after_keyword(trimmed, PYTHON_IMPORT_KEYWORD) {
         for token in parse_comma_list(rest, 0) {
             let name = token.split_whitespace().next().unwrap_or("");
             if name.is_empty() {
@@ -2692,12 +2693,11 @@ fn python_statement_imports(
                 out.push(module);
             }
         }
-    } else if let Some(rest) = after_python_keyword(trimmed, PYTHON_FROM_KEYWORD) {
+    } else if let Some(rest) = after_keyword(trimmed, PYTHON_FROM_KEYWORD) {
         let mut chars = rest.chars();
         let module_token: String = chars.by_ref().take_while(|c| !c.is_whitespace()).collect();
         let after = chars.collect::<String>();
-        let Some(names_rest) = after_python_keyword(after.trim_start(), PYTHON_IMPORT_KEYWORD)
-        else {
+        let Some(names_rest) = after_keyword(after.trim_start(), PYTHON_IMPORT_KEYWORD) else {
             return;
         };
         let names = python_from_names(names_rest, lines);
@@ -2840,10 +2840,10 @@ fn java_imports(view: &str) -> Vec<String> {
     let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
     for line in view.lines() {
         let trimmed = line.trim_start();
-        let Some(after_import) = after_python_keyword(trimmed, JAVA_IMPORT_KEYWORD) else {
+        let Some(after_import) = after_keyword(trimmed, JAVA_IMPORT_KEYWORD) else {
             continue;
         };
-        let rest = after_python_keyword(after_import, JAVA_STATIC_KEYWORD).unwrap_or(after_import);
+        let rest = after_keyword(after_import, JAVA_STATIC_KEYWORD).unwrap_or(after_import);
         let Some(content) = rest.trim_end().strip_suffix(';') else {
             continue;
         };
