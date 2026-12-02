@@ -8,10 +8,9 @@
 //! tables; every text is read through the code-only view of the language's lexer
 //! ([`code_only_view`]), so a mark inside a comment or a string never counts.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::scanner::{code_only_view, LexicalRules};
+use super::scanner::{code_only_view, read_callee, LexicalRules};
 use super::{SemanticUnit, TestPathRole, UnitKind};
 
 /// Python modules shipped with CPython 3.12 (`sys.stdlib_module_names`), less `test` and `__phello__`: a repository's
@@ -1439,59 +1438,6 @@ fn brace_balanced_with_open(view: &str) -> bool {
         }
     }
     open > 0 && open == close
-}
-
-/// The callee at the start of `view`: the run of identifier, `$` and `.` characters after leading whitespace,
-/// when a `(` follows it after optional spaces (`it(`, `it.skip (`, `TEST_CASE(`). Whitespace of at most
-/// [`CALLEE_DOT_GAP_MAX`] characters is read around a `.` (`it .skip(`, `it. only(`) and dropped from the result.
-///
-/// # Returns
-///
-/// The callee, or `None` when the view does not open with a call. Borrowed unless a gap was dropped. O(n).
-fn read_callee(view: &str) -> Option<Cow<'_, str>> {
-    let trimmed = view.trim_start();
-    let mut pos = 0usize;
-    // Built only at the first dropped gap: until then the callee is the prefix `trimmed[..pos]`.
-    let mut owned: Option<String> = None;
-    loop {
-        let rest = trimmed.get(pos..)?;
-        let run = rest.find(|c| !is_callee_char(c)).unwrap_or(rest.len());
-        if let Some(callee) = owned.as_mut() {
-            callee.push_str(rest.get(..run)?);
-        }
-        pos = pos.saturating_add(run);
-        let after = trimmed.get(pos..)?;
-        let tail = after.trim_start();
-        let gap = after.len().saturating_sub(tail.len());
-        let (empty, ends_with_dot) = {
-            let so_far = owned.as_deref().map_or_else(|| trimmed.get(..pos), Some)?;
-            (so_far.is_empty(), so_far.ends_with('.'))
-        };
-        let around_dot = ends_with_dot || tail.starts_with('.');
-        if gap > 0 && gap <= CALLEE_DOT_GAP_MAX && !empty && around_dot {
-            if owned.is_none() {
-                owned = Some(trimmed.get(..pos)?.to_owned());
-            }
-            pos = pos.saturating_add(gap);
-        } else {
-            if empty || !tail.starts_with('(') {
-                return None;
-            }
-            return Some(match owned {
-                Some(callee) => Cow::Owned(callee),
-                None => Cow::Borrowed(trimmed.get(..pos)?),
-            });
-        }
-    }
-}
-
-/// The most whitespace characters read between a callee's parts around a `.` (`it .skip(`); a formatter leaves a
-/// space or a line break there at most, so this is a safety bound on the scan, not a measurement.
-const CALLEE_DOT_GAP_MAX: usize = 8;
-
-/// Whether `c` can appear in a callee run: an identifier character or a `.`. O(1).
-fn is_callee_char(c: char) -> bool {
-    is_ident_char(c) || c == '.'
 }
 
 /// Rust test units (REQ-T16 a): a function or method carrying one of [`RUST_TEST_ATTRIBUTES`], or a module named

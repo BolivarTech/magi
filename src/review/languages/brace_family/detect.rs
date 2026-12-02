@@ -7,7 +7,7 @@
 //! doc-comment recovery around each construct.
 
 use super::*;
-use crate::review::languages::scanner::{code_only_view, is_js_word_char};
+use crate::review::languages::scanner::{code_only_view, is_js_word_char, read_callee};
 
 /// The JavaScript keyword that opens a function expression, read in a one-line call's arguments
 /// ([`BraceFamilyExtractor::one_line_call_name`]).
@@ -1008,17 +1008,15 @@ impl BraceFamilyExtractor {
         }
         let line = lines.get(j)?;
         let trimmed = line.trim_start();
-        let callee_len = trimmed
-            .find(|c: char| !(is_js_word_char(c) || c == '.'))
-            .unwrap_or(trimmed.len());
-        let callee = trimmed.get(..callee_len)?;
+        // MAGI FIX (Loop4 3A L2): whitespace around a `.` (`it .skip(`) is read like the tight form,
+        // with the same rule as the test conventions' callee reader; it also requires the `(`.
+        let callee = read_callee(trimmed)?;
+        let callee: &str = &callee;
         // A keyword statement (`if (x) { … }`, `for`, `while`, `switch`, `catch`, `with`, `return`)
         // is no call: its word is one of `not_function_names`.
-        if callee.is_empty()
-            || self.not_function_names.contains(&callee)
+        if self.not_function_names.contains(&callee)
             || callee.starts_with('.')
             || callee.starts_with(|c: char| c.is_ascii_digit())
-            || !trimmed.get(callee_len..)?.trim_start().starts_with('(')
         {
             return None;
         }
