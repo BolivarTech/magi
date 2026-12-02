@@ -13,13 +13,25 @@ use crate::review::languages::scanner::{code_only_view, is_js_word_char};
 /// ([`BraceFamilyExtractor::one_line_call_name`]).
 const FUNCTION_KEYWORD: &str = "function";
 
-/// Whether `text` holds `word` as a whole word: no JavaScript identifier character right before
-/// or right after it. O(n) in the text.
-fn holds_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(at, _)| {
+/// Whether `text` holds a function expression: the whole word `function` followed, after an optional `*` and an
+/// optional name, by `(` (`function (a) {`, `function* () {`, `function named(a) {`). An object key or property
+/// named `function` (`{ function: 1 }`, `x.function`) is none. O(n) in the text.
+fn holds_function_expression(text: &str) -> bool {
+    text.match_indices(FUNCTION_KEYWORD).any(|(at, _)| {
         let before = text.get(..at).and_then(|b| b.chars().next_back());
-        let after = text.get(at + word.len()..).and_then(|a| a.chars().next());
-        !before.is_some_and(is_js_word_char) && !after.is_some_and(is_js_word_char)
+        let rest = text
+            .get(at.saturating_add(FUNCTION_KEYWORD.len())..)
+            .unwrap_or("");
+        if before.is_some_and(is_js_word_char) || rest.chars().next().is_some_and(is_js_word_char) {
+            return false;
+        }
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix('*').unwrap_or(rest).trim_start();
+        let name_end = rest
+            .find(|c: char| !is_js_word_char(c))
+            .unwrap_or(rest.len());
+        rest.get(name_end..)
+            .is_some_and(|after| after.trim_start().starts_with('('))
     })
 }
 
@@ -980,7 +992,7 @@ impl BraceFamilyExtractor {
         }
         let view = code_only_view(self.lexical_rules.clone(), line);
         let arguments = view.get(view.find('(')?..)?;
-        if !(arguments.contains("=>") || holds_word(arguments, FUNCTION_KEYWORD)) {
+        if !(arguments.contains("=>") || holds_function_expression(arguments)) {
             return None;
         }
         self.signature_name(line, Some(record), true).or_else(|| {
