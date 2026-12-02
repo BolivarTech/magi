@@ -2850,7 +2850,7 @@ void a() {
         let rows: [(&'static str, &str, &str, &str); 5] = [
             ("tests/test_x.py", "import a", "", "a"),
             ("tests/x.rs", "mod a", ";", "a"),
-            ("src/a.test.ts", "import x from './a", "';", "a"),
+            ("src/a.test.ts", "import x from './a", "';", "./a"),
             ("tests/x_test.cpp", "#include \"a", ".h\"", "a"),
             ("src/test/java/ATest.java", "import p.A", ";", "p/A"),
         ];
