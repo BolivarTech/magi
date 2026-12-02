@@ -2477,15 +2477,14 @@ fn after_raw_quote(text: &str, open_off: usize, quote: char) -> usize {
 }
 
 /// Pushes a JavaScript / TypeScript import specifier as a repository module when it is relative (starts with
-/// [`CURRENT_DIR_PREFIX`] or [`PARENT_DIR_PREFIX`]): a leading `./` is dropped and a known extension
-/// ([`JS_IMPORT_EXTENSIONS`]) stripped. A package specifier (`react`, `node:fs`) is no repository module. O(n) expected
-/// ([`UniqueStrings`]).
+/// [`CURRENT_DIR_PREFIX`] or [`PARENT_DIR_PREFIX`]): the prefix is kept, so the caller resolves it against the test's
+/// folder and never by a repository-wide suffix, and a known extension ([`JS_IMPORT_EXTENSIONS`]) is stripped. A
+/// package specifier (`react`, `node:fs`) is no repository module. O(n) expected ([`UniqueStrings`]).
 fn add_js_module(out: &mut UniqueStrings, spec: &str) {
     if !(spec.starts_with(CURRENT_DIR_PREFIX) || spec.starts_with(PARENT_DIR_PREFIX)) {
         return;
     }
-    let without_leading = spec.strip_prefix(CURRENT_DIR_PREFIX).unwrap_or(spec);
-    out.push(strip_js_extension(without_leading));
+    out.push(strip_js_extension(spec));
 }
 
 /// `path` without its last extension when that extension is in [`JS_IMPORT_EXTENSIONS`]. O(n).

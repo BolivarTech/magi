@@ -279,8 +279,9 @@ pub trait LanguageExtractor {
 
     /// The modules a text imports, as written (REQ-T02b, T02c).
     ///
-    /// Separators are normalized to `/` and a relative import keeps its relativity (`./`, `../`);
-    /// standard-library and third-party imports are left out. The paths are never resolved to
+    /// Separators are normalized to `/` and a relative import keeps its relativity (`./`, `../`)
+    /// in every language, so the caller resolves it against the test file's folder, never by a
+    /// repository-wide suffix; standard-library and third-party imports are left out. The paths are never resolved to
     /// files here: matching them against the reviewed files and the candidate paths is the
     /// caller's job.
     ///
