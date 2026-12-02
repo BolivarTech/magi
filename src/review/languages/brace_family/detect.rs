@@ -965,8 +965,9 @@ impl BraceFamilyExtractor {
     /// also passes), and whose arguments hold a function in code: an arrow `=>` (block or
     /// expression body) or a `function` expression ([`holds_function_expression`]). An object
     /// literal (`foo({ a: 1 });`), also one with a `function` key, holds none, so it stays what it
-    /// was. The trailing `;` is optional. A comment between the callee and its `(`, or `=>`
-    /// inside a regex literal, are not modelled.
+    /// was. The trailing `;` is optional. A comment between the callee and its `(`, `=>` inside
+    /// a regex literal, and `=>` inside a template literal's `${…}` (which makes the line a unit)
+    /// are not modelled.
     ///
     /// Named as the same call written over several lines is ([`Self::signature_name`]), so
     /// `it.skip(` gives `skip`; when that reads no name, the callee's last segment. Only the

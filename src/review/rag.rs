@@ -237,10 +237,11 @@ pub(crate) fn dedup_key(item: &ContextItem) -> Option<DedupKey> {
 /// item, are charged once. A test that takes the span of a definition or a caller already charged
 /// (REQ-T10d) is charged as the costlier of the two, so the swap [`assemble`] makes is never
 /// under-charged. A caller asks it whether anything could still follow `code` before it pays to
-/// fetch documentation and history. Charging every code item, not only those that fit, is exact
-/// but for a test cheaper than the item it replaces, which is over-charged by the difference (the
-/// safe side): [`assemble`] keeps a prefix, so once one code item is trimmed every later item is
-/// too, and documentation can enter only when all of `code` did (`docs_follow_overflowed_code_out`).
+/// fetch documentation and history. Charging every code item, not only those that fit, never
+/// under-charges. It over-charges, on the safe side, a test cheaper than the item it replaces (by
+/// the difference) and a test that cannot take its span's place (charged as the costlier while
+/// [`assemble`] declares it trimmed). Documentation can enter only when all of `code` did
+/// (`docs_follow_overflowed_code_out`).
 /// O(n) in items.
 ///
 /// # Arguments

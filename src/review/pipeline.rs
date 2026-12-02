@@ -2189,7 +2189,8 @@ fn test_spot(test: &AssociatedTest) -> DedupKey {
 
 /// The fixed notes of one batch (REQ-T09, T14, T14b, T16b, T16c, T16d), in the order of its
 /// changed units and changed tests (by the first item showing each), capped by
-/// [`capped_note_lines`]. Empty for a whole-file or directory review (D7).
+/// [`capped_note_lines`]. Empty when `carries` is false: a whole-file or directory review (D7), or a
+/// batch planned without the notes reserve ([`carries_notes`]).
 ///
 /// For a changed code unit, in this order: [`TESTS_ELSEWHERE_NOTE`] when a changed test
 /// associated with it is reviewed in another batch (the first such batch); the line of its state
@@ -2208,9 +2209,9 @@ fn batch_notes(
     placement: &Placement<'_>,
     tests: &TestAssociation,
     delivered: &DeliveredTests,
-    by_diff: bool,
+    carries: bool,
 ) -> Vec<String> {
-    if !by_diff {
+    if !carries {
         return Vec::new();
     }
     let mut seen_units: BTreeSet<&UnitKey> = BTreeSet::new();
