@@ -188,6 +188,11 @@ const TURBOFISH_OPENER: &str = "::<";
 /// test (its unit at worst reads as untested, never as falsely tested).
 const MAX_TURBOFISH_BYTES: usize = 256;
 
+/// Deepest nesting of `[`/`{` brackets [`skip_turbofish`] follows inside a turbofish: their kinds
+/// fit one 64-bit word, so matching each closer with its opener needs no allocation. Real type
+/// arguments nest a few levels (`[[u8; 2]; 3]` is 2); deeper reads as no call, the safe side.
+const MAX_TURBOFISH_BRACKET_DEPTH: u32 = u64::BITS;
+
 /// Characters a list of type arguments never holds outside brackets: the scan stops at the first
 /// one (a statement end, a stray closer, a call's own `(` or a line break). Inside an array type
 /// (`[u8; 4]`) or a const block (`{ N + 1 }`) only [`TURBOFISH_NESTED_STOPS`] apply.
@@ -910,15 +915,18 @@ fn calls(view: &str, name: &str) -> bool {
 /// meets a stop first. Brackets nest: an array type (`[u8; 4]`, at any position) and a const block
 /// (`{ 3 }`, only where a generic argument starts: after `<` or `,`) are skipped whole, so inside
 /// them only [`TURBOFISH_NESTED_STOPS`] stop the scan and their `<`, `>` and `;` are not counted;
-/// outside them [`TURBOFISH_STOPS`] and any other `{` stop it. A malformed or unterminated list
-/// reads as no call. The text is untrusted, so the scan is bounded: each occurrence costs
+/// outside them [`TURBOFISH_STOPS`] and any other `{` stop it. A bracket closes only with its own
+/// kind, and brackets nest at most [`MAX_TURBOFISH_BRACKET_DEPTH`] deep (their kinds kept in one
+/// word, no allocation). A malformed or unterminated list reads as no call. The text is untrusted, so the scan is bounded: each occurrence costs
 /// O([`MAX_TURBOFISH_BYTES`]), whatever follows it.
 fn skip_turbofish(rest: &str) -> &str {
     let Some(args) = rest.strip_prefix(TURBOFISH_OPENER) else {
         return rest;
     };
     let mut angles = 1usize;
-    let mut brackets = 0usize;
+    // The open brackets, innermost in the low bit (set for `[`, clear for `{`), and their count.
+    let mut kinds = 0u64;
+    let mut brackets = 0u32;
     let mut argument_start = true;
     for (at, c) in args.char_indices() {
         if at >= MAX_TURBOFISH_BYTES || TURBOFISH_NESTED_STOPS.contains(&c) {
@@ -926,15 +934,26 @@ fn skip_turbofish(rest: &str) -> &str {
         }
         if brackets > 0 {
             match c {
-                '[' | '{' => brackets = brackets.saturating_add(1),
-                ']' | '}' => brackets = brackets.saturating_sub(1),
+                '[' | '{' if brackets >= MAX_TURBOFISH_BRACKET_DEPTH => return "",
+                '[' | '{' => {
+                    kinds = (kinds << 1) | u64::from(c == '[');
+                    brackets = brackets.saturating_add(1);
+                }
+                // MAGI Loop 2 M4: a bracket closes only with its own kind; `[u8; 4}` is malformed.
+                ']' | '}' if (kinds & 1 == 1) != (c == ']') => return "",
+                ']' | '}' => {
+                    kinds >>= 1;
+                    brackets = brackets.saturating_sub(1);
+                }
                 _ => {}
             }
             continue;
         }
         match c {
-            '[' => brackets = 1,
-            '{' if argument_start => brackets = 1,
+            '[' | '{' if c == '[' || argument_start => {
+                kinds = u64::from(c == '[');
+                brackets = 1;
+            }
             '{' => return "",
             c if TURBOFISH_STOPS.contains(&c) => return "",
             '<' => angles = angles.saturating_add(1),
