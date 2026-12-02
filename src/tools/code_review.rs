@@ -7566,9 +7566,11 @@ mod tests {
         // would split it. Passes in Red by design (declared): in Red no reserve is taken off anywhere; its red is
         // mutation (q).
         // [Loop1 W-R1] The reserve is `NOTES_RESERVE_TOKENS` (581 tokens, ~3.6 % of the limit), so a fixed
-        // percentage no longer lands inside the window `(limit - reserve, limit]`. The window of the runner is
-        // bisected instead: at the smallest one that plans the file as one batch, the file costs more than the
-        // limit one window token lower, which is within one reserve of this limit (asserted below).
+        // percentage no longer lands inside the window `(limit - reserve, limit]`. The window is measured instead,
+        // once, as the smallest one that plans this file as one batch (a search at run time would follow a mutated
+        // planner and prove nothing): the file then costs more than the limit one window token lower, which is
+        // within one reserve of this limit. Both are asserted below, so an estimator change fails there.
+        const WHOLE_FILE_WINDOW: usize = 4_952;
         let text = format!(
             "{}{}",
             python_function("fa", 200),
@@ -7584,19 +7586,7 @@ mod tests {
                 .plan(&ReviewInput::File("src/app.py".into()))
                 .is_ok_and(|p| p.batches() == 1)
         };
-        let (mut lo, mut hi) = (1_000usize, 400_000usize);
-        assert!(
-            !one_batch(lo) && one_batch(hi),
-            "fixture: the search brackets the window"
-        );
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            if one_batch(mid) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
+        let hi = WHOLE_FILE_WINDOW;
         let limit = runner_limit(&window(hi));
         let below = runner_limit(&window(hi - 1));
         assert!(
@@ -7605,7 +7595,7 @@ mod tests {
         );
         assert!(
             !one_batch(hi - 1),
-            "fixture: the file costs more than {below} tokens, so more than the limit {limit} less the reserve"
+            "fixture: the file costs more than {below} tokens, so more than the limit {limit} less the reserve; re-measure WHOLE_FILE_WINDOW"
         );
         let (run, prompts) =
             review_recording(&ws, ReviewInput::File("src/app.py".into()), window(hi)).await;
