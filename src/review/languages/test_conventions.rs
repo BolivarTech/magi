@@ -1040,8 +1040,8 @@ impl TestLanguage {
     ///
     /// # Returns
     ///
-    /// The module paths, `/`-separated, in text order, without duplicates, at most [`MAX_IMPORT_OUTPUT_BYTES`]
-    /// bytes of them (the first read are kept). Linear in the text for Python, Java and
+    /// The module paths, `/`-separated, in text order, without duplicates; reading stops once
+    /// [`MAX_IMPORT_OUTPUT_BYTES`] bytes of paths were built, duplicates included (the first read are kept). Linear in the text for Python, Java and
     /// C / C++, duplicates dropped through a hash set ([`UniqueStrings`], O(L) expected per module of L bytes);
     /// see [`rust_imports`] and [`js_imports`] for theirs.
     ///
@@ -1356,9 +1356,9 @@ struct UniqueStrings {
     items: Vec<String>,
     /// The same strings, for the membership test.
     seen: HashSet<String>,
-    /// The bytes of the strings kept.
+    /// The bytes of every string charged ([`Self::charge`]): kept or a duplicate.
     bytes: usize,
-    /// The most bytes the list may keep.
+    /// The most bytes the list may charge.
     budget: usize,
     /// Whether a string was refused for the budget: every later one is refused too.
     full: bool,
@@ -1370,7 +1370,7 @@ impl UniqueStrings {
         Self::bounded(usize::MAX)
     }
 
-    /// An empty list that keeps at most `budget` bytes of strings: the import lists
+    /// An empty list that charges at most `budget` bytes of strings, duplicates included: the import lists
     /// ([`MAX_IMPORT_OUTPUT_BYTES`]). O(1).
     fn bounded(budget: usize) -> Self {
         Self {
@@ -1382,10 +1382,14 @@ impl UniqueStrings {
         }
     }
 
-    /// Whether a string of `len` bytes still fits the budget. The first answer `false` fills the list: no later
-    /// string is kept, so a reader can ask before it builds a string and stop once the list is full. O(1).
-    fn fits(&mut self, len: usize) -> bool {
+    /// Charges a string of `len` bytes that a reader is about to build against the budget, and answers whether
+    /// it fits. Every string built is charged, a duplicate too: a duplicate keeps no bytes but still costs its
+    /// building and hashing, so charging only the kept ones let a long path repeated many times cost quadratic
+    /// work. The first answer `false` fills the list: nothing later is kept, so a reader asks before it builds a
+    /// string and stops once the list is full. O(1).
+    fn charge(&mut self, len: usize) -> bool {
         if !self.full && self.bytes.saturating_add(len) <= self.budget {
+            self.bytes = self.bytes.saturating_add(len);
             return true;
         }
         self.full = true;
@@ -1397,11 +1401,18 @@ impl UniqueStrings {
         self.full
     }
 
-    /// Pushes `s` unless it is already kept or no longer fits the budget ([`Self::fits`]), keeping first-seen
-    /// order. O(L) expected for a string of L bytes.
+    /// Charges `s` ([`Self::charge`]) and pushes it when it fits and is not already kept. O(L) expected for a
+    /// string of L bytes.
     fn push(&mut self, s: String) {
-        if !self.seen.contains(&s) && self.fits(s.len()) {
-            self.bytes = self.bytes.saturating_add(s.len());
+        if self.charge(s.len()) {
+            self.insert(s);
+        }
+    }
+
+    /// Pushes `s`, already charged by the caller, unless it is already kept, keeping first-seen order. O(L)
+    /// expected for a string of L bytes.
+    fn insert(&mut self, s: String) {
+        if !self.seen.contains(&s) {
             self.seen.insert(s.clone());
             self.items.push(s);
         }
@@ -2522,8 +2533,8 @@ fn expand_use_groups(current: &mut String, path: &str, depth: usize, out: &mut U
 
 /// Pushes a Rust module path into `out`, skipping a path that is empty or starts with a [`RUST_SKIP_SEGMENTS`]
 /// segment. A leading [`RUST_CRATE_PREFIX`] is replaced by [`RUST_RELATIVE_PREFIX`]: the path is relative to the
-/// importing file. A path that no longer fits the budget of `out` is never built ([`UniqueStrings::fits`]). O(n)
-/// expected ([`UniqueStrings`]).
+/// importing file. Every path built is charged to the budget of `out`, a duplicate too, and a path that no longer
+/// fits is never built ([`UniqueStrings::charge`]). O(n) expected ([`UniqueStrings`]).
 fn push_rust_module(out: &mut UniqueStrings, full: &str) {
     if full.is_empty() {
         return;
@@ -2543,11 +2554,11 @@ fn push_rust_module(out: &mut UniqueStrings, full: &str) {
         let len = RUST_RELATIVE_PREFIX
             .len()
             .saturating_add(without_crate.len());
-        if out.fits(len) {
-            out.push(format!("{RUST_RELATIVE_PREFIX}{without_crate}"));
+        if out.charge(len) {
+            out.insert(format!("{RUST_RELATIVE_PREFIX}{without_crate}"));
         }
-    } else if out.fits(without_crate.len()) {
-        out.push(without_crate.to_string());
+    } else if out.charge(without_crate.len()) {
+        out.insert(without_crate.to_string());
     }
 }
 
@@ -2557,13 +2568,14 @@ fn push_rust_module(out: &mut UniqueStrings, full: &str) {
 /// unpaired (the unit can end undetermined, never a crash), and keeps the recursion and the rescans it costs bounded.
 const MAX_IMPORT_GROUP_DEPTH: usize = 32;
 
-/// The most bytes of module paths the import reader keeps for one test file
-/// ([`TestLanguage::imported_modules`]): twice [`MAX_REVIEW_FILE_BYTES`], the largest file a review reads. A
-/// security bound on untrusted text, not a measurement: a path can repeat a prefix it already read (each item of a
-/// Rust `use a::…::{b, c, …}` group, each name of a Python `from a.….x import b, c, …`), so without a bound the
-/// paths of one 8 MiB file grow with the square of its size, terabytes before any model call. Real test files emit a
-/// few kilobytes; a reader that reaches the bound keeps the paths it read first and drops the rest, never building
-/// a path that would not fit.
+/// The most bytes of module paths the import reader builds for one test file
+/// ([`TestLanguage::imported_modules`]), duplicates included: twice [`MAX_REVIEW_FILE_BYTES`], the largest file a
+/// review reads. A security bound on untrusted text, not a measurement: a path can repeat a prefix it already read
+/// (each item of a Rust `use a::…::{b, c, …}` group, each name of a Python `from a.….x import b, c, …`), so without
+/// a bound the paths of one 8 MiB file grow with the square of its size, terabytes before any model call. A
+/// duplicate is charged like a kept path: it keeps no bytes but costs its building and hashing, so the bound caps
+/// the work as well as the output. Real test files emit a few kilobytes; a reader that reaches the bound keeps the
+/// paths it read first and drops the rest, never building a path that would not fit.
 ///
 /// Dropping imports is the safe direction. An import pairs a test only with the units of the imported file that
 /// the test calls, the call condition of the reference route (REQ-T04): for a rare name the reference route
@@ -2683,19 +2695,19 @@ fn python_statement_imports(
             if !module.is_empty() && !is_python_stdlib_first(&module) {
                 out.push(module.clone());
                 for name in python_imported_names(&names) {
-                    if !out.fits(module.len().saturating_add(1).saturating_add(name.len())) {
+                    if !out.charge(module.len().saturating_add(1).saturating_add(name.len())) {
                         break;
                     }
-                    out.push(format!("{module}/{name}"));
+                    out.insert(format!("{module}/{name}"));
                 }
             }
         } else if rest_module.is_empty() {
             let prefix = relative_prefix(dots);
             for name in python_imported_names(&names) {
-                if !out.fits(prefix.len().saturating_add(name.len())) {
+                if !out.charge(prefix.len().saturating_add(name.len())) {
                     break;
                 }
-                out.push(format!("{prefix}{name}"));
+                out.insert(format!("{prefix}{name}"));
             }
         } else {
             let module = format!("{}{}", relative_prefix(dots), rest_module.replace('.', "/"));
