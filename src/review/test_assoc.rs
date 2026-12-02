@@ -5312,6 +5312,42 @@ mod tests {
         );
     }
 
+    /// The text of `container_names` in this file, from its `fn` line to the closing brace at column 0.
+    ///
+    /// The needles are assembled with `concat!` so this guard does not find itself in the source.
+    fn container_names_source() -> String {
+        let source = include_str!("test_assoc.rs").replace('\r', "");
+        let start = source
+            .find(concat!("fn container_", "names("))
+            .expect("container_names is defined in this file");
+        let body = source.get(start..).expect("a char boundary");
+        let end = body.find("\n}\n").expect("the function closes at column 0");
+        body.get(..end).expect("a char boundary").to_string()
+    }
+
+    #[test]
+    fn container_names_dedups_through_the_log_linear_helper_only() {
+        // [Loop2 round 1C N2] The comparison-count guard above binds `unique_in_order`, not its use: a
+        // `container_names` that went back to scanning the kept names (quadratic in one class's methods,
+        // on an untrusted file) would leave it green. Strings cannot be counted from outside, so the use is
+        // pinned in the source: the helper is called, and no linear membership scan appears beside it.
+        let body = container_names_source();
+        assert!(
+            body.contains(concat!("unique_in_", "order(")),
+            "container_names must dedup through unique_in_order"
+        );
+        for scan in [
+            concat!(".con", "tains("),
+            concat!(".ite", "r().any("),
+            concat!(".ite", "r().position("),
+        ] {
+            assert!(
+                !body.contains(scan),
+                "container_names must not scan the kept names with `{scan}`"
+            );
+        }
+    }
+
     #[test]
     fn a_class_of_many_methods_is_named_once_each_in_first_seen_order() {
         let mut text = String::from("class Big:\n");
