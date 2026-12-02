@@ -1939,6 +1939,36 @@ mod tests {
     }
 
     #[test]
+    fn a_called_function_property_is_no_function_body_of_a_one_line_call() {
+        // L8: `x.function(a)` calls a property named `function`, it opens no function expression; the one-line call
+        // holding it became a unit, against the rule's own doc.
+        let reg = LanguageRegistry::new();
+        let ex = reg.get("bar.test.ts").expect("known");
+        let names = |src: &str| -> Vec<String> {
+            ex.extract_units(src, "bar.test.ts", ChangedLines::All)
+                .into_iter()
+                .map(|u| u.name)
+                .collect()
+        };
+        for src in [
+            "register(api.function(a), { a: 1 });\n",
+            "register(api . function(a), { a: 1 });\n",
+            "register(api?.function(a), { a: 1 });\n",
+        ] {
+            assert!(
+                !names(src).contains(&"register".to_string()),
+                "no unit: {src}"
+            );
+        }
+        for src in [
+            "run(function (a) { return a; });\n",
+            "run(() => { return function (a) { return a; }; });\n",
+        ] {
+            assert!(names(src).contains(&"run".to_string()), "a unit: {src}");
+        }
+    }
+
+    #[test]
     fn a_typescript_generic_function_is_a_function_body_of_a_one_line_call() {
         // [Loop3 2C M3] U19: `function name<T>(` and `function <T>(` are real function expressions; the object key
         // `function:` stays none, and a generic list that never closes is no function.
