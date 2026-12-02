@@ -229,7 +229,9 @@ pub trait LanguageExtractor {
 
     /// Whether a unit is a test unit by its language's convention (REQ-T16 a).
     ///
-    /// Rust: a function carrying `#[test]`. Python: a function or method named `test` or `test_*`.
+    /// Rust: a function carrying `#[test]` or an async/parameterized test attribute (`#[tokio::test]`,
+    /// `#[async_std::test]`, `#[rstest]`, `#[test_case]`). Python, in a test file only: a function or method
+    /// named `test` or `test_*`.
     /// Go: a function `Test*` whose next character is not lowercase. Java: a method carrying `@Test`.
     /// JavaScript and TypeScript: an `it`, `test` or `describe` call, their skip forms (`it.skip`,
     /// `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`) and their parameterized forms
@@ -284,7 +286,8 @@ pub trait LanguageExtractor {
     ///
     /// Separators are normalized to `/` and a relative import keeps its relativity (`./`, `../`)
     /// in every language, so the caller resolves it against the test file's folder, never by a
-    /// repository-wide suffix; standard-library and third-party imports are left out. The paths
+    /// repository-wide suffix; standard-library and third-party imports are left out, and so are `super::`
+    /// paths. The paths
     /// are never resolved to files here: matching them against the reviewed files and the
     /// candidate paths is the caller's job.
     ///

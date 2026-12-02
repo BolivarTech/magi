@@ -42,7 +42,9 @@ pub(crate) enum UnitTestState {
     /// The search was complete and found no associated test, and no other unit of the same file
     /// and side has associated tests.
     Untested,
-    /// The search could not complete (a cap, an unreadable candidate, an ambiguous path). A deleted
+    /// The search could not complete (a cap, an unreadable or excluded candidate, an ambiguous path, a name
+    /// cut as common, an incomplete index or range read, a file with no extractor, or a language that defines no
+    /// candidate paths). A deleted
     /// (old-side) unit with no associated test is always here, never `Untested`: its search is
     /// incomplete by construction (the reference route skips the old side, and a test deleted with
     /// it has no new side to load and is never read as a candidate, being a range file). So is a

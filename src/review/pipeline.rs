@@ -2480,7 +2480,8 @@ fn context_egress(item: ContextItem) -> ContextEgress {
 /// items (definitions, callers, documentation, history) are trimmed, each declared in
 /// `summary.trimmed`; a containing unit is mandatory (RV07(1)) and stays, so a growth that only
 /// the units could pay stays over `room`, and the tokens still over it are returned (the caller
-/// fails closed on them, `unit_growth_overflow_is_reported`). O(items).
+/// fails closed on them, `unit_growth_overflow_is_reported`). O(items²) in the worst case (each trimmed item
+/// shifts the tail); batches hold few items.
 fn pay_for_growth(
     kept: &mut Vec<(ContextItem, Option<&'static str>)>,
     room: usize,

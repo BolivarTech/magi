@@ -931,10 +931,13 @@ impl BraceFamilyExtractor {
     /// (JavaScript, TypeScript): a top-level line (depth 0 before it, not a block's
     /// body, not starting inside a literal) that opens with a callee (an identifier, dotted or
     /// not: `it`, `it.skip`, `app.get`; never a keyword of `not_function_names`, so a one-line
-    /// `if (x) { … }` is no call) and its `(`, that leaves no brace, parenthesis or bracket
-    /// open nor closes one opened above, and whose arguments hold a function in code: an arrow
-    /// `=>` (block or expression body) or the `function` keyword. An object literal
-    /// (`foo({ a: 1 });`) holds none, so it stays what it was. The trailing `;` is optional.
+    /// `if (x) { … }` is no call) and its `(`, on a line at brace depth 0 whose own braces,
+    /// parentheses and brackets balance (a balanced line inside another call's open argument list
+    /// also passes), and whose arguments hold a function in code: an arrow `=>` (block or
+    /// expression body) or a `function` expression ([`holds_function_expression`]). An object
+    /// literal (`foo({ a: 1 });`), also one with a `function` key, holds none, so it stays what it
+    /// was. The trailing `;` is optional. A comment between the callee and its `(`, or `=>`
+    /// inside a regex literal, are not modelled.
     ///
     /// Named as the same call written over several lines is ([`Self::signature_name`]), so
     /// `it.skip(` gives `skip`; when that reads no name, the callee's last segment. Only the

@@ -290,11 +290,12 @@ pub fn charged_tokens(batch_tokens: usize, units: &[ContextItem], code: &[Contex
 /// then definitions and callers, documentation and history.
 ///
 /// `batch_tokens` excludes the companions: the units are charged here, once. What enters is a
-/// prefix of the optional list in priority order: the first item that does not fit and all after
-/// it go to `trimmed`, even a smaller one. A unit repeated by `(file, lines, side)` is kept and
-/// charged once; a definition or caller with a new-side unit's `(file, lines)` is not added (the
-/// unit carries it); old- and new-side units with the same numbers both enter; an item without
-/// `lines` is never deduplicated.
+/// prefix of the optional list in priority order, with one exception: a test that cannot take its
+/// span's place is declared trimmed and later, smaller items may still enter. A unit repeated by
+/// `(file, lines, side)` is kept and charged once; a definition or caller with a new-side unit's
+/// `(file, lines)` is not added (the unit carries it); old- and new-side units with the same numbers
+/// both enter; an item without `lines` is never deduplicated. A test whose span a containing unit or
+/// another test already holds is not added: the prompt already carries that text.
 ///
 /// `docs`/`history` `None` (no source) reports `without_embedder`, a default the caller corrects
 /// (with a live embedder it passes `Some`); `without_memory` is the caller's to set.

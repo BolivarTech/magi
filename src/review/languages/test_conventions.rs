@@ -14,7 +14,8 @@ use std::collections::HashSet;
 use super::scanner::{code_only_view, LexicalRules};
 use super::{SemanticUnit, TestPathRole, UnitKind};
 
-/// Python modules shipped with CPython 3.12 (`sys.stdlib_module_names`). Regenerate this list when the minimum
+/// Python modules shipped with CPython 3.12 (`sys.stdlib_module_names`), less `test` and `__phello__`: a repository's
+/// own `test` package must stay importable. Regenerate this list when the minimum
 /// supported Python version is raised; absolute imports whose first segment is in this list are ignored.
 const PYTHON_STDLIB_MODULES: &[&str] = &[
     "__future__",
@@ -1368,7 +1369,8 @@ fn is_ident_char(c: char) -> bool {
 }
 
 /// Whether `mark` occurs in `view` at an identifier boundary: the character before it is neither an identifier
-/// character nor a `.` ([`before_boundary`]). This is the one matching rule of assertion and skip marks.
+/// character nor a `.` ([`before_boundary`]). This is the matching rule of assertion and skip marks, except
+/// `#[ignore` ([`rust_is_skipped`]), whose `#` no identifier character can precede.
 ///
 /// # Arguments
 ///
