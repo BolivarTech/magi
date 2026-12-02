@@ -5688,7 +5688,7 @@ mod tests {
     }
 
     #[test]
-    fn a_test_crates_own_module_file_pairs_beside_the_test() {
+    fn a_test_crates_module_file_beside_the_test_leaves_the_src_module_unpaired() {
         // [Loop4 3A L3] The same declaration resolves against the test file's own folder: `tests/common.rs` and
         // `tests/common/mod.rs` are the module, and the src module stays unpaired.
         for module in ["tests/common.rs", "tests/common/mod.rs"] {
