@@ -1089,7 +1089,7 @@ pub fn ignored_paths(
 /// candidate is read by path and bypasses the enumeration, so it is asked about here (REQ-T15 b,
 /// `[PM-C2]`). History inputs (`Commit`, `Range`, `Branches`) read revision content, which holds
 /// no untracked file, and call no git. Otherwise one `rev-parse --is-inside-work-tree`, then one
-/// [`CHECK_IGNORE_STDIN`] call with every candidate on stdin, so the command line stays short
+/// `check-ignore --no-index --stdin -z` call with every candidate on stdin, so the command line stays short
 /// whatever their number; outside any repository against an empty repository of its own, as the
 /// directory walk of `src/review/input.rs` is. `--no-index` reports a tracked ignored file too
 /// (measured with git 2.56; without it git answers "not ignored"), which [`ignored_paths`]
