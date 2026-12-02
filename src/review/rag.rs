@@ -1760,6 +1760,54 @@ mod tests {
     }
 
     #[test]
+    fn a_test_file_is_never_read_for_callers_nor_declared_unread() {
+        // [Loop3 2A L5] A test file can never give a caller (REQ-T10d), yet it was read and extracted before its role
+        // was checked: a failed read declared it «could not be read and was left out». Its role is checked first,
+        // so it is neither read nor declared; a production caller still is.
+        struct TestsBroken(std::sync::Mutex<Vec<String>>);
+        impl ContentSource for TestsBroken {
+            fn read(&self, p: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                self.0.lock().expect("lock").push(p.to_string());
+                if p.starts_with("tests/") {
+                    return Err(ReviewError::Io("disk".into()));
+                }
+                Ok(Some(b"fn use_it() {\n    parse();\n}\n".to_vec()))
+            }
+            fn read_old(&self, _p: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                Ok(None)
+            }
+        }
+        let files = vec![
+            ("src/a.rs".to_string(), "fn parse() {}\n".to_string()),
+            (
+                "src/b.rs".to_string(),
+                "fn use_it() {\n    parse();\n}\n".to_string(),
+            ),
+            (
+                "tests/a.rs".to_string(),
+                "#[test]\nfn t() {\n    parse();\n}\n".to_string(),
+            ),
+        ];
+        let reg = LanguageRegistry::new();
+        let index = LexicalIndex::build(&files, &reg);
+        let source = TestsBroken(std::sync::Mutex::new(Vec::new()));
+        let mut unread = Vec::new();
+        let (callers, _) = callers_for(&["parse"], &index, &source, &reg, &mut unread);
+        assert!(unread.is_empty(), "{unread:?}");
+        assert!(
+            !source
+                .0
+                .lock()
+                .expect("lock")
+                .iter()
+                .any(|p| p == "tests/a.rs"),
+            "the test file was read"
+        );
+        assert_eq!(callers.len(), 1);
+        assert_eq!(callers[0].file, "src/b.rs");
+    }
+
+    #[test]
     fn a_context_file_that_reads_back_gone_is_declared_like_an_unreadable_one() {
         // [MAGI S6 MS3 loop17, R2 Caspar] A definition or caller file the index knows but the
         // source answers `Ok(None)` for (gone since the index was built) was dropped silently.
