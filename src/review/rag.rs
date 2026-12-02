@@ -281,7 +281,8 @@ pub fn charged_tokens(batch_tokens: usize, units: &[ContextItem], code: &[Contex
 /// * `limit_tokens` - The budget for the batch and its context.
 /// * `units` - The containing units of the batch's changes.
 /// * `definitions` - Definitions followed by callers and tests, in that order; a test wins the
-///   span it shares with a definition or a caller, in either arrival order.
+///   span it shares with a definition or a caller, in either arrival order, when it fits in that
+///   item's place; otherwise it goes to `trimmed`.
 /// * `docs` - Documentation chunks, best first, or `None`.
 /// * `history` - Validated historical findings, best first, or `None`.
 ///
@@ -363,6 +364,10 @@ pub fn assemble(
                     if let Some(entry) = items.get_mut(slot) {
                         *entry = item;
                     }
+                } else {
+                    // MAGI Loop 2 L5, REQ-T12: a test that does not fit in its span's place is
+                    // left out like any other item, so it is declared, never dropped silently.
+                    trimmed.push((item.kind, item.label));
                 }
             }
             continue;
