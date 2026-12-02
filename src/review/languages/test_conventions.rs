@@ -1513,8 +1513,9 @@ fn go_is_test_unit(unit: &SemanticUnit) -> bool {
     !after.chars().next().is_some_and(|c| c.is_ascii_lowercase())
 }
 
-/// Java test units (REQ-T16 a): a method carrying one of [`JAVA_TEST_ANNOTATIONS`], or a class with such a method among
-/// its direct members (brace depth 1; a nested test class does not make its outer class a test). O(n).
+/// Java test units (REQ-T16 a): a method carrying one of [`JAVA_TEST_ANNOTATIONS`], or a class
+/// with such a method among its direct members (brace depth 1; a nested test class does not make
+/// its outer class a test). O(n).
 fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
         UnitKind::Function | UnitKind::Method => has_any_mark(view, JAVA_TEST_ANNOTATIONS, true),

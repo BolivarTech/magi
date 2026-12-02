@@ -917,8 +917,9 @@ fn calls(view: &str, name: &str) -> bool {
 /// them only [`TURBOFISH_NESTED_STOPS`] stop the scan and their `<`, `>` and `;` are not counted;
 /// outside them [`TURBOFISH_STOPS`] and any other `{` stop it. A bracket closes only with its own
 /// kind, and brackets nest at most [`MAX_TURBOFISH_BRACKET_DEPTH`] deep (their kinds kept in one
-/// word, no allocation). A malformed or unterminated list reads as no call. The text is untrusted, so the scan is bounded: each occurrence costs
-/// O([`MAX_TURBOFISH_BYTES`]), whatever follows it.
+/// word, no allocation). A malformed or unterminated list reads as no call. The text is
+/// untrusted, so the scan is bounded: each occurrence costs O([`MAX_TURBOFISH_BYTES`]), whatever
+/// follows it.
 fn skip_turbofish(rest: &str) -> &str {
     let Some(args) = rest.strip_prefix(TURBOFISH_OPENER) else {
         return rest;

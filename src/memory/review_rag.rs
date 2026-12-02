@@ -1002,8 +1002,8 @@ impl<'a> StoreRag<'a> {
     /// item as code). A unit's tests stop at the first one that would make the item, alone in an
     /// empty batch, pass the planner's limit (`alone_tokens`, the planner's own rule): that test and
     /// every later test of the same unit stay optional context (the per-unit prefix of REQ-T10b),
-    /// while the next unit of the item still reserves the tests that fit. Pure over the review's content: the planner, the pre-check and the delivery all ask
-    /// it. O(units · [`TestAssociation::reserved_tests`] · companions) plus the reads.
+    /// while the next unit of the item still reserves the tests that fit. Pure over the review's
+    /// content: the planner, the pre-check and the delivery all ask it. O(units · [`TestAssociation::reserved_tests`] · companions) plus the reads.
     ///
     /// # Errors
     ///
