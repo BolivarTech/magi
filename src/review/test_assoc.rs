@@ -138,7 +138,9 @@ const MAX_CANDIDATE_READS: usize = 512;
 
 /// Relations (test unit, code unit) `associate` stores per review. Relations are not bounded by
 /// the candidate bytes alone (one test unit can call several units, and a hostile range can
-/// multiply them), so this caps the memory of the association. Reaching it ends the search: every
+/// multiply them), so this caps the memory of the association. Refusing a relation past it ends the
+/// search: the first new relation after this many are stored sets the search full, and until then
+/// reads continue, still under [`MAX_CANDIDATE_READS`] and [`MAX_CANDIDATE_BYTES`]. Every
 /// unit not yet resolved is Undetermined (REQ-T15 d), and one already Tested keeps that state with
 /// the tests stored so far. Declared limit: one heavily tested unit can take most of the budget
 /// and leave units later in `changed_units` order Undetermined; that is the safe side (silence,
@@ -2303,7 +2305,7 @@ impl<'a> Search<'a> {
         ambiguous: bool,
     ) -> Candidate {
         // MAGI FIX (Loop3 2A L6): a relation cap reached before the candidate search (in the range or
-        // by reference) still let one candidate be read; past any cap nothing more is read.
+        // by reference) still let one candidate be read; past a cap that has refused anything (reads, bytes, a relation), nothing more is read.
         if self.stopped || self.full {
             return Candidate::Incomplete;
         }
