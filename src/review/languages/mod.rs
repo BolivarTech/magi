@@ -303,10 +303,11 @@ pub trait LanguageExtractor {
     ///
     /// # Returns
     ///
-    /// The imported module paths in text order, without duplicates, until
-    /// `MAX_IMPORT_OUTPUT_BYTES` bytes of paths have been built (repeated paths count): any import
-    /// past that is dropped, which can cost a pair but never adds a no-test note. The default is
-    /// empty.
+    /// The imported module paths in text order, without duplicates, until the file's budget of
+    /// path bytes has been built (repeated paths count): four times the text's length
+    /// (`IMPORT_OUTPUT_BYTES_PER_INPUT_BYTE`), never more than `MAX_IMPORT_OUTPUT_BYTES`. Any
+    /// import past that is dropped, which can cost a pair but never adds a no-test note. The
+    /// default is empty.
     fn imported_modules(&self, _text: &str) -> Vec<String> {
         Vec::new()
     }

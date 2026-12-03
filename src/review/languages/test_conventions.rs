@@ -1057,8 +1057,8 @@ impl TestLanguage {
     /// # Returns
     ///
     /// The module paths, `/`-separated, in text order, without duplicates; no path is kept once
-    /// [`MAX_IMPORT_OUTPUT_BYTES`] bytes of paths were built, duplicates included (the first read are kept; some
-    /// readers still scan the rest of the text, linearly). Linear in the text for Python, Java and
+    /// the file's budget ([`import_budget`]) of path bytes was built, duplicates included (the first read are kept;
+    /// some readers still scan the rest of the text, linearly). Linear in the text for Python, Java and
     /// C / C++, duplicates dropped through a hash set ([`UniqueStrings`], O(L) expected per module of L bytes);
     /// see [`rust_imports`] and [`js_imports`] for theirs.
     ///
@@ -1388,7 +1388,7 @@ impl UniqueStrings {
     }
 
     /// An empty list that charges at most `budget` bytes of strings, duplicates included: the import lists
-    /// ([`MAX_IMPORT_OUTPUT_BYTES`]). O(1).
+    /// ([`import_budget`]). O(1).
     fn bounded(budget: usize) -> Self {
         Self {
             items: Vec::new(),
@@ -2420,9 +2420,9 @@ fn next_word(view: &str, from: usize) -> Option<(usize, &str)> {
 /// relative to the file ([`RUST_RELATIVE_PREFIX`]); any other `use` path is not. The text is
 /// read word by word once and the `;`, line break and `{` searches never reread it ([`NextChar`]): O(n), plus each
 /// statement's expansion ([`expand_use_groups`]) and O(L) expected per module of L bytes kept
-/// ([`UniqueStrings`]), at most [`MAX_IMPORT_OUTPUT_BYTES`] in all: reading stops once the budget is reached.
+/// ([`UniqueStrings`]), at most the file's budget ([`import_budget`]) in all: reading stops once it is reached.
 fn rust_imports(view: &str) -> Vec<String> {
-    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
+    let mut out = UniqueStrings::bounded(import_budget(view));
     let mut semicolons = NextChar::new(view, ';');
     let mut line_ends = NextChar::new(view, '\n');
     let mut braces = NextChar::new(view, '{');
@@ -2523,7 +2523,7 @@ impl<'a> NextChar<'a> {
 /// [`RUST_SELF_SEGMENT`] or [`RUST_GLOB_SEGMENT`] item imports the path before it. The path is built in place in
 /// `current`, which is restored to the prefix on return, so a segment costs its own bytes, never a copy of the
 /// prefix. `depth` counts the groups already entered; a group past [`MAX_IMPORT_GROUP_DEPTH`] is ignored. The
-/// expansion stops once `out` is full ([`MAX_IMPORT_OUTPUT_BYTES`]). O(n·d) for a path of n bytes nested d groups
+/// expansion stops once `out` is full ([`import_budget`]). O(n·d) for a path of n bytes nested d groups
 /// deep, d at most the bound, plus the bytes of the modules kept, at most the budget.
 fn expand_use_groups(current: &mut String, path: &str, depth: usize, out: &mut UniqueStrings) {
     let base = current.len();
@@ -2624,6 +2624,24 @@ const MAX_IMPORT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 // The import budget stays twice the file cap: raising the cap raises the budget with it, or the build fails.
 const _: () = assert!(MAX_IMPORT_OUTPUT_BYTES as u64 == MAX_REVIEW_FILE_BYTES.saturating_mul(2));
 
+/// The most bytes of module paths the import reader builds per byte of one test file's text, duplicates included
+/// ([`import_budget`]). A security bound on untrusted text, not a measurement: a real import block emits about its
+/// own size in paths, and the rest of a test file (its tests) emits none, so this starting point leaves wide
+/// headroom. Without it the budget was a fixed [`MAX_IMPORT_OUTPUT_BYTES`] per file, so a 16 KB file
+/// (`use <8 KB prefix>::{b0, …, b1999};`) built 16 MiB of distinct paths, kept until the review ends, and a review
+/// of many such files requested hundreds of gigabytes before any model call. With it, the paths a review keeps are
+/// at most this many times the bytes it reads. Past the budget imports are dropped, the safe direction
+/// ([`MAX_IMPORT_OUTPUT_BYTES`]).
+const IMPORT_OUTPUT_BYTES_PER_INPUT_BYTE: usize = 4;
+
+/// The import budget of one test file whose code-only view is `view` (the same length as its text):
+/// [`IMPORT_OUTPUT_BYTES_PER_INPUT_BYTE`] times its length, never more than [`MAX_IMPORT_OUTPUT_BYTES`]. O(1).
+fn import_budget(view: &str) -> usize {
+    view.len()
+        .saturating_mul(IMPORT_OUTPUT_BYTES_PER_INPUT_BYTE)
+        .min(MAX_IMPORT_OUTPUT_BYTES)
+}
+
 /// Splits `s` on the `::` that are not inside a brace group. O(n).
 fn split_top_level_double_colon(s: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
@@ -2672,10 +2690,10 @@ fn unwrap_group(s: &str) -> &str {
 /// # Returns
 ///
 /// The module paths in text order, without duplicates. O(n): the duplicate check of each pushed path is O(L)
-/// expected for L bytes ([`UniqueStrings`]), at most [`MAX_IMPORT_OUTPUT_BYTES`] in all: reading stops once the
-/// budget is reached, and a path that would not fit is never built.
+/// expected for L bytes ([`UniqueStrings`]), at most the file's budget ([`import_budget`]) in all: reading stops
+/// once the budget is reached, and a path that would not fit is never built.
 fn python_imports(view: &str) -> Vec<String> {
-    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
+    let mut out = UniqueStrings::bounded(import_budget(view));
     let mut lines = view.lines();
     while let Some(line) = lines.next() {
         if out.is_full() {
@@ -2861,7 +2879,7 @@ fn balanced(s: &str, open: char, close: char) -> bool {
 /// import its package; [`JAVA_STDLIB_PREFIXES`] packages are dropped. O(n) expected, duplicates dropped through
 /// [`UniqueStrings`].
 fn java_imports(view: &str) -> Vec<String> {
-    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
+    let mut out = UniqueStrings::bounded(import_budget(view));
     for line in view.lines() {
         let trimmed = line.trim_start();
         let Some(after_import) = after_keyword(trimmed, JAVA_IMPORT_KEYWORD) else {
@@ -2897,7 +2915,7 @@ fn java_imports(view: &str) -> Vec<String> {
 /// The module paths in text order, without duplicates. The text is read word by word once, O(n), plus each
 /// specifier string read and O(L) expected per module of L bytes kept ([`UniqueStrings`]).
 fn js_imports(view: &str, text: &str) -> Vec<String> {
-    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
+    let mut out = UniqueStrings::bounded(import_budget(view));
     let mut pos = 0usize;
     while let Some((idx, word)) = next_word(view, pos) {
         let end = idx.saturating_add(word.len());
@@ -3001,7 +3019,7 @@ fn strip_js_extension(path: &str) -> String {
 /// The module paths in text order, without duplicates. O(n) expected, duplicates dropped through
 /// [`UniqueStrings`].
 fn c_imports(view: &str, text: &str) -> Vec<String> {
-    let mut out = UniqueStrings::bounded(MAX_IMPORT_OUTPUT_BYTES);
+    let mut out = UniqueStrings::bounded(import_budget(view));
     let mut offset = 0usize;
     for line in view.split('\n') {
         if let Some(q_idx) = line.find('"') {
