@@ -1145,16 +1145,112 @@ pub(crate) fn unit_item_starts(
 
 /// What [`unit_item_starts`] needs of one file to place its units.
 enum PlannedFile<'r> {
-    /// A file with a diff: its hunk items, in diff order.
-    Hunks(Vec<BatchItem>),
-    /// A file reviewed whole: its extractor and its units.
-    Whole(&'r ExtractorKind, Vec<SemanticUnit>),
+    /// A file with a diff: its hunk items, in diff order, and their index by lines.
+    Hunks(Vec<BatchItem>, FileItems),
+    /// A file reviewed whole: its extractor, its units, and the position of the first unit that
+    /// is not top-level code for each `(first, last)` lines.
+    Whole(
+        &'r ExtractorKind,
+        Vec<SemanticUnit>,
+        BTreeMap<(u32, u32), usize>,
+    ),
     /// A file reviewed whole with no extractor or no readable text: no unit to place.
     Nothing,
 }
 
+/// The items of one file on one side whose range there is not empty, as `(first, last, position)`
+/// in item order: the index of the unit-to-item lookups ([`PlannedFile::start_of`], [`unit_item`]).
+/// The items of one file come in line order and never overlap on either side ([`places_unit`]),
+/// so the first that intersects a range is found by binary search. A list that breaks that order,
+/// which git never writes, is scanned in item order instead, with the same answer. An item with an
+/// empty range intersects nothing, so leaving it out changes no answer.
+struct SideIndex {
+    /// The non-empty ranges, in item order, with their item's position.
+    entries: Vec<(u32, u32, usize)>,
+    /// Whether each range ends before the next one starts.
+    ordered: bool,
+}
+
+impl SideIndex {
+    /// The index of `items`, given as `(position, item)` in item order, on one side. O(n) for n
+    /// items.
+    fn new<'a>(items: impl Iterator<Item = (usize, &'a BatchItem)>, old_side: bool) -> Self {
+        let entries: Vec<(u32, u32, usize)> = items
+            .filter_map(|(pos, item)| {
+                item_side_range(item, old_side)
+                    .filter(|(first, last)| first <= last)
+                    .map(|(first, last)| (first, last, pos))
+            })
+            .collect();
+        let ordered = entries
+            .windows(2)
+            .all(|pair| matches!(pair, [a, b] if a.1 < b.0));
+        Self { entries, ordered }
+    }
+
+    /// The position of the first item, in item order, whose range intersects `lines` and for which
+    /// `reviews` holds; `reviews` is the full unit-to-item predicate ([`item_reviews`]) on the item at
+    /// a position. O(log n) when ordered (the first range that does not end before `lines`, then one
+    /// check: a later range starts later still), O(n) otherwise.
+    fn first_reviewing(&self, lines: (u32, u32), reviews: impl Fn(usize) -> bool) -> Option<usize> {
+        let check = |entry: &&(u32, u32, usize)| {
+            count_item_compare();
+            reviews(entry.2)
+        };
+        if !self.ordered {
+            return self.entries.iter().find(check).map(|entry| entry.2);
+        }
+        let at = self.entries.partition_point(|entry| {
+            count_item_compare();
+            entry.1 < lines.0
+        });
+        self.entries.get(at).filter(check).map(|entry| entry.2)
+    }
+}
+
+/// The index of one file's items on both sides ([`SideIndex`]).
+struct FileItems {
+    /// The old-side ranges.
+    old: SideIndex,
+    /// The new-side ranges.
+    new: SideIndex,
+}
+
+impl FileItems {
+    /// The index of one file's items, given as `(position, item)` in item order. O(n).
+    fn new<'a>(items: impl Iterator<Item = (usize, &'a BatchItem)> + Clone) -> Self {
+        Self {
+            old: SideIndex::new(items.clone(), true),
+            new: SideIndex::new(items, false),
+        }
+    }
+
+    /// The index of one side.
+    fn side(&self, old_side: bool) -> &SideIndex {
+        if old_side {
+            &self.old
+        } else {
+            &self.new
+        }
+    }
+
+    /// The position of `unit`'s item: the first item, in item order, that reviews the unit's lines
+    /// on its side ([`item_reviews`]), read through `item_at`. O(log n) for n items.
+    fn unit_item<'a>(
+        &self,
+        unit: &UnitKey,
+        item_at: impl Fn(usize) -> Option<&'a BatchItem>,
+    ) -> Option<usize> {
+        self.side(unit.old_side).first_reviewing(unit.lines, |pos| {
+            item_at(pos)
+                .is_some_and(|item| item_reviews(item, &unit.file, unit.old_side, unit.lines))
+        })
+    }
+}
+
 impl<'r> PlannedFile<'r> {
-    /// Reads what `file` is planned from. O(bytes of the diff or of the file).
+    /// Reads what `file` is planned from and indexes its items or units by lines. O(bytes of the
+    /// diff or of the file, plus u log u for its u units).
     ///
     /// # Errors
     ///
@@ -1165,7 +1261,9 @@ impl<'r> PlannedFile<'r> {
         registry: &'r LanguageRegistry,
     ) -> Result<Self, ReviewError> {
         if let Some(diff) = &file.diff {
-            return Ok(Self::Hunks(hunk_items(&file.path, diff)?));
+            let items = hunk_items(&file.path, diff)?;
+            let index = FileItems::new(items.iter().enumerate());
+            return Ok(Self::Hunks(items, index));
         }
         let Some(extractor) = registry.get(&file.path) else {
             return Ok(Self::Nothing);
@@ -1177,25 +1275,27 @@ impl<'r> PlannedFile<'r> {
             return Ok(Self::Nothing);
         };
         let units = extractor.extract_units(&text, &file.path, ChangedLines::All);
-        Ok(Self::Whole(extractor, units))
+        let mut by_lines = BTreeMap::new();
+        for (pos, u) in units.iter().enumerate() {
+            if u.kind != UnitKind::TopLevel {
+                by_lines.entry((u.start_line, u.end_line)).or_insert(pos);
+            }
+        }
+        Ok(Self::Whole(extractor, units, by_lines))
     }
 
-    /// The first line, on its side, of `unit`'s item; `None` when no item holds it.
+    /// The first line, on its side, of `unit`'s item; `None` when no item holds it. O(log n) for
+    /// the file's n items or units, plus the split of a whole file's unit.
     fn start_of(&self, unit: &UnitKey) -> Option<u32> {
         match self {
-            Self::Hunks(items) => items
-                .iter()
-                .find(|item| {
-                    count_item_compare();
-                    item_reviews(item, &unit.file, unit.old_side, unit.lines)
-                })
+            Self::Hunks(items, index) => index
+                .unit_item(unit, |pos| items.get(pos))
+                .and_then(|pos| items.get(pos))
                 .and_then(|item| item_side_range(item, unit.old_side))
                 .map(|(first, _)| first),
-            Self::Whole(extractor, units) if !unit.old_side => {
-                let found = units.iter().find(|u| {
-                    count_item_compare();
-                    u.kind != UnitKind::TopLevel && (u.start_line, u.end_line) == unit.lines
-                })?;
+            Self::Whole(extractor, units, by_lines) if !unit.old_side => {
+                count_item_compare();
+                let found = by_lines.get(&unit.lines).and_then(|&pos| units.get(pos))?;
                 let first_piece = extractor
                     .split_block(found)
                     .into_iter()
@@ -1220,28 +1320,30 @@ pub(crate) fn places_unit(item: &BatchItem, unit: &UnitKey, start: u32) -> bool 
 }
 
 /// The unit-to-item rule: the first item, in item order, on `unit`'s file and side whose lines
-/// intersect it; `None` when no item does. `by_file` lists each file's item positions in order.
-fn unit_item(
-    slots: &[Slot],
-    by_file: &BTreeMap<&str, Vec<usize>>,
-    unit: &UnitKey,
-) -> Option<usize> {
-    by_file.get(unit.file.as_str())?.iter().copied().find(|&i| {
-        count_item_compare();
-        slots
-            .get(i)
-            .is_some_and(|s| item_reviews(&s.item, &unit.file, unit.old_side, unit.lines))
-    })
+/// intersect it; `None` when no item does. `by_file` indexes each file's item positions in order
+/// ([`items_by_file`]). O(log f + log n) for f files and the file's n items.
+fn unit_item(slots: &[Slot], by_file: &BTreeMap<&str, FileItems>, unit: &UnitKey) -> Option<usize> {
+    by_file
+        .get(unit.file.as_str())?
+        .unit_item(unit, |pos| slots.get(pos).map(|slot| &slot.item))
 }
 
-/// Each file's item positions in `slots`, in item order: the index [`unit_item`] searches. O(n log f)
-/// for n items of f files.
-fn items_by_file(slots: &[Slot]) -> BTreeMap<&str, Vec<usize>> {
-    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+/// Each file's items in `slots`, indexed by lines on both sides ([`FileItems`]): the index
+/// [`unit_item`] searches. O(n log f) for n items of f files.
+fn items_by_file(slots: &[Slot]) -> BTreeMap<&str, FileItems> {
+    let mut positions: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, slot) in slots.iter().enumerate() {
-        by_file.entry(slot.item.file()).or_default().push(i);
+        positions.entry(slot.item.file()).or_default().push(i);
     }
-    by_file
+    positions
+        .into_iter()
+        .map(|(file, at)| {
+            let items = at
+                .iter()
+                .filter_map(|&pos| slots.get(pos).map(|slot| (pos, &slot.item)));
+            (file, FileItems::new(items))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1262,7 +1364,10 @@ fn count_item_compare() {
 /// followed by the changed test items moved to it, every other item alone, in range order. With no
 /// anchor, one group per item in range order (REQ-T06b).
 ///
-/// O(n log n) in items for the lookups and the sort, plus the move check: for each candidate test
+/// O(n log n) in items for the index, the lookups and the sort: the index is built once, O(n log f)
+/// for f files ([`items_by_file`]), and each test item's anchor item is one binary search,
+/// O(log n) ([`unit_item`]). Plus O(t) per test item for its rank among its unit's t tests
+/// ([`test_rank`]), and the move check: for each candidate test
 /// item of an anchor, the trial group (the anchor, the tests already moved to it and the candidate)
 /// is rebuilt and charged again, O(g + c) for a group of g items and c companions, so one anchor
 /// with k candidates costs O(k · (g + c)). A group only grows while it fits an empty batch, so g is
