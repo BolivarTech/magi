@@ -2446,6 +2446,8 @@ fn rust_imports(view: &str) -> Vec<String> {
                 let opens_body = braces.at_or_after(idx).is_some_and(|b| b < end_abs);
                 let ends_with_semicolon = semicolons.at_or_after(idx).is_some_and(|s| s < end_abs);
                 if !opens_body && ends_with_semicolon {
+                    // `mod a ;` with a space before the `;` is not read; a `mod` names a file beside the
+                    // test, which is never a code file, so no pair is lost.
                     let line = view.get(idx..end_abs).unwrap_or("");
                     let declared = line
                         .get(RUST_MOD_KEYWORD.len()..)

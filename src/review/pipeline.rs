@@ -275,7 +275,8 @@ fn cut_bytes(s: &str, max: usize) -> String {
 /// One note: the unit's path ([`display_path`]) and its label, each masked ([`mask_secrets`]),
 /// escaped ([`escape_fence`], then control characters) and cut to [`MAX_NOTE_FIELD_BYTES`]
 /// bytes ([`cut_bytes`]), followed by `text`. The result is one line: no character of the path or the label
-/// can break it, open a frame or forge another note ([CP2-2-C11]).
+/// can end it, open a frame or forge another note ([CP2-2-C11]). A backtick is kept, so it can close the
+/// inline-code span early; that changes only how the line reads.
 ///
 /// `None` when the label is empty, still has the shape of a secret after masking, carries a mask
 /// (the review reads through a masked source, so a secret-shaped name arrives already masked,

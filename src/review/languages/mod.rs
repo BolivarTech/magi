@@ -243,8 +243,9 @@ pub trait LanguageExtractor {
     /// `TEST_F` block.
     ///
     /// A container that was not split is a test unit too: a Rust `mod` carrying `#[cfg(test)]` or
-    /// named `tests` that holds its braced body, a Python `class Test*` in a test file holding a
-    /// `def test_` or `def test(` method among its direct members, and a Java class whose direct
+    /// named `tests` that holds its braced body; a Python `class Test*` in a test file holding, among
+    /// its direct members, a `def test_` or `def test(` method or a `class Test*` that does so in
+    /// turn (to eight levels, as pytest collects nested classes); and a Java class whose direct
     /// members include an `@Test` method (an outer class that only holds a nested test class is
     /// not). A plain `mod` or `class` is not.
     ///

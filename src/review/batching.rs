@@ -714,7 +714,8 @@ pub fn plan_batches(
 /// code that later puts the companion's text into the prompt must pass it through
 /// [`find_secret`] itself.
 ///
-/// O(n) in items (plus O(bytes) for the scan), with one key set per batch.
+/// O(n log n) in items plus O(bytes) for rendering and the egress scan, as
+/// `plan_batches_grouped`; with an association that anchors nothing no move check runs.
 ///
 /// It is `plan_batches_grouped` with an association that anchors nothing, so no item moves: the
 /// packing of a range without code/test pairs is this function's (REQ-T06b).

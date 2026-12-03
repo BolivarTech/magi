@@ -965,8 +965,9 @@ fn calls(view: &str, name: &str) -> bool {
 /// them only [`TURBOFISH_NESTED_STOPS`] stop the scan and their `<`, `>` and `;` are not counted;
 /// outside them [`TURBOFISH_STOPS`] and any other `{` stop it. A bracket closes only with its own
 /// kind, and brackets nest at most [`MAX_TURBOFISH_BRACKET_DEPTH`] deep (their kinds kept in one
-/// word, no allocation). A malformed or unterminated list reads as no call. The text is
-/// untrusted, so the scan is bounded: each occurrence costs O([`MAX_TURBOFISH_BYTES`]), whatever
+/// word, no allocation). A malformed or unterminated list reads as no call, except a const block
+/// written right after a closed array type (`::<[u8; 4]{N}>`), which reads as one; the scan stays
+/// bounded. The text is untrusted, so the scan is bounded: each occurrence costs O([`MAX_TURBOFISH_BYTES`]), whatever
 /// follows it.
 fn skip_turbofish(rest: &str) -> &str {
     let Some(args) = rest.strip_prefix(TURBOFISH_OPENER) else {
@@ -1931,7 +1932,9 @@ impl<'a> Search<'a> {
     /// modules (two files of the same role: two headers or two implementations), with none,
     /// leaving their units incomplete. A code file pairs on both sides: its old-side units are
     /// those of a file the range deletes (T-S31 a), whose range test is never read as a candidate.
-    /// `false` once the relation cap is reached.
+    /// A C or C++ header and an implementation with the same base name count as one module wherever
+    /// they live; the test must still call a unit for a pair. `false` once the relation cap is
+    /// reached.
     fn pair_module(&mut self, test: usize, matches: &[usize]) -> bool {
         let headers = matches
             .iter()
