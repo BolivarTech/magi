@@ -1257,6 +1257,11 @@ mod tests {
             &["describe"], &["describe"]), // [RD2-D1] decision A: the brace extractor names the block
         ("main.cc", "#include \"my_lib.h\"\nTEST_CASE(\"factorial\", \"[f]\") {\n  REQUIRE(factorial(0) == 1);\n}\n",
             &["TEST_CASE"], &["TEST_CASE"]), // [RD2-D1] decision A
+        // L2 (MAGI Loop 2 iteration 5): Jest, Mocha and Vitest collect only from test files, so a top-level call in a
+        // production file is code, as a `test_*` in a production Python file is.
+        ("src/app.js", "test('x', () => { expect(f()).toBe(1); });\n", &[], &[]),
+        ("src/app.ts", "describe('x', () => {\n  it('y', () => { expect(f()).toBe(1); });\n});\n", &[], &[]),
+        ("src/app.test.js", "test('x', () => { expect(f()).toBe(1); });\n", &["test"], &["test"]),
     ];
 
     /// [RD2-D1] The units the association looks at: each top-level unit, or its `split_block` pieces

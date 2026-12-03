@@ -4374,6 +4374,18 @@ mod tests {
     }
 
     #[test]
+    fn a_top_level_test_call_in_a_production_javascript_file_is_no_test_of_its_units() {
+        // L2 (MAGI Loop 2 iteration 5): Jest, Mocha and Vitest collect only from test files, but a top-level `test(`
+        // in a Code-role `.js` file was a test unit; the file paired with itself and the whole-file fallback gave
+        // `pay` the false "contain no assertion" line. No test file exists, so `pay` keeps its REQ-T14 state.
+        let code =
+            "function pay(a) {\n  return a + 1;\n}\n\ntest('pay smoke', () => { run(); });\n";
+        let (a, u) = associated(&[("src/app.js", code)], &[("src/app.js", "pay", (1, 3))]);
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+        assert!(a.tests_of(&u[0]).is_empty());
+    }
+
+    #[test]
     fn no_candidate_is_read_once_the_association_cap_is_reached() {
         // [Loop3 2A L6] The range alone reaches MAX_ASSOCIATIONS; the candidate search still read the first unit's
         // first candidate before looking at the cap, against «Past a cap nothing more is read». No path outside the
