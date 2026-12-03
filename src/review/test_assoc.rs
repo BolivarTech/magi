@@ -1077,6 +1077,28 @@ fn count_pair_visit() {
     PAIR_VISITS.with(|visits| visits.set(visits.get().saturating_add(1)));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The container comparisons the name resolution made on this thread ([`count_container_compare`]): a
+    /// deterministic measure of its work for the container-lookup cost test.
+    static CONTAINER_COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one comparison of a container's lines made by [`container_at`]. Test builds only; nothing in a
+/// release build. O(1).
+fn count_container_compare() {
+    #[cfg(test)]
+    CONTAINER_COMPARES.with(|compares| compares.set(compares.get().saturating_add(1)));
+}
+
+/// The first container of `containers` whose lines are exactly `lines`, if any.
+fn container_at(containers: &[ContainerNames], lines: (u32, u32)) -> Option<&ContainerNames> {
+    containers.iter().find(|(at, _, _)| {
+        count_container_compare();
+        *at == lines
+    })
+}
+
 /// The name at `(unit, position)` of a name order ([`Search::ensure_name_order`]), or `""` for a
 /// position that holds none. O(1).
 fn name_at(names: &[Vec<String>], (unit, position): (usize, usize)) -> &str {
@@ -1613,9 +1635,7 @@ impl<'a> Search<'a> {
                 .get(&(file, unit.old_side))
                 .map(|(units, by_line, containers)| {
                     let names_at = |lines: (u32, u32)| {
-                        containers
-                            .iter()
-                            .find(|(at, _, _)| *at == lines)
+                        container_at(containers, lines)
                             .map(|(_, signals, names)| (signals.clone(), names.clone()))
                     };
                     if let Some(found) = names_at(unit.lines) {
@@ -4292,6 +4312,55 @@ mod tests {
             let labels: Vec<&str> = a.tests_of(&u[i]).iter().map(|t| t.label.as_str()).collect();
             assert_eq!(labels, vec![format!("t{i}").as_str()], "f{i}");
         }
+    }
+
+    /// The changed classes of the container-lookup cost test below: every one is a container of its file.
+    const HOSTILE_CONTAINERS: usize = 10_000;
+
+    /// The container comparisons the name resolution may make per changed unit and per halving of the
+    /// container list: one binary search for the unit's own lines and, at most, one more for its narrowest unit,
+    /// each a comparison per halving plus the one that settles it. A scan of every container per unit makes
+    /// about `HOSTILE_CONTAINERS² / 2` comparisons, over three hundred times more.
+    const CONTAINER_COMPARES_PER_HALVING: usize = 4;
+
+    #[test]
+    fn a_file_of_many_containers_resolves_names_in_log_linear_time() {
+        // L1 (MAGI Loop 2 iteration 5): `resolve_names` found a unit's container by scanning every container of
+        // its file, once or twice per changed unit: U × C comparisons on one generated file of classes before any
+        // model call. The work is counted, not timed: the comparisons stay within k · U · log C.
+        let text: String = (0..HOSTILE_CONTAINERS)
+            .map(|i| format!("class C{i}:\n    pass\n"))
+            .collect();
+        let changed: Vec<(String, (u32, u32))> = (0..HOSTILE_CONTAINERS)
+            .map(|i| {
+                let start = u32::try_from(2 * i + 1).expect("small");
+                (format!("C{i}"), (start, start + 1))
+            })
+            .collect();
+        let mut rows: Vec<(&str, &str, (u32, u32))> = changed
+            .iter()
+            .map(|(label, lines)| ("src/gen.py", label.as_str(), *lines))
+            .collect();
+        let tests = "from gen import C0\n\n\ndef test_c0():\n    assert C0() is not None\n";
+        rows.push(("tests/test_gen.py", "", (1, 5)));
+        CONTAINER_COMPARES.with(|compares| compares.set(0));
+        let (a, u) = associated(
+            &[("src/gen.py", &text), ("tests/test_gen.py", tests)],
+            &rows,
+        );
+        let compares = CONTAINER_COMPARES.with(std::cell::Cell::get);
+        let halvings = (usize::BITS - HOSTILE_CONTAINERS.leading_zeros()) as usize;
+        let bound = CONTAINER_COMPARES_PER_HALVING * HOSTILE_CONTAINERS * halvings;
+        assert!(compares > 0, "fixture: the classes are containers");
+        assert!(
+            compares <= bound,
+            "{compares} container comparisons, bound {bound}"
+        );
+        assert_eq!(
+            a.state(&u[0]),
+            UnitTestState::Tested,
+            "C0 still resolves to its name"
+        );
     }
 
     #[test]
