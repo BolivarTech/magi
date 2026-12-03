@@ -1071,9 +1071,9 @@ thread_local! {
     static PAIR_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Counts one candidate unit visited by [`Search::pairs_until_cap`]: an entry of the name order
-/// read for a test's call, or a unit it pairs with. Test builds only; nothing in a release build.
-/// O(1).
+/// Counts one candidate visited by the pairing: in [`Search::pairs_until_cap`] an entry of the
+/// name order read for a test's call, or a unit it pairs with; in [`Search::by_name`] a candidate
+/// test place checked for a unit. Test builds only; nothing in a release build. O(1).
 fn count_pair_visit() {
     #[cfg(test)]
     PAIR_VISITS.with(|visits| visits.set(visits.get().saturating_add(1)));
@@ -2147,6 +2147,7 @@ impl<'a> Search<'a> {
         let places: Vec<(usize, usize)> = candidates
             .into_iter()
             .filter(|&(pos, t)| {
+                count_pair_visit();
                 self.range
                     .get(pos)
                     .and_then(|r| r.file.as_ref())
@@ -4368,6 +4369,44 @@ mod tests {
             .collect();
         PAIR_VISITS.with(|visits| visits.set(0));
         let (a, u) = associated(&[("src/a.py", &code), ("tests/test_a.py", &tests)], &rows);
+        let visits = PAIR_VISITS.with(std::cell::Cell::get);
+        let bound = PAIR_VISITS_PER_ITEM * (HOSTILE_PAIR_UNITS + HOSTILE_PAIR_TESTS);
+        assert!(visits <= bound, "{visits} candidate visits, bound {bound}");
+        for (i, unit) in u.iter().enumerate() {
+            assert!(
+                a.tests_of(unit).is_empty(),
+                "C{i}: U27 keeps an unnamed class unpaired"
+            );
+        }
+    }
+
+    #[test]
+    fn a_range_test_file_that_names_no_class_associates_by_reference_in_linear_time() {
+        // [MAGI Loop2 iter6 L1, the reference route] The same classes and tests, the test file now in the range
+        // under a name that pairs with no code file: each class reached the tests through its method `f`, and U27
+        // rejected every one, so no relation was stored and every class checked every test again (U × T).
+        let code: String = (0..HOSTILE_PAIR_UNITS)
+            .map(|i| format!("class C{i}:\n    def f(self):\n        return {i}\n"))
+            .collect();
+        let tests: String = (0..HOSTILE_PAIR_TESTS)
+            .map(|i| format!("def test_{i}():\n    assert x.f() == 1\n"))
+            .collect();
+        let changed: Vec<(String, (u32, u32))> = (0..HOSTILE_PAIR_UNITS)
+            .map(|i| {
+                let first = u32::try_from(3 * i + 1).expect("small");
+                (format!("C{i}"), (first, first + 2))
+            })
+            .collect();
+        let mut rows: Vec<(&str, &str, (u32, u32))> = changed
+            .iter()
+            .map(|(label, lines)| ("src/a.py", label.as_str(), *lines))
+            .collect();
+        rows.push(("checks/test_things.py", "", (0, 0)));
+        PAIR_VISITS.with(|visits| visits.set(0));
+        let (a, u) = associated(
+            &[("src/a.py", &code), ("checks/test_things.py", &tests)],
+            &rows,
+        );
         let visits = PAIR_VISITS.with(std::cell::Cell::get);
         let bound = PAIR_VISITS_PER_ITEM * (HOSTILE_PAIR_UNITS + HOSTILE_PAIR_TESTS);
         assert!(visits <= bound, "{visits} candidate visits, bound {bound}");
