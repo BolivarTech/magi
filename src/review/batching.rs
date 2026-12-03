@@ -1185,11 +1185,15 @@ impl<'r> PlannedFile<'r> {
         match self {
             Self::Hunks(items) => items
                 .iter()
-                .find(|item| item_reviews(item, &unit.file, unit.old_side, unit.lines))
+                .find(|item| {
+                    count_item_compare();
+                    item_reviews(item, &unit.file, unit.old_side, unit.lines)
+                })
                 .and_then(|item| item_side_range(item, unit.old_side))
                 .map(|(first, _)| first),
             Self::Whole(extractor, units) if !unit.old_side => {
                 let found = units.iter().find(|u| {
+                    count_item_compare();
                     u.kind != UnitKind::TopLevel && (u.start_line, u.end_line) == unit.lines
                 })?;
                 let first_piece = extractor
@@ -1223,10 +1227,35 @@ fn unit_item(
     unit: &UnitKey,
 ) -> Option<usize> {
     by_file.get(unit.file.as_str())?.iter().copied().find(|&i| {
+        count_item_compare();
         slots
             .get(i)
             .is_some_and(|s| item_reviews(&s.item, &unit.file, unit.old_side, unit.lines))
     })
+}
+
+/// Each file's item positions in `slots`, in item order: the index [`unit_item`] searches. O(n log f)
+/// for n items of f files.
+fn items_by_file(slots: &[Slot]) -> BTreeMap<&str, Vec<usize>> {
+    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, slot) in slots.iter().enumerate() {
+        by_file.entry(slot.item.file()).or_default().push(i);
+    }
+    by_file
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The comparisons of a unit with an item or a unit that the unit-to-item lookups made on this
+    /// thread ([`count_item_compare`]): a deterministic measure of their work for the lookup-cost tests.
+    static ITEM_COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one comparison of a unit with an item or a unit in [`PlannedFile::start_of`] or
+/// [`unit_item`]. Test builds only; nothing in a release build. O(1).
+fn count_item_compare() {
+    #[cfg(test)]
+    ITEM_COMPARES.with(|compares| compares.set(compares.get().saturating_add(1)));
 }
 
 /// The order the packer receives the items in, as groups of positions in `slots`: each anchor item
@@ -1239,10 +1268,7 @@ fn unit_item(
 /// with k candidates costs O(k · (g + c)). A group only grows while it fits an empty batch, so g is
 /// bounded by the batch limit, not by the range.
 fn group_order(slots: &[Slot], tests: &TestAssociation, limit: usize) -> Vec<Vec<usize>> {
-    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (i, slot) in slots.iter().enumerate() {
-        by_file.entry(slot.item.file()).or_default().push(i);
-    }
+    let by_file = items_by_file(slots);
     // Each test item's anchor item and anchor unit, never the item itself.
     let mut wanted: Vec<(usize, usize, &UnitKey)> = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
@@ -3538,6 +3564,136 @@ mod tests {
         let starts =
             unit_item_starts(&files, &units, &src, &LanguageRegistry::new()).expect("starts");
         assert_eq!(starts, vec![Some(2), Some(30), None, Some(1)]);
+    }
+
+    /// The one-line hunks, and units, of the lookup-cost tests below.
+    const HOSTILE_LOOKUP_HUNKS: usize = 20_000;
+
+    /// The functions of the whole file of the lookup-cost test below.
+    const HOSTILE_LOOKUP_FUNCTIONS: usize = 4_000;
+
+    /// The comparisons a unit-to-item lookup may make per unit and per item, per halving of the
+    /// items: a binary search makes about one per halving, a scan one per item.
+    const ITEM_COMPARES_PER_STEP: usize = 4;
+
+    /// ⌈log₂ n⌉, at least 1.
+    fn ceil_log2(n: usize) -> usize {
+        let bits = usize::BITS - n.saturating_sub(1).leading_zeros();
+        usize::try_from(bits).unwrap_or(usize::MAX).max(1)
+    }
+
+    /// A diff of `HOSTILE_LOOKUP_HUNKS` one-line hunks of `app.py`, one every other line, and the
+    /// one-line unit each changes.
+    fn hostile_hunks() -> (String, Vec<UnitKey>) {
+        let mut diff = String::new();
+        let mut units = Vec::with_capacity(HOSTILE_LOOKUP_HUNKS);
+        for i in 0..HOSTILE_LOOKUP_HUNKS {
+            let line = u32::try_from(2 * i + 1).expect("small");
+            diff.push_str(&format!("@@ -{line},1 +{line},1 @@\n-a\n+b\n"));
+            units.push(key("app.py", (line, line), false));
+        }
+        (diff, units)
+    }
+
+    /// The bound of the lookup-cost tests: per unit and per item, a few comparisons per halving.
+    fn lookup_bound(units: usize, items: usize) -> usize {
+        ITEM_COMPARES_PER_STEP * (units + items) * ceil_log2(items)
+    }
+
+    #[test]
+    fn unit_item_starts_is_log_linear_in_hunks_and_units() {
+        // L2 (iteration 8): each unit scanned its file's hunks from the first, O(u·h) per file: a diff of many
+        // one-line hunks cost about 2·10^8 comparisons before the time pre-check could refuse it. A deterministic
+        // count, never a clock.
+        let (diff, units) = hostile_hunks();
+        let files = vec![ReviewFile {
+            path: "app.py".into(),
+            diff: Some(diff),
+        }];
+        let src = MapSource::new(&[], &[]);
+        ITEM_COMPARES.with(|compares| compares.set(0));
+        let starts =
+            unit_item_starts(&files, &units, &src, &LanguageRegistry::new()).expect("starts");
+        let compares = ITEM_COMPARES.with(std::cell::Cell::get);
+        assert_eq!(starts.len(), units.len());
+        assert!(
+            starts
+                .iter()
+                .zip(&units)
+                .all(|(s, u)| *s == Some(u.lines.0)),
+            "each unit starts at its own hunk"
+        );
+        let bound = lookup_bound(units.len(), HOSTILE_LOOKUP_HUNKS);
+        assert!(compares <= bound, "{compares} comparisons (bound {bound})");
+    }
+
+    #[test]
+    fn the_units_of_a_whole_file_are_placed_in_log_linear_time() {
+        // L2 (iteration 8): a whole file's units were found by scanning all its units per unit, O(u²).
+        let text: String = (0..HOSTILE_LOOKUP_FUNCTIONS)
+            .map(|i| format!("def f{i}():\n    return {i}\n"))
+            .collect();
+        let reg = LanguageRegistry::new();
+        let units: Vec<UnitKey> = reg
+            .get("app.py")
+            .expect("known")
+            .extract_units(&text, "app.py", ChangedLines::All)
+            .into_iter()
+            .filter(|u| u.kind != UnitKind::TopLevel)
+            .map(|u| key("app.py", (u.start_line, u.end_line), false))
+            .collect();
+        assert_eq!(
+            units.len(),
+            HOSTILE_LOOKUP_FUNCTIONS,
+            "fixture: one unit per function"
+        );
+        let files = vec![ReviewFile {
+            path: "app.py".into(),
+            diff: None,
+        }];
+        let src = MapSource::new(&[("app.py", text.as_str())], &[]);
+        ITEM_COMPARES.with(|compares| compares.set(0));
+        let starts = unit_item_starts(&files, &units, &src, &reg).expect("starts");
+        let compares = ITEM_COMPARES.with(std::cell::Cell::get);
+        assert!(
+            starts
+                .iter()
+                .zip(&units)
+                .all(|(s, u)| *s == Some(u.lines.0)),
+            "each unit starts at its own first line"
+        );
+        let bound = lookup_bound(units.len(), units.len());
+        assert!(compares <= bound, "{compares} comparisons (bound {bound})");
+    }
+
+    #[test]
+    fn the_planned_item_of_each_unit_is_found_in_log_linear_time() {
+        // L2 (iteration 8): `unit_item` scanned the anchor file's items per test item, O(u·h).
+        let (diff, units) = hostile_hunks();
+        let slots: Vec<Slot> = hunk_items("app.py", &diff)
+            .expect("items")
+            .into_iter()
+            .map(|item| Slot {
+                item,
+                tokens: 0,
+                header_tokens: 0,
+                companions: Vec::new(),
+                covers: Vec::new(),
+            })
+            .collect();
+        let by_file = items_by_file(&slots);
+        ITEM_COMPARES.with(|compares| compares.set(0));
+        let found: Vec<Option<usize>> = units
+            .iter()
+            .map(|u| unit_item(&slots, &by_file, u))
+            .collect();
+        let compares = ITEM_COMPARES.with(std::cell::Cell::get);
+        assert!(
+            found.iter().enumerate().all(|(i, f)| *f == Some(i)),
+            "each unit's item is its own hunk"
+        );
+        let bound = lookup_bound(units.len(), slots.len());
+        assert!(compares <= bound, "{compares} comparisons (bound {bound})");
     }
 
     #[test]
