@@ -2141,6 +2141,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_tagged_template_jest_each_form_is_a_test_unit_and_its_skip_form_is_skipped() {
+        // L3 (MAGI Loop 2 iteration 5): `it.each`…`('x', fn)` takes its table as a tagged template, so no `(` follows
+        // the callee and the call was no test unit: a file of only such tests left its code a false «no hay».
+        let reg = LanguageRegistry::new();
+        for path in ["bar.test.ts", "bar.test.js"] {
+            let ex = reg.get(path).expect("known");
+            for (callee, skipped) in [
+                ("it.each", false),
+                ("test.each", false),
+                ("describe.each", false),
+                ("it.only.each", false),
+                ("it.skip.each", true),
+                ("test.skip.each", true),
+                ("describe.skip.each", true),
+            ] {
+                for src in [
+                    format!(
+                        "{callee}`\n  a | b\n  ${{1}} | ${{2}}\n`('pays $a', ({{ a, b }}) => {{\n  expect(pay(a)).toBe(b);\n}});\n"
+                    ),
+                    format!("{callee}`a | b ${{1}} | ${{2}}`('pays $a', ({{ a, b }}) => {{ expect(pay(a)).toBe(b); }});\n"),
+                ] {
+                    let units = ex.extract_units(&src, path, ChangedLines::All);
+                    assert_eq!(units.len(), 1, "fixture: one unit: {path}: {src}");
+                    let unit = units.first().expect("fixture: one unit");
+                    assert!(unit.content.contains("expect(pay(a))"), "{path}: {src}");
+                    assert!(ex.is_test_unit(unit), "{path}: {src}");
+                    assert!(ex.has_assertion(&unit.content), "{path}: {src}");
+                    assert_eq!(ex.is_skipped_test(&unit.content), skipped, "{path}: {src}");
+                }
+            }
+        }
+    }
+
     /// [CP2-2-C22] T-S44 / REQ-T16d, one row per mark and language: (path, unit text with the attribute or
     /// decorator lines above it, skipped?). Includes the mark in a comment or a string (does not count), `xfail`
     /// (runs, so not a skip), a conditional mark (counts) and the Catch2 tag (a string that does count).

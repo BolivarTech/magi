@@ -4386,6 +4386,19 @@ mod tests {
     }
 
     #[test]
+    fn a_tagged_template_each_test_at_a_candidate_path_tests_its_unit() {
+        // L3 (MAGI Loop 2 iteration 5): a candidate holding only a tagged-template `it.each` had no test unit, so the
+        // unit read `Untested` and got a false "No test associated…" line.
+        let code = "function pay(a) {\n  return a + 1;\n}\n";
+        let tests = "import { pay } from './pay';\n\nit.each`\n  a | b\n  ${1} | ${2}\n`('pays $a', ({ a, b }) => {\n  expect(pay(a)).toBe(b);\n});\n";
+        let (a, u) = associated(
+            &[("src/pay.js", code), ("src/pay.test.js", tests)],
+            &[("src/pay.js", "pay", (1, 3))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
     fn no_candidate_is_read_once_the_association_cap_is_reached() {
         // [Loop3 2A L6] The range alone reaches MAX_ASSOCIATIONS; the candidate search still read the first unit's
         // first candidate before looking at the cap, against «Past a cap nothing more is read». No path outside the
