@@ -4307,4 +4307,106 @@ mod tests {
         assert!(f.skipped.is_empty(), "{:?}", f.skipped);
         assert!(cache.settle().is_ok(), "only the new side is held");
     }
+
+    /// A git that is inside a work tree and answers `check-ignore` with a fixed answer, recording what each
+    /// query read on stdin: the stand-in for a git whose answer cannot be trusted (L4, MAGI Loop 2 iteration 5).
+    struct CheckIgnoreGit {
+        answer: Option<Vec<u8>>,
+        asked: std::sync::Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl CheckIgnoreGit {
+        fn answering(answer: &[u8]) -> Self {
+            Self {
+                answer: Some(answer.to_vec()),
+                asked: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn queries(&self) -> Vec<Vec<u8>> {
+            self.asked.lock().expect("not poisoned").clone()
+        }
+    }
+
+    impl GitCommand for CheckIgnoreGit {
+        fn run_bytes(&self, args: &[&str]) -> Result<Vec<u8>, ReviewError> {
+            match args {
+                ["rev-parse", "--is-inside-work-tree"] => Ok(b"true\n".to_vec()),
+                other => Err(ReviewError::Git(format!("unexpected git call {other:?}"))),
+            }
+        }
+
+        fn query_paths(
+            &self,
+            _args: &[&str],
+            paths: &[u8],
+        ) -> Result<Option<Vec<u8>>, ReviewError> {
+            self.asked
+                .lock()
+                .expect("not poisoned")
+                .push(paths.to_vec());
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// The candidates of the L4 tests: one a working-tree review may read beside `src/pay.py`.
+    fn pay_candidates() -> Vec<String> {
+        vec!["tests/test_pay.py".to_string()]
+    }
+
+    #[test]
+    fn a_check_ignore_answer_naming_an_unasked_path_fails_closed() {
+        // L4: an answer naming another path (a magic or glob reading on git's side) must never stand for the
+        // candidate: the call fails and the caller reads no candidate.
+        let git = CheckIgnoreGit::answering(b"other.py\0");
+        let result = ignored_candidates(
+            &ReviewInput::Uncommitted,
+            &pay_candidates(),
+            Path::new("."),
+            &git,
+        );
+        assert!(matches!(result, Err(ReviewError::Git(_))), "{result:?}");
+        assert_eq!(git.queries().len(), 1, "fixture: git was asked once");
+    }
+
+    #[test]
+    fn a_check_ignore_answer_that_is_not_utf8_fails_closed() {
+        // L4: a name that is not UTF-8 cannot be matched against what was asked: fail closed.
+        let git = CheckIgnoreGit::answering(b"\xff\0");
+        let result = ignored_candidates(
+            &ReviewInput::Uncommitted,
+            &pay_candidates(),
+            Path::new("."),
+            &git,
+        );
+        assert!(matches!(result, Err(ReviewError::Git(_))), "{result:?}");
+    }
+
+    #[test]
+    fn a_candidate_with_a_nul_byte_fails_closed() {
+        // L4: a NUL would split the candidate into two paths on git's stdin: fail before asking git.
+        let git = CheckIgnoreGit::answering(b"");
+        let candidates = vec!["tests/test_pay.py\0src/secret.py".to_string()];
+        let result =
+            ignored_candidates(&ReviewInput::Uncommitted, &candidates, Path::new("."), &git);
+        assert!(matches!(result, Err(ReviewError::Git(_))), "{result:?}");
+        assert!(git.queries().is_empty(), "git is never asked");
+    }
+
+    #[test]
+    fn a_colon_candidate_is_refused_without_asking_git() {
+        // L4: a leading `:` is pathspec magic to git, which would answer for another path; the candidate is
+        // returned as ignored (never read) and never written to git's stdin.
+        let git = CheckIgnoreGit::answering(b"");
+        let candidates = vec![
+            ":(top)tests/test_pay.py".to_string(),
+            "tests/test_pay.py".to_string(),
+        ];
+        let ignored =
+            ignored_candidates(&ReviewInput::Uncommitted, &candidates, Path::new("."), &git)
+                .expect("the answer names nothing unasked");
+        assert!(ignored.contains(":(top)tests/test_pay.py"), "{ignored:?}");
+        assert!(!ignored.contains("tests/test_pay.py"), "{ignored:?}");
+        assert_eq!(git.queries(), vec![b"tests/test_pay.py\0".to_vec()]);
+    }
 }
