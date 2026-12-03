@@ -1262,6 +1262,18 @@ mod tests {
             &["describe"], &["describe"]), // [RD2-D1] decision A: the brace extractor names the block
         ("main.cc", "#include \"my_lib.h\"\nTEST_CASE(\"factorial\", \"[f]\") {\n  REQUIRE(factorial(0) == 1);\n}\n",
             &["TEST_CASE"], &["TEST_CASE"]), // [RD2-D1] decision A
+        // L4 (iteration 8): the parameterized, typed and fixture forms of GoogleTest and Catch2 are test units too; a
+        // unit tested only through them got a false "no test" note.
+        ("tests/codec_test.cpp", "TEST_P(CodecTest, RoundTrip) {\n  EXPECT_EQ(decode(encode(1)), 1);\n}\n",
+            &["TEST_P"], &["TEST_P"]),
+        ("tests/codec_test.cpp", "TYPED_TEST(CodecTest, RoundTrip) {\n  EXPECT_EQ(decode(encode(1)), 1);\n}\n",
+            &["TYPED_TEST"], &["TYPED_TEST"]),
+        ("tests/codec_test.cpp", "TYPED_TEST_P(CodecTest, RoundTrip) {\n  EXPECT_EQ(decode(encode(1)), 1);\n}\n",
+            &["TYPED_TEST_P"], &["TYPED_TEST_P"]),
+        ("tests/codec_test.cpp", "TEST_CASE_METHOD(Fixture, \"trip\", \"[codec]\") {\n  REQUIRE(trip(1) == 1);\n}\n",
+            &["TEST_CASE_METHOD"], &["TEST_CASE_METHOD"]),
+        ("tests/codec_test.cpp", "TEMPLATE_TEST_CASE(\"trip\", \"[codec]\", int, float) {\n  REQUIRE(trip(1) == 1);\n}\n",
+            &["TEMPLATE_TEST_CASE"], &["TEMPLATE_TEST_CASE"]),
         // L2 (MAGI Loop 2 iteration 5): Jest, Mocha and Vitest collect only from test files, so a top-level call in a
         // production file is code, as a `test_*` in a production Python file is.
         ("src/app.js", "test('x', () => { expect(f()).toBe(1); });\n", &[], &[]),
@@ -2298,6 +2310,12 @@ mod tests {
         ("main.cc", "TEST_CASE(\"a\", \"[.]\") {\n  REQUIRE(f() == 1);\n}\n", true), // the Catch2 tag is a string
         ("main.cc", "TEST_CASE(\"a\", \"[!hide]\") {\n  REQUIRE(f() == 1);\n}\n", true),
         ("main.cc", "TEST(Suite, DISABLED_a) {\n  EXPECT_EQ(f(), 1);\n}\n", true),
+        // L4 (iteration 8): the marks of the parameterized, typed and fixture forms.
+        ("main.cc", "TEST_P(Suite, DISABLED_a) {\n  EXPECT_EQ(f(), 1);\n}\n", true),
+        ("main.cc", "TYPED_TEST(Suite, DISABLED_a) {\n  EXPECT_EQ(f(), 1);\n}\n", true),
+        ("main.cc", "TEST_CASE_METHOD(F, \"a\", \"[.]\") {\n  REQUIRE(f() == 1);\n}\n", true),
+        ("main.cc", "TEMPLATE_TEST_CASE(\"a\", \"[!hide]\", int) {\n  REQUIRE(f() == 1);\n}\n", true),
+        ("main.cc", "TEST_CASE_METHOD(F, \"a\", \"[f]\") {\n  REQUIRE(f() == 1);\n}\n", false),
         ("main.cc", "TEST_CASE(\"a\", \"[f]\") {\n  REQUIRE(f() == 1);\n}\n", false),
         // [CP2-12-C6] Caspar CP2-12: the tag in a body string is no mark.
         ("main.cc", "TEST_CASE(\"a\", \"[f]\") {\n  const char* tag = \"[.]\";\n  REQUIRE(f(tag) == 1);\n}\n", false),
