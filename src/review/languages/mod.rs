@@ -1342,6 +1342,64 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// Every unit of `src` down to `depth` levels of blocks cut by `split_block`, in text order per level.
+    fn units_down_to(ex: &ExtractorKind, src: &str, path: &str, depth: usize) -> Vec<SemanticUnit> {
+        let mut out = Vec::new();
+        let mut level = ex.extract_units(src, path, ChangedLines::All);
+        for _ in 0..depth {
+            let mut next = Vec::new();
+            for unit in &level {
+                next.extend(
+                    ex.split_block(unit)
+                        .into_iter()
+                        .filter(|p| p.start_line != unit.start_line || p.end_line != unit.end_line),
+                );
+            }
+            out.append(&mut level);
+            level = next;
+        }
+        out.append(&mut level);
+        out
+    }
+
+    #[test]
+    fn a_rust_item_is_a_test_by_its_own_attributes_only() {
+        // L3 (iteration 8): the test attributes were read anywhere in a Rust unit, so an inline production module
+        // holding a `#[cfg(test)] mod tests` was itself a test unit, and a nested `#[ignore]` skipped its enclosing
+        // unit. Only the attributes before the item's own body count.
+        let src = "pub mod parser {\n    pub fn parse() -> bool {\n        helper()\n    }\n    #[cfg(test)]\n    mod tests {\n        #[test]\n        #[ignore]\n        fn t() {\n            assert!(super::parse());\n        }\n    }\n}\n";
+        let reg = LanguageRegistry::new();
+        let ex = reg.get("src/lib.rs").expect("known");
+        let units = units_down_to(ex, src, "src/lib.rs", 3);
+        let named = |name: &str| {
+            units
+                .iter()
+                .find(|u| u.name == name)
+                .unwrap_or_else(|| panic!("fixture: a unit named {name}: {units:#?}"))
+        };
+        let (parser, parse, tests, t) =
+            (named("parser"), named("parse"), named("tests"), named("t"));
+        assert!(
+            !ex.is_test_unit(parser),
+            "a production module holding a test module"
+        );
+        assert!(!ex.is_test_unit(parse), "a production function");
+        assert!(ex.is_test_unit(tests), "the test module");
+        assert!(ex.is_test_unit(t), "the test function");
+        assert!(
+            ex.is_skipped_test(&t.content),
+            "the ignored test is skipped"
+        );
+        assert!(
+            !ex.is_skipped_test(&tests.content),
+            "a nested #[ignore] does not skip the enclosing module"
+        );
+        assert!(
+            !ex.is_skipped_test(&parser.content),
+            "nor the production module"
+        );
+    }
+
     #[test]
     fn test_detection_is_the_same_with_crlf_line_endings() {
         // Review Focus 2.

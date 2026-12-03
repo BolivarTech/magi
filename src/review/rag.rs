@@ -1847,6 +1847,48 @@ mod tests {
     }
 
     #[test]
+    fn a_production_module_that_holds_a_test_module_still_calls() {
+        // L3 (iteration 8): a test attribute was read anywhere in a Rust unit, so an inline production module
+        // holding a `#[cfg(test)] mod tests` was a test unit and its functions stopped being callers (they were
+        // in 0.26.0). Only the item's own attributes make it a test.
+        struct Texts(Vec<(String, String)>);
+        impl ContentSource for Texts {
+            fn read(&self, p: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                Ok(self
+                    .0
+                    .iter()
+                    .find(|(path, _)| path == p)
+                    .map(|(_, text)| text.clone().into_bytes()))
+            }
+            fn read_old(&self, _p: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+                Ok(None)
+            }
+        }
+        let files = vec![
+            (
+                "src/h.rs".to_string(),
+                "pub fn helper() -> bool {\n    true\n}\n".to_string(),
+            ),
+            (
+                "src/lib.rs".to_string(),
+                "pub mod parser {\n    pub fn parse() -> bool {\n        helper()\n    }\n    #[cfg(test)]\n    mod tests {\n        #[test]\n        fn t() {\n            assert!(super::parse());\n        }\n    }\n}\n"
+                    .to_string(),
+            ),
+        ];
+        let reg = LanguageRegistry::new();
+        let index = LexicalIndex::build(&files, &reg);
+        let mut unread = Vec::new();
+        let (callers, _) = callers_for(&["helper"], &index, &Texts(files), &reg, &mut unread);
+        assert!(unread.is_empty(), "{unread:?}");
+        let found: Vec<(&str, &str)> = callers
+            .iter()
+            .map(|c| (c.file.as_str(), c.label.as_str()))
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found.first().map(|f| f.0), Some("src/lib.rs"));
+    }
+
+    #[test]
     fn a_context_file_that_reads_back_gone_is_declared_like_an_unreadable_one() {
         // [MAGI S6 MS3 loop17, R2 Caspar] A definition or caller file the index knows but the
         // source answers `Ok(None)` for (gone since the index was built) was dropped silently.
