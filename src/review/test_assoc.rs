@@ -3194,6 +3194,23 @@ mod tests {
     }
 
     #[test]
+    fn a_go_test_asserting_through_a_non_ascii_receiver_is_tested() {
+        // L5 (iteration 8): the `*testing.T` parameter `té` was not read back, so its `té.Error(` was no assertion
+        // and the unit got a false "contain no assertion" note.
+        let (a, u) = associated(
+            &[
+                ("pay.go", "func Pay(x int) int {\n    return x\n}\n"),
+                (
+                    "pay_test.go",
+                    "func TestPay(té *testing.T) {\n    if Pay(1) != 1 { té.Error(\"x\") }\n}\n",
+                ),
+            ],
+            &[("pay.go", "Pay", (1, 3)), ("pay_test.go", "", (1, 3))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
     fn a_mention_in_a_comment_or_string_is_not_a_call() {
         // T-S39 (REQ-T16 c): no path convention links checks/ to lib/.
         let (a, u) = associated(

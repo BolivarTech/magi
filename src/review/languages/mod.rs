@@ -2874,6 +2874,23 @@ mod tests {
     }
 
     #[test]
+    fn go_names_are_read_as_unicode_identifiers() {
+        // L5 (iteration 8): the `*testing.T` parameter name was read back with an ASCII check, so `té` was not found,
+        // the reader fell back to `t`, saw no assertion and the unit got a false "contain no assertion" note. And
+        // `Testé` counted as a test though `go test` skips it: the letter after `Test` is lowercase.
+        let reg = LanguageRegistry::new();
+        let go = reg.get("a_test.go").expect("go");
+        assert!(go.has_assertion(
+            "func TestA(té *testing.T) {\n    if A() != 1 { té.Error(\"x\") }\n}\n"
+        ));
+        assert!(go.is_skipped_test("func TestA(té *testing.T) {\n    té.Skip(\"x\")\n}\n"));
+        let src = "func Testé(t *testing.T) {\n    if A() != 1 { t.Error(\"x\") }\n}\n";
+        let units = go.extract_units(src, "a_test.go", ChangedLines::All);
+        let unit = units.first().expect("fixture: one unit");
+        assert!(!go.is_test_unit(unit), "{unit:#?}");
+    }
+
+    #[test]
     fn python_imports_accept_any_whitespace_and_semicolon_separated_statements() {
         // [Loop4 3A L8] `import\tpkg.audit` was skipped, and `import os; import pkg.audit` read `os;` and lost the
         // second statement.
