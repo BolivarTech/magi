@@ -1676,7 +1676,8 @@ fn go_has_receiver(view: &str) -> bool {
 
 /// Go test units (REQ-T16 a): a top-level function (never a method with a receiver) named
 /// [`GO_TEST_FUNCTION_PREFIX`], alone or followed by a character that is not lowercase (`TestPay`, `Test_pay`;
-/// `Testable` is not, as `go test` reads it). The caller checks that the file is a test file. O(n).
+/// `Testable` and `Testé` are not, as `go test` reads it: any Unicode lowercase letter). The caller checks that the
+/// file is a test file. O(n).
 fn go_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     if unit.kind != UnitKind::Function || go_has_receiver(view) {
         return false;
@@ -1684,7 +1685,7 @@ fn go_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     let Some(after) = unit.name.strip_prefix(GO_TEST_FUNCTION_PREFIX) else {
         return false;
     };
-    !after.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+    !after.chars().next().is_some_and(char::is_lowercase)
 }
 
 /// Java test units (REQ-T16 a): a method with one of [`JAVA_TEST_ANNOTATIONS`] in its header ([`java_header`]), or a class
@@ -1813,7 +1814,8 @@ fn go_has_receiver_mark(view: &str, methods: &[&str]) -> bool {
 }
 
 /// Every name declared with the type `*`[`GO_TEST_RECEIVER_TYPE`] in `view` (`tt *testing.T` gives `tt`), in text
-/// order without duplicates; [`GO_DEFAULT_TEST_RECEIVER`] when there is none. O(n) per `*` read back to its name.
+/// order without duplicates; [`GO_DEFAULT_TEST_RECEIVER`] when there is none. A name is read back as a Go
+/// identifier: Unicode letters and digits and `_` (`té`). O(n) per `*` read back to its name.
 fn go_receivers(view: &str) -> Vec<String> {
     let mut names = Vec::new();
     for (idx, ch) in view.char_indices() {
@@ -1827,7 +1829,7 @@ fn go_receivers(view: &str) -> Vec<String> {
         let before = view.get(..idx).unwrap_or("").trim_end();
         let mut collected = Vec::new();
         for c in before.chars().rev() {
-            if c.is_ascii_alphanumeric() || c == '_' {
+            if c.is_alphanumeric() || c == '_' {
                 collected.push(c);
             } else {
                 break;
