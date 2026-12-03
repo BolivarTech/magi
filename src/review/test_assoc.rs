@@ -5756,6 +5756,40 @@ mod tests {
     }
 
     #[test]
+    fn an_infrastructure_candidate_is_never_read_as_a_test() {
+        // [Loop8 7A L1] REQ-T01b: the Java candidate of `a/fixtures/Builder.java` lies under a `fixtures/` folder
+        // of the test root, so its role is Infrastructure; read as a test it would make `build` Tested and be
+        // sent as `test` context, though the same file inside the range contributes nothing.
+        let candidate = "src/test/java/a/fixtures/BuilderTest.java";
+        let code = "src/main/java/a/fixtures/Builder.java";
+        assert!(
+            LanguageRegistry::new()
+                .get(code)
+                .is_some_and(|e| e.candidate_test_paths(code).iter().any(|p| p == candidate)),
+            "fixture: the candidate search reaches the infrastructure path"
+        );
+        assert_eq!(
+            LanguageRegistry::new()
+                .get(candidate)
+                .map(|e| e.test_path_role(candidate)),
+            Some(TestPathRole::Infrastructure),
+            "fixture: the candidate is infrastructure"
+        );
+        let (a, u) = associated(
+            &[
+                (code, "class Builder {\n    static int build() { return 1; }\n}\n"),
+                (
+                    candidate,
+                    "class BuilderTest {\n    @Test\n    void b() { assertEquals(1, Builder.build()); }\n}\n",
+                ),
+            ],
+            &[(code, "build", (2, 2))],
+        );
+        assert!(a.tests_of(&u[0]).is_empty());
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+    }
+
+    #[test]
     fn a_trait_impl_is_associated_through_a_method_when_the_test_file_names_the_trait() {
         // [U27 fix round 1, I1] The trait name stays a second signal, as before the fix.
         let test = "use crate::x::Parse;\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse_doc(\"x\"), 1);\n}\n";
