@@ -1334,6 +1334,9 @@ impl TestFile {
                 });
             }
         }
+        // Constructs come first and gap units (one-line calls) after them, so the documented order is restored
+        // here; `test_at` and `anchor_of` binary-search it. Stable: equal lines keep extraction order.
+        tests.sort_by_key(|t| t.lines);
         let identifiers = if tests.is_empty() {
             Vec::new()
         } else {
@@ -6175,7 +6178,11 @@ mod tests {
             UnitTestState::Tested,
             "reference route finds `pays`"
         );
-        assert_eq!(a.tests_of(&u[0])[0].label, "pays");
+        assert_eq!(
+            a.tests_of(&u[0])[0].lines,
+            (5, 7),
+            "the construct, not a gap unit"
+        );
         assert_eq!(
             a.anchor_of("checks/flows.test.js", (5, 7)),
             Some(&u[0]),
