@@ -1076,8 +1076,9 @@ thread_local! {
 }
 
 /// Counts one candidate visited by the pairing: in [`Search::pairs_until_cap`] an entry of the
-/// name order read for a test's call, or a unit it pairs with; in [`Search::by_name`] a candidate
-/// test place checked for a unit. Test builds only; nothing in a release build. O(1).
+/// name order read for a test's call, or a unit it pairs with; in [`Search::by_name`] a range
+/// file checked for a unit, and in [`Search::places_calling`] an occurrence of the name read. Test
+/// builds only; nothing in a release build. O(1).
 fn count_pair_visit() {
     #[cfg(test)]
     PAIR_VISITS.with(|visits| visits.set(visits.get().saturating_add(1)));
@@ -2179,6 +2180,7 @@ impl<'a> Search<'a> {
         let candidates: BTreeSet<(usize, usize)> = self
             .index
             .occurrences(name)
+            .inspect(|_| count_pair_visit())
             .filter_map(|(file, line)| {
                 let pos = *self.range_pos.get(file)?;
                 let range_file = self.range.get(pos)?;
