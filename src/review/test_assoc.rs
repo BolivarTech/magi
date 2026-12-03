@@ -1807,9 +1807,11 @@ impl<'a> Search<'a> {
     /// Each test looks up the names it calls in the file's name order ([`Search::ensure_name_order`])
     /// instead of checking every unit, and the pairs are produced only up to the one that reaches
     /// the relation cap ([`Search::pairs_until_cap`]). O(n log n) once per file and side for its n
-    /// names, then O(k·(log n + m)) per test unit for its k calls and the m units they name, and at
-    /// most [`MAX_ASSOCIATIONS`] pairs stored in all: a file of many units and many tests is no longer
-    /// paired test by unit.
+    /// names; each distinct called name is decided once per test file, O(log n + m) for its m
+    /// entries ([`Search::accepted_units`]); then O(k·log d + a) per test unit for its k calls, the
+    /// d distinct names of the file and the a accepted units it pairs with, and at most
+    /// [`MAX_ASSOCIATIONS`] pairs stored in all: a file of many units and many tests is no longer
+    /// paired test by unit, even when U27 accepts none of the units a name reaches.
     fn pair(&mut self, origin: usize, code: &str, old_side: bool, whole_file: bool) -> bool {
         self.ensure_name_order(code, old_side);
         for (t, unit) in self.pairs_until_cap(origin, code, old_side, whole_file) {
@@ -1824,8 +1826,10 @@ impl<'a> Search<'a> {
     /// the first one [`Search::add`] refuses for the relation cap: a pair not already stored when
     /// the cap is reached. Counts the stored relations as `add` would (a unit never pairs with a test
     /// inside it), so the pairs `add` sees and its answers are those of the full list. The
-    /// whole-file fallback walks the file's units the same way. O(k·(log n + m)) per test unit, as
-    /// in [`Search::pair`].
+    /// whole-file fallback walks the file's units the same way. The units a called name accepts
+    /// are decided on its first call and kept for the rest of this call (a region freed on return),
+    /// so a name U27 rejects everywhere costs one walk, not one per test. Complexity as in
+    /// [`Search::pair`].
     fn pairs_until_cap(
         &self,
         origin: usize,
@@ -1865,23 +1869,19 @@ impl<'a> Search<'a> {
             BTreeSet::new()
         };
         let mut stored = self.seen.len();
+        // MAGI FIX (Loop2 iter6 L1): when U27 rejected every entry of a called name, no pair was stored
+        // and the cap never stopped the walk, so each test read all the entries again (T × U). The
+        // accepted units of a name depend only on the name and this file: decided once per name.
+        let mut accepted: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (t, test) in file.tests.iter().enumerate() {
             let mut called: BTreeSet<usize> = BTreeSet::new();
             let mut names_file = false;
             for &(a, b) in &test.called {
                 let name = file.view.get(a..b).unwrap_or("");
-                let start = order.partition_point(|&e| name_at(&self.names, e) < name);
-                let named = order
-                    .get(start..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .inspect(|_| count_pair_visit())
-                    .take_while(|&&e| name_at(&self.names, e) == name);
-                for &(unit, _) in named {
-                    if self.name_counts(unit, name, file) {
-                        called.insert(unit);
-                    }
-                }
+                let units = accepted
+                    .entry(name)
+                    .or_insert_with(|| self.accepted_units(order, name, file));
+                called.extend(units.iter().copied());
                 names_file = names_file || file_names.contains(name);
             }
             let units = if called.is_empty() && whole_file && !names_file {
@@ -1904,6 +1904,23 @@ impl<'a> Search<'a> {
             }
         }
         pairs
+    }
+
+    /// The units of `order` that a call of `name` in `file` may associate, in name order: the
+    /// entries named `name`, found by one binary search and one walk, kept when U27 lets the call
+    /// count ([`Search::name_counts`]). O(log n + m·s·log k) for the file's n names, the m entries
+    /// named `name`, a unit's s confirming names and the file's k identifiers.
+    fn accepted_units(&self, order: &[(usize, usize)], name: &str, file: &TestFile) -> Vec<usize> {
+        let start = order.partition_point(|&e| name_at(&self.names, e) < name);
+        order
+            .get(start..)
+            .unwrap_or(&[])
+            .iter()
+            .inspect(|_| count_pair_visit())
+            .take_while(|&&e| name_at(&self.names, e) == name)
+            .map(|&(unit, _)| unit)
+            .filter(|&unit| self.name_counts(unit, name, file))
+            .collect()
     }
 
     /// The range positions whose module key matches `module` (exactly, or as a `/`-suffix with
