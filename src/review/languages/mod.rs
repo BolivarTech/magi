@@ -3512,6 +3512,56 @@ void a() {
         }
     }
 
+    /// The most bytes of module paths the import readers may build per byte of a test file's text: the contract of
+    /// the per-file budget, so a review's import lists stay a small multiple of the bytes it reads.
+    const IMPORT_PATH_BYTES_PER_TEXT_BYTE: usize = 4;
+
+    /// The number of `a` segments of the size-bound rows below (about 6 KB of prefix).
+    const SIZE_BOUND_PREFIX_SEGMENTS: usize = 2_000;
+
+    /// The number of group items or imported names of the size-bound rows below.
+    const SIZE_BOUND_IMPORT_ITEMS: usize = 2_000;
+
+    #[test]
+    fn the_import_paths_of_a_file_are_bounded_by_its_size() {
+        // L1 (iteration 8): a budget fixed per file let a 16 KB file build about 16 MiB of distinct paths, and a
+        // review of many such files kept gigabytes before any model call. The paths of one file are bounded by a
+        // small multiple of its own size.
+        let items: Vec<String> = (0..SIZE_BOUND_IMPORT_ITEMS)
+            .map(|i| format!("b{i}"))
+            .collect();
+        let rows: [(&'static str, String); 2] = [
+            (
+                "tests/t.rs",
+                format!(
+                    "use {}a::{{{}}};\n",
+                    "a::".repeat(SIZE_BOUND_PREFIX_SEGMENTS),
+                    items.join(",")
+                ),
+            ),
+            (
+                "tests/test_t.py",
+                format!(
+                    "from {}a import ({})\n",
+                    "a.".repeat(SIZE_BOUND_PREFIX_SEGMENTS),
+                    items.join(", ")
+                ),
+            ),
+        ];
+        let reg = LanguageRegistry::new();
+        for (path, text) in rows {
+            let found = reg.get(path).expect("known").imported_modules(&text);
+            assert!(!found.is_empty(), "{path}: the first paths are kept");
+            let bound = IMPORT_PATH_BYTES_PER_TEXT_BYTE * text.len();
+            assert!(
+                import_bytes(&found) <= bound,
+                "{path}: {} bytes of paths for {} bytes of text (bound {bound})",
+                import_bytes(&found),
+                text.len()
+            );
+        }
+    }
+
     #[test]
     fn a_use_path_of_many_segments_is_read_in_linear_time() {
         // L1: a path of two million segments (6 MB). Building it by copying the whole path at every segment copied
