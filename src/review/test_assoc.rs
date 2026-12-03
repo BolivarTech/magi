@@ -6154,6 +6154,35 @@ mod tests {
         assert_eq!(a.tests_of(&u[1])[0].file, "web/checkout.test.ts");
     }
 
+    #[test]
+    fn js_gap_test_units_are_stored_in_line_order_and_found_by_line() {
+        // [Loop2 iter9 L1] One-line `it('g1', h1);` calls are gap units the extractor appends after every later
+        // construct; the binary searches over a file's test units need them in line order.
+        let test = "it('g1', h1);\nfunction h1() { expect(1).toBe(1); }\nit('g2', h2);\nfunction h2() {}\n\
+                    it('pays', () => {\n  expect(pay(1)).toBe(2);\n});\n";
+        let (a, u) = associated(
+            &[
+                ("src/pay.js", "function pay(x) { return x + 1; }\n"),
+                ("checks/flows.test.js", test),
+            ],
+            &[
+                ("src/pay.js", "pay", (1, 1)),
+                ("checks/flows.test.js", "", (1, 7)),
+            ],
+        );
+        assert_eq!(
+            a.state(&u[0]),
+            UnitTestState::Tested,
+            "reference route finds `pays`"
+        );
+        assert_eq!(a.tests_of(&u[0])[0].label, "pays");
+        assert_eq!(
+            a.anchor_of("checks/flows.test.js", (5, 7)),
+            Some(&u[0]),
+            "grouping anchor"
+        );
+    }
+
     /// [Loop4 3A L3] `src/common.rs` with a common-named `setup` (11 production callers) and an integration test
     /// `tests/it.rs` that declares or imports its own `common` crate module with `declaration`.
     fn rust_test_crate_range(declaration: &str) -> (TestAssociation, Vec<UnitKey>) {
