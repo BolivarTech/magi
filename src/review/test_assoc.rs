@@ -4327,6 +4327,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_test_file_that_names_no_class_pairs_method_calls_in_linear_time() {
+        // [MAGI Loop2 iter6 L1] Every changed class has a method `f`, and every test calls `x.f()` without naming
+        // any class, so U27 rejects each name-order entry of `f`: no pair is stored, the relation cap never stops
+        // the walk, and each test read all the `f` entries again: T × U work before any model call. The work is
+        // counted, not timed.
+        let code: String = (0..HOSTILE_PAIR_UNITS)
+            .map(|i| format!("class C{i}:\n    def f(self):\n        return {i}\n"))
+            .collect();
+        let tests: String = (0..HOSTILE_PAIR_TESTS)
+            .map(|i| format!("def test_{i}():\n    assert x.f() == 1\n"))
+            .collect();
+        let changed: Vec<(String, (u32, u32))> = (0..HOSTILE_PAIR_UNITS)
+            .map(|i| {
+                let first = u32::try_from(3 * i + 1).expect("small");
+                (format!("C{i}"), (first, first + 2))
+            })
+            .collect();
+        let rows: Vec<(&str, &str, (u32, u32))> = changed
+            .iter()
+            .map(|(label, lines)| ("src/a.py", label.as_str(), *lines))
+            .collect();
+        PAIR_VISITS.with(|visits| visits.set(0));
+        let (a, u) = associated(&[("src/a.py", &code), ("tests/test_a.py", &tests)], &rows);
+        let visits = PAIR_VISITS.with(std::cell::Cell::get);
+        let bound = PAIR_VISITS_PER_ITEM * (HOSTILE_PAIR_UNITS + HOSTILE_PAIR_TESTS);
+        assert!(visits <= bound, "{visits} candidate visits, bound {bound}");
+        for (i, unit) in u.iter().enumerate() {
+            assert!(
+                a.tests_of(unit).is_empty(),
+                "C{i}: U27 keeps an unnamed class unpaired"
+            );
+        }
+    }
+
     /// The changed classes of the container-lookup cost test below: every one is a container of its file.
     const HOSTILE_CONTAINERS: usize = 10_000;
 
