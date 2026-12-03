@@ -2479,8 +2479,9 @@ fn context_egress(item: ContextItem) -> ContextEgress {
 
 /// Trims `kept` (sorted by [`kind_rank`]) from its lowest-priority end until what it costs is at
 /// most `room`, what the batch limit leaves after the code and the heading (RV04). Only optional
-/// items (definitions, callers, documentation, history) are trimmed, each declared in
-/// `summary.trimmed`; a containing unit is mandatory (RV07(1)) and stays, so a growth that only
+/// items (definitions, callers, tests the planner did not promise, documentation, history) are
+/// trimmed, each declared in `summary.trimmed`; a containing unit (RV07(1)) and a promised test
+/// are mandatory and stay, so a growth that only
 /// the units could pay stays over `room`, and the tokens still over it are returned (the caller
 /// fails closed on them, `unit_growth_overflow_is_reported`). O(items²) in the worst case (each trimmed item
 /// shifts the tail); batches hold few items.

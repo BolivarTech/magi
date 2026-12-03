@@ -903,9 +903,9 @@ fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
 /// A call is a whole identifier (a maximal run of alphanumeric characters and `_`, so `.name(`
 /// counts) immediately followed by `(`, or by a turbofish and then `(` (`name::<T>(`, the
 /// turbofish scanned at most [`MAX_TURBOFISH_BYTES`]). Declared limits: a Java explicit type
-/// argument (`Pay.<T>pay(`), a space before `(`, and a turbofish holding `(` (`parse::<fn(u32)>(`)
-/// are not read as calls. Computed once per test unit per review: O(n + k·log k) for n bytes and k
-/// distinct calls.
+/// argument (`Pay.<T>pay(`), a generic call written with angle brackets (`pay<T>(`, TypeScript or
+/// Java), a space before `(`, and a turbofish holding `(` (`parse::<fn(u32)>(`) are not read as
+/// calls. Computed once per test unit per review: O(n + k·log k) for n bytes and k distinct calls.
 fn called_identifiers(view: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
     identifiers_where(view, from, to, |rest| skip_turbofish(rest).starts_with('('))
 }
@@ -4499,7 +4499,8 @@ mod tests {
     /// The container comparisons the name resolution may make per changed unit and per halving of the
     /// container list: one binary search for the unit's own lines and, at most, one more for its narrowest unit,
     /// each a comparison per halving plus the one that settles it. A scan of every container per unit makes
-    /// about `HOSTILE_CONTAINERS² / 2` comparisons, over three hundred times more.
+    /// about `HOSTILE_CONTAINERS² / 2` comparisons (5·10⁷), some ninety times the bound this test enforces
+    /// (4 · 10 000 · 14 = 560 000).
     const CONTAINER_COMPARES_PER_HALVING: usize = 4;
 
     #[test]
