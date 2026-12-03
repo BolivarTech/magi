@@ -236,8 +236,8 @@ pub trait LanguageExtractor {
     /// next character is not lowercase. Java: a method carrying `@Test`.
     /// JavaScript and TypeScript, in a test file only: an `it`, `test` or `describe` call, their skip forms (`it.skip`,
     /// `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`) and their parameterized forms
-    /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`), also combined (`it.skip.each`,
-    /// `it.only.each`). The call is recognized by the
+    /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`, or with a tagged-template table,
+    /// `` it.each`…`(…) ``), also combined (`it.skip.each`, `it.only.each`). The call is recognized by the
     /// callee at the start of the unit's text, never by the unit's name, because a dotted call is
     /// named after its last segment (`skip`). C and C++: a `TEST_CASE`, `SCENARIO`, `TEST` or
     /// `TEST_F` block.

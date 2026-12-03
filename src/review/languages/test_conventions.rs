@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use super::scanner::{code_only_view, read_callee, LexicalRules};
+use super::scanner::{code_only_view, read_callee, read_callee_before, LexicalRules};
 use super::{SemanticUnit, TestPathRole, UnitKind};
 use crate::review::source::MAX_REVIEW_FILE_BYTES;
 
@@ -1710,7 +1710,23 @@ fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
 
 /// JavaScript / TypeScript test units (REQ-T16 a): a unit whose text opens with a [`JS_TEST_CALLEES`] call. O(n).
 fn js_is_test_unit(view: &str) -> bool {
-    read_callee(view).is_some_and(|callee| JS_TEST_CALLEES.contains(&&*callee))
+    js_test_callee(view).is_some_and(|callee| JS_TEST_CALLEES.contains(&&*callee))
+}
+
+/// The suffix of a Jest parameterized callee (`it.each`, `it.skip.each`): only such a callee takes a tagged
+/// template ([`JS_TAGGED_TEMPLATE_OPENER`]).
+const JS_EACH_SUFFIX: &str = ".each";
+
+/// The character that opens a tagged template right after its tag (`` it.each`a | b` ``).
+const JS_TAGGED_TEMPLATE_OPENER: char = '`';
+
+/// The callee that opens a JavaScript / TypeScript unit: a call (`it(`, `it.each([…])(`) or a Jest `.each` callee
+/// tagging a template table (`` it.each`a | b`(…) ``). O(n).
+fn js_test_callee(view: &str) -> Option<std::borrow::Cow<'_, str>> {
+    read_callee(view).or_else(|| {
+        read_callee_before(view, JS_TAGGED_TEMPLATE_OPENER)
+            .filter(|callee| callee.ends_with(JS_EACH_SUFFIX))
+    })
 }
 
 /// C / C++ test units (REQ-T16 a): a unit whose text opens with a Catch2 ([`CATCH2_TEST_CALLEES`]) or GoogleTest
@@ -1865,7 +1881,7 @@ fn java_header(view: &str) -> &str {
 /// JavaScript / TypeScript skips (REQ-T16d): the unit's header, the callee that opens it, is one of
 /// [`JS_SKIP_CALLEES`]; a mark in the body never counts. O(n).
 fn js_is_skipped(view: &str) -> bool {
-    read_callee(view).is_some_and(|callee| JS_SKIP_CALLEES.contains(&&*callee))
+    js_test_callee(view).is_some_and(|callee| JS_SKIP_CALLEES.contains(&&*callee))
 }
 
 /// C / C++ skips (REQ-T16d), read in the header call of the unit only.

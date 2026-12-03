@@ -1470,6 +1470,25 @@ pub(crate) fn is_js_word_char(c: char) -> bool {
 ///
 /// The callee, or `None` when the view does not open with a call. Borrowed unless a gap was dropped. O(n).
 pub(crate) fn read_callee(view: &str) -> Option<Cow<'_, str>> {
+    read_callee_before(view, CALL_OPENER)
+}
+
+/// The character that opens a call's argument list, after its callee ([`read_callee`]).
+const CALL_OPENER: char = '(';
+
+/// The callee at the start of `view` when `opener` follows it, read as [`read_callee`] reads one before a `(`.
+/// JavaScript / TypeScript reads a tagged template this way (`` it.each`…` ``, the opening backtick kept by the
+/// code-only view). O(n).
+///
+/// # Arguments
+///
+/// * `view` - The code-only view of a unit.
+/// * `opener` - The character that must follow the callee.
+///
+/// # Returns
+///
+/// The callee, or `None` when the view does not open with a callee followed by `opener`.
+pub(crate) fn read_callee_before(view: &str, opener: char) -> Option<Cow<'_, str>> {
     let trimmed = view.trim_start();
     let mut pos = 0usize;
     // Built only at the first dropped gap: until then the callee is the prefix `trimmed[..pos]`.
@@ -1495,7 +1514,7 @@ pub(crate) fn read_callee(view: &str) -> Option<Cow<'_, str>> {
             }
             pos = pos.saturating_add(gap);
         } else {
-            if empty || !tail.starts_with('(') {
+            if empty || !tail.starts_with(opener) {
                 return None;
             }
             return Some(match owned {
