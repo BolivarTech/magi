@@ -234,7 +234,7 @@ pub trait LanguageExtractor {
     /// named `test` or `test_*`.
     /// Go, in a `_test.go` file only: a top-level function (never a method) `Test` or `Test*` whose
     /// next character is not lowercase. Java: a method carrying `@Test`.
-    /// JavaScript and TypeScript: an `it`, `test` or `describe` call, their skip forms (`it.skip`,
+    /// JavaScript and TypeScript, in a test file only: an `it`, `test` or `describe` call, their skip forms (`it.skip`,
     /// `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`) and their parameterized forms
     /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`), also combined (`it.skip.each`,
     /// `it.only.each`). The call is recognized by the

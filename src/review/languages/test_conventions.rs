@@ -1005,7 +1005,11 @@ impl TestLanguage {
                     && go_is_test_unit(&view, unit)
             }
             TestLanguage::Java => java_is_test_unit(&view, unit),
-            TestLanguage::JavaScript | TestLanguage::TypeScript => js_is_test_unit(&view),
+            // Jest, Mocha and Vitest collect only from test files; an in-source Vitest test sits inside an
+            // `if (import.meta.vitest)` block, never a top-level unit.
+            TestLanguage::JavaScript | TestLanguage::TypeScript => {
+                self.test_path_role(&unit.file) == TestPathRole::Test && js_is_test_unit(&view)
+            }
             TestLanguage::C | TestLanguage::Cpp => cpp_is_test_unit(&view),
         }
     }
