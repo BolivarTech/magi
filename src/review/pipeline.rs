@@ -2564,15 +2564,16 @@ fn is_promised_kind(item: &ContextItem, promised: &[PromisedId]) -> bool {
     }
 }
 
-/// The mandatory items of `kept`, in order, that an over-fit batch names ([`units_over_limit`]).
+/// The mandatory items of `kept`, in order, that an over-fit batch names ([`units_over_limit`]): its
+/// containing units and the tests the source promised ([`is_promised_kind`]); an optional item is left
+/// out. O(k log p) for k kept items and p promised identities.
 fn mandatory_items(
     kept: Vec<(ContextItem, Option<&'static str>)>,
     promised: &[PromisedId],
 ) -> Vec<ContextItem> {
-    let _ = promised;
     kept.into_iter()
         .map(|(item, _)| item)
-        .filter(|item| item.kind == ContextKind::Unit)
+        .filter(|item| is_promised_kind(item, promised))
         .collect()
 }
 
@@ -2676,7 +2677,8 @@ fn bounded_label(label: &str) -> String {
 /// Names at most [`MAX_NAMED_UNITS`] units, from costliest to cheapest; equal costs keep the
 /// order of `units`. Each reads `{label} of {file}{side} ({tokens} tokens)`, the file written
 /// through `display_path`; the list ends with ` and {k} more` when `k` units were left out.
-/// With no units the message is only `batch {n} with its containing units`. Each label is
+/// With no units the message is only `batch {n} with its containing units`. A test the source
+/// promised is mandatory like a unit, so it is named like one (`label of file (tokens)`). Each label is
 /// masked and bounded to [`MAX_UNIT_LABEL_CHARS`] characters by `bounded_label`, or replaced
 /// by [`REDACTED_UNIT_LABEL`] when it still leaks a secret (REQ-F15); the `Display` of
 /// `ReviewError` still sanitizes the whole `what`. Complexity O(b + u log u) for `u` units of
