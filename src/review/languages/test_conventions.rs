@@ -1517,15 +1517,18 @@ fn brace_balanced_with_open(view: &str) -> bool {
 }
 
 /// Rust test units (REQ-T16 a): a function or method carrying one of [`RUST_TEST_ATTRIBUTES`], or a module named
-/// [`RUST_TEST_MODULE_NAME`] or carrying [`RUST_TEST_CFG_ATTRIBUTE`] that holds its braced body. O(n).
+/// [`RUST_TEST_MODULE_NAME`] or carrying [`RUST_TEST_CFG_ATTRIBUTE`] that holds its braced body. The attributes are
+/// read in the item's own header only ([`rust_header`]): a production module that holds a `#[cfg(test)] mod tests`
+/// is not a test. O(n).
 fn rust_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
+    let header = rust_header(view);
     match unit.kind {
         UnitKind::Function | UnitKind::Method => RUST_TEST_ATTRIBUTES
             .iter()
-            .any(|mark| mark_then(view, mark, &RUST_ATTRIBUTE_ENDS)),
+            .any(|mark| mark_then(header, mark, &RUST_ATTRIBUTE_ENDS)),
         UnitKind::Module => {
             (unit.name == RUST_TEST_MODULE_NAME
-                || mark_matches(view, RUST_TEST_CFG_ATTRIBUTE, false))
+                || mark_matches(header, RUST_TEST_CFG_ATTRIBUTE, false))
                 && brace_balanced_with_open(view)
         }
         _ => false,
@@ -1838,9 +1841,11 @@ fn go_receivers(view: &str) -> Vec<String> {
     names
 }
 
-/// Rust skips (REQ-T16d): [`RUST_SKIP_MARK`] followed, after any blanks, by one of [`RUST_SKIP_MARK_FOLLOWERS`].
-/// O(n): the blanks read after a mark end before the next mark starts, so no byte is read twice.
+/// Rust skips (REQ-T16d): [`RUST_SKIP_MARK`] followed, after any blanks, by one of [`RUST_SKIP_MARK_FOLLOWERS`], in
+/// the item's own header ([`rust_header`]): an `#[ignore]` on an item nested inside it never skips it. O(n): the
+/// blanks read after a mark end before the next mark starts, so no byte is read twice.
 fn rust_is_skipped(view: &str) -> bool {
+    let view = rust_header(view);
     view.match_indices(RUST_SKIP_MARK).any(|(idx, _)| {
         view.get(idx.saturating_add(RUST_SKIP_MARK.len())..)
             .and_then(|s| s.chars().find(|c| !c.is_whitespace()))
@@ -1874,6 +1879,22 @@ fn java_header(view: &str) -> &str {
             '(' => parens = parens.saturating_add(1),
             ')' => parens = parens.saturating_sub(1),
             '{' if parens == 0 => return view.get(..idx).unwrap_or(view),
+            _ => {}
+        }
+    }
+    view
+}
+
+/// The header of a Rust item: its attributes and signature before its body, that is, `view` up to the first `{`
+/// outside parentheses and brackets (an attribute argument may hold braces: `#[test_case(|x| { x })]`). The whole
+/// `view` when it has no body. A security bound on untrusted text: one pass, O(n).
+fn rust_header(view: &str) -> &str {
+    let mut depth = 0usize;
+    for (idx, ch) in view.char_indices() {
+        match ch {
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '{' if depth == 0 => return view.get(..idx).unwrap_or(view),
             _ => {}
         }
     }
