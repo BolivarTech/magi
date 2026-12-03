@@ -816,15 +816,16 @@ fn rust_impl_self_type(view: &str) -> Option<&str> {
 }
 
 /// The named units of `text` ([`definition_units`]), their narrowest by line, and its container
-/// units with their names ([`container_names`]); all empty when there is no text. O(bytes of
-/// `text`).
+/// units with their names ([`container_names`]), sorted stably by their lines so [`container_at`] can
+/// search them; all empty when there is no text. O(bytes of `text`) plus O(C log C) for C containers.
 fn named(extractor: &ExtractorKind, file: &str, text: Option<&str>) -> NamedUnits {
     let Some(text) = text else {
         return (Vec::new(), Vec::new(), Vec::new());
     };
     let units = definition_units(extractor, file, text);
     let by_line = narrowest_by_line(&units);
-    let containers = container_names(extractor, file, text, &units);
+    let mut containers = container_names(extractor, file, text, &units);
+    containers.sort_by_key(|(lines, _, _)| *lines);
     (units, by_line, containers)
 }
 
@@ -1091,9 +1092,16 @@ fn count_container_compare() {
     CONTAINER_COMPARES.with(|compares| compares.set(compares.get().saturating_add(1)));
 }
 
-/// The first container of `containers` whose lines are exactly `lines`, if any.
+/// The first container of `containers` whose lines are exactly `lines`, if any. `containers` is sorted by
+/// lines, stably ([`named`]), so the first of a run of equal lines is the first the extraction gave: a
+/// binary search, O(log C) comparisons for C containers, never a scan of the file's containers per unit
+/// (a generated file of many classes stays O(U log C) for U changed units).
 fn container_at(containers: &[ContainerNames], lines: (u32, u32)) -> Option<&ContainerNames> {
-    containers.iter().find(|(at, _, _)| {
+    let first = containers.partition_point(|(at, _, _)| {
+        count_container_compare();
+        *at < lines
+    });
+    containers.get(first).filter(|(at, _, _)| {
         count_container_compare();
         *at == lines
     })
@@ -1604,7 +1612,9 @@ impl<'a> Search<'a> {
     /// untouched: only the names searched change. An empty name and the [`UNNAMED_CONSTRUCT`]
     /// sentinel (`<anonymous>`, which no identifier can spell) are dropped, and a
     /// unit left with no name cannot be searched by call: it is incomplete. The old side read for an old-side unit is released when the search ends, like
-    /// a candidate it does not keep.
+    /// a candidate it does not keep. Each file and side is named once; a unit's container is found by
+    /// binary search over the file's containers sorted by lines ([`container_at`]), so U changed units of
+    /// a file of C containers cost O(U log C) comparisons, never U × C.
     fn resolve_names(&mut self) {
         let mut defs: BTreeMap<(&str, bool), NamedUnits> = BTreeMap::new();
         for (i, unit) in self.units.iter().enumerate() {
