@@ -44,7 +44,7 @@ What counts as a test depends on the language. Paths are compared as git prints 
 | Go | `*_test.go` | `func Test*` |
 | Java | `src/test/**`, `test/**`, `*Test.java`, `Test*.java`, `*_Test.java` | `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate` |
 | JavaScript, TypeScript | `*.test.*`, `*.spec.*`, `__tests__/**` | `it`, `test` and `describe` calls, with their `.only`, `.skip` and `.each` forms (a tagged-template table too), also combined (`it.skip.each`), in a test file only |
-| C, C++ | `test/**`, `tests/**`, `*_test.*`, `test_*`, `utest_*` | Catch2 `TEST_CASE`/`SCENARIO`, GoogleTest `TEST`/`TEST_F` |
+| C, C++ | `test/**`, `tests/**`, `*_test.*`, `test_*`, `utest_*` | Catch2 `TEST_CASE`/`SCENARIO`/`TEST_CASE_METHOD`/`TEMPLATE_TEST_CASE`, GoogleTest `TEST`/`TEST_F`/`TEST_P`/`TYPED_TEST`/`TYPED_TEST_P` |
 
 Two limits follow from reading these conventions as text. Any path component named `test` or `tests` makes a file a test file in the languages that use those folders, so a code file under such a folder (`src/tests/helpers.rs`, `lib/tests/util.py`) is read as a test: it is still reviewed when it changes, but it is never paired as code and gets no note. And a skip mark applies only to the unit that carries it, or, for the Python and Java class marks and Python's `pytestmark` listed below, to the tests inside that class or module: a `describe.skip` block is itself skipped, but an `it` or `test` call inside it is not read as skipped, so its unit can count as an effective test.
 

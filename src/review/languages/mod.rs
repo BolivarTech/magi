@@ -239,8 +239,9 @@ pub trait LanguageExtractor {
     /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`, or with a tagged-template table,
     /// `` it.each`…`(…) ``), also combined (`it.skip.each`, `it.only.each`). The call is recognized by the
     /// callee at the start of the unit's text, never by the unit's name, because a dotted call is
-    /// named after its last segment (`skip`). C and C++: a `TEST_CASE`, `SCENARIO`, `TEST` or
-    /// `TEST_F` block.
+    /// named after its last segment (`skip`). C and C++: a Catch2 `TEST_CASE`, `SCENARIO`,
+    /// `TEST_CASE_METHOD` or `TEMPLATE_TEST_CASE` block, or a GoogleTest `TEST`, `TEST_F`,
+    /// `TEST_P`, `TYPED_TEST` or `TYPED_TEST_P` block.
     ///
     /// A container that was not split is a test unit too: a Rust `mod` carrying `#[cfg(test)]` or
     /// named `tests` that holds its braced body; a Python `class Test*` in a test file holding, among
@@ -325,7 +326,7 @@ pub trait LanguageExtractor {
     ///
     /// A mark in a comment or a string does not count, with one exception: the Catch2 tag is a
     /// string argument, and it counts only inside the tags argument (the second string) of a
-    /// `TEST_CASE` or `SCENARIO` header, never in a string of the body. In JavaScript and
+    /// Catch2 header, never in a string of the body. In JavaScript and
     /// TypeScript a mark counts only in the unit's header, the callee that opens it: a live
     /// `describe` holding an `it.skip` is not skipped, while `describe.skip` and `xdescribe` are. A
     /// live `describe` whose every inner `it` is skipped therefore reads as live, which is the safe

@@ -414,13 +414,19 @@ const JS_TEST_CALLEES: &[&str] = &[
     "describe.only.each",
 ];
 
-/// Catch2's test-case macros (REQ-T16 a): `TEST_CASE` and its BDD form `SCENARIO`. Their second string argument
-/// holds the tags read by [`cpp_is_skipped`].
-const CATCH2_TEST_CALLEES: &[&str] = &["TEST_CASE", "SCENARIO"];
+/// Catch2's test-case macros (REQ-T16 a): `TEST_CASE`, its BDD form `SCENARIO`, its fixture form
+/// `TEST_CASE_METHOD(Fixture, "name", "[tags]")` and its typed form `TEMPLATE_TEST_CASE("name", "[tags]", types…)`.
+/// Their second string argument holds the tags read by [`cpp_is_skipped`].
+const CATCH2_TEST_CALLEES: &[&str] = &[
+    "TEST_CASE",
+    "SCENARIO",
+    "TEST_CASE_METHOD",
+    "TEMPLATE_TEST_CASE",
+];
 
-/// GoogleTest's test macros (REQ-T16 a): `TEST` and `TEST_F`. A name argument starting with
-/// [`GTEST_DISABLED_PREFIX`] disables the test.
-const GTEST_TEST_CALLEES: &[&str] = &["TEST", "TEST_F"];
+/// GoogleTest's test macros (REQ-T16 a): `TEST`, `TEST_F`, the value-parameterized `TEST_P` and the typed
+/// `TYPED_TEST` and `TYPED_TEST_P`. A name argument starting with [`GTEST_DISABLED_PREFIX`] disables the test.
+const GTEST_TEST_CALLEES: &[&str] = &["TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P"];
 
 /// GoogleTest's disable prefix (REQ-T16d): a suite or test name starting with it is not run.
 const GTEST_DISABLED_PREFIX: &str = "DISABLED_";
