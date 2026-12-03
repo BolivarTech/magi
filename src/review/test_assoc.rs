@@ -1064,6 +1064,10 @@ fn module_key(path: &str) -> &str {
 /// sorted by name ([`Search::ensure_name_order`]).
 type NameOrder = Vec<(usize, usize)>;
 
+/// The range test units that call one name, as `(range position, test positions)` in position
+/// order ([`Search::by_name`]).
+type CallPlaces = Vec<(usize, Vec<usize>)>;
+
 #[cfg(test)]
 thread_local! {
     /// The candidate units the pairing visited on this thread ([`count_pair_visit`]): a deterministic
@@ -1468,6 +1472,9 @@ struct Search<'a> {
     anchors: BTreeMap<(usize, usize), usize>,
     /// The memorized common-name verdicts.
     common: BTreeMap<String, bool>,
+    /// The range test units that call each name looked up by reference, by range position, then
+    /// test position ([`Search::by_name`]): memorized per name, freed with the review.
+    callers_by_file: BTreeMap<String, CallPlaces>,
     /// The code files of the range by language group and base name (the last segment of their
     /// path without extension), built once per review: a base name or an import is one lookup.
     modules: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
@@ -1516,6 +1523,7 @@ impl<'a> Search<'a> {
             seen: BTreeSet::new(),
             anchors: BTreeMap::new(),
             common: BTreeMap::new(),
+            callers_by_file: BTreeMap::new(),
             modules: BTreeMap::new(),
             unit_index: units.iter().enumerate().fold(
                 BTreeMap::new(),
@@ -2131,7 +2139,43 @@ impl<'a> Search<'a> {
     /// Associates unit `unit` with the range test units that call `name`; `false` once the
     /// relation cap is reached. Each test unit is checked for the call once, however many lines of
     /// it name the unit (checking per occurrence scanned a long test once per line, quadratic).
+    ///
+    /// The test units that call `name` depend only on the name, so they are found once per name
+    /// ([`Search::places_calling`]); U27 depends only on the unit and the test file
+    /// ([`Search::name_counts`]), so it is checked once per file. O(f·s·log k) per unit for the
+    /// f range files that call `name`, plus the pairs it stores: a name that U27 rejects for many
+    /// units no longer rereads every test that calls it for each of them.
     fn by_name(&mut self, unit: usize, name: &str) -> bool {
+        // MAGI FIX (Loop2 iter6 L1): every unit reread every place of its name, and when U27
+        // rejected them all nothing was stored and the cap never stopped the walk (U × T).
+        if !self.callers_by_file.contains_key(name) {
+            let places = self.places_calling(name);
+            self.callers_by_file.insert(name.to_string(), places);
+        }
+        let mut places: Vec<(usize, usize)> = Vec::new();
+        for (pos, tests) in self
+            .callers_by_file
+            .get(name)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            count_pair_visit();
+            let counts = self
+                .range
+                .get(*pos)
+                .and_then(|r| r.file.as_ref())
+                .is_some_and(|f| self.name_counts(unit, name, f));
+            if counts {
+                places.extend(tests.iter().map(|&t| (*pos, t)));
+            }
+        }
+        places.into_iter().all(|(pos, t)| self.add(unit, pos, t))
+    }
+
+    /// The range test units that call `name`, grouped by range position, both in position order:
+    /// every occurrence of `name` in a range file that is not infrastructure, kept when the test
+    /// unit around it calls `name` ([`TestFile::calls`]). O(o·log o + c) for the o occurrences of
+    /// `name` and the cost c of the call checks.
+    fn places_calling(&self, name: &str) -> CallPlaces {
         let candidates: BTreeSet<(usize, usize)> = self
             .index
             .occurrences(name)
@@ -2144,22 +2188,23 @@ impl<'a> Search<'a> {
                 Some((pos, range_file.file.as_ref()?.test_at(line)?))
             })
             .collect();
-        let places: Vec<(usize, usize)> = candidates
-            .into_iter()
-            .filter(|&(pos, t)| {
-                count_pair_visit();
-                self.range
-                    .get(pos)
-                    .and_then(|r| r.file.as_ref())
-                    .and_then(|f| {
-                        f.tests
-                            .get(t)
-                            .map(|test| f.calls(test, name) && self.name_counts(unit, name, f))
-                    })
-                    .unwrap_or(false)
-            })
-            .collect();
-        places.into_iter().all(|(pos, t)| self.add(unit, pos, t))
+        let mut grouped: CallPlaces = Vec::new();
+        for (pos, t) in candidates {
+            let calls = self
+                .range
+                .get(pos)
+                .and_then(|r| r.file.as_ref())
+                .and_then(|f| f.tests.get(t).map(|test| f.calls(test, name)))
+                .unwrap_or(false);
+            if !calls {
+                continue;
+            }
+            match grouped.last_mut() {
+                Some((last, tests)) if *last == pos => tests.push(t),
+                _ => grouped.push((pos, vec![t])),
+            }
+        }
+        grouped
     }
 
     /// Whether a call of `name` in `file` may associate unit `unit` (U27): always for a unit's
