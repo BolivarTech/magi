@@ -2305,6 +2305,15 @@ impl<'a> Search<'a> {
         if !(self.readable)(path) {
             return Candidate::Incomplete;
         }
+        // MAGI FIX (Loop8 7A L1): infrastructure holds no tests (REQ-T01b), as the range load and both
+        // range routes already decide; a candidate under a `fixtures/` or `support/` folder is not read.
+        if self
+            .registry
+            .get(path)
+            .is_some_and(|e| e.test_path_role(path) == TestPathRole::Infrastructure)
+        {
+            return Candidate::Absent;
+        }
         if self.reads >= MAX_CANDIDATE_READS {
             self.stopped = true;
             return Candidate::Incomplete;
