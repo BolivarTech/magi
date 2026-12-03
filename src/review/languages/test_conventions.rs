@@ -1056,8 +1056,9 @@ impl TestLanguage {
     ///
     /// # Returns
     ///
-    /// The module paths, `/`-separated, in text order, without duplicates; reading stops once
-    /// [`MAX_IMPORT_OUTPUT_BYTES`] bytes of paths were built, duplicates included (the first read are kept). Linear in the text for Python, Java and
+    /// The module paths, `/`-separated, in text order, without duplicates; no path is kept once
+    /// [`MAX_IMPORT_OUTPUT_BYTES`] bytes of paths were built, duplicates included (the first read are kept; some
+    /// readers still scan the rest of the text, linearly). Linear in the text for Python, Java and
     /// C / C++, duplicates dropped through a hash set ([`UniqueStrings`], O(L) expected per module of L bytes);
     /// see [`rust_imports`] and [`js_imports`] for theirs.
     ///
@@ -1621,8 +1622,9 @@ const MAX_CLASS_HEADER_LINES: usize = 64;
 
 /// The index of the last line of the class header that starts at line `header`: the first line, from `header` on,
 /// where the parentheses, brackets and braces it opened are all closed (`class T(\n    Base,\n):` ends on `):`), or
-/// the line `MAX_CLASS_HEADER_LINES` lines in when they never close. Brackets in comments or strings count, a
-/// declared limit. O(k) for the k lines read, k at most [`MAX_CLASS_HEADER_LINES`].
+/// the line `MAX_CLASS_HEADER_LINES` lines in when they never close. It reads the code-only view, so brackets in
+/// comments and strings are blanked and do not count. O(k) for the k lines read, k at most
+/// [`MAX_CLASS_HEADER_LINES`].
 fn python_class_header_end(lines: &[(usize, &str)], header: usize) -> usize {
     let mut balance = 0isize;
     let mut end = header;
