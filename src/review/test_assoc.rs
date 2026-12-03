@@ -758,7 +758,8 @@ fn unique_in_order<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
 }
 
 /// The implementing type of a Rust trait impl, read from the code-only view of its header (the
-/// text before its first `{`): the path after the `for` keyword at generic depth 0, without a
+/// text before its first `{`): the path after the first `for` keyword at generic depth 0 (a later
+/// one, such as a spaced `for <'b>` in a where clause, is not the separator), without a
 /// leading `&`, lifetimes, `mut` or `dyn`, cut at its generics and reduced to its last `::`
 /// segment (`impl<'a, T> Trait for a::Wrap<'a, T>` gives `Wrap`). `None` for an inherent impl
 /// (no such `for`) or a header it cannot read. The `->` of an `Fn` bound is no closing `>`, and a
@@ -774,7 +775,8 @@ fn rust_impl_self_type(view: &str) -> Option<&str> {
             '>' if prev != '-' => depth = depth.saturating_sub(1),
             _ => {}
         }
-        if depth == 0
+        if start.is_none()
+            && depth == 0
             && c == 'f'
             && !prev.is_alphanumeric()
             && prev != '_'
