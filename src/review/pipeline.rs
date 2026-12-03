@@ -2564,6 +2564,18 @@ fn is_promised_kind(item: &ContextItem, promised: &[PromisedId]) -> bool {
     }
 }
 
+/// The mandatory items of `kept`, in order, that an over-fit batch names ([`units_over_limit`]).
+fn mandatory_items(
+    kept: Vec<(ContextItem, Option<&'static str>)>,
+    promised: &[PromisedId],
+) -> Vec<ContextItem> {
+    let _ = promised;
+    kept.into_iter()
+        .map(|(item, _)| item)
+        .filter(|item| item.kind == ContextKind::Unit)
+        .collect()
+}
+
 /// The lines and side of a test item, its place in [`PromisedId`]; `None` for any other kind.
 fn test_place(item: &ContextItem) -> Option<((u32, u32), bool)> {
     match item.kind {
@@ -2910,11 +2922,7 @@ async fn prepare_contexts_tracked(
         fate.paid = before.difference(&after).cloned().collect();
         if over_fit > 0 {
             // MAGI FIX (v0.26.0): the error named no unit and numbered batches from 0.
-            let sent: Vec<ContextItem> = kept
-                .into_iter()
-                .map(|(item, _)| item)
-                .filter(|item| item.kind == ContextKind::Unit)
-                .collect();
+            let sent = mandatory_items(kept, &promised);
             return Err(ReviewError::TooLargeForBatch {
                 what: units_over_limit(batch.index, &sent),
                 tokens: limit.saturating_add(over_fit),
@@ -7448,6 +7456,28 @@ mod tests {
         assert_eq!(kinds, vec![ContextKind::Unit, ContextKind::Test]);
         assert_eq!(summary.trimmed.len(), 1);
         assert_eq!(summary.trimmed[0].kind, ContextKind::Caller);
+    }
+
+    #[test]
+    fn an_over_fit_batch_names_its_promised_tests_with_its_units() {
+        // D6 (MAGI Loop 2 iteration 5): a promised test is mandatory like a unit (`is_promised_kind`), but the
+        // over-fit `TooLargeForBatch` named only the units; an optional caller is still left out.
+        let unit = ctx(ContextKind::Unit, "a.rs", "f", Some((1, 3)));
+        let caller = ctx(ContextKind::Caller, "b.rs", "c", Some((1, 3)));
+        let test = ctx(ContextKind::Test, "tests/a.rs", "t", Some((1, 3)));
+        let promised = unit_identity([&unit, &test].into_iter());
+        let kept = vec![(unit, None), (caller, None), (test, None)];
+        let named: Vec<(ContextKind, String)> = mandatory_items(kept, &promised)
+            .into_iter()
+            .map(|item| (item.kind, item.label))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                (ContextKind::Unit, "f".to_string()),
+                (ContextKind::Test, "t".to_string())
+            ]
+        );
     }
 
     #[test]
