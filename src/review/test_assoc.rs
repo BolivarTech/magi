@@ -1062,6 +1062,21 @@ fn module_key(path: &str) -> &str {
 /// sorted by name ([`Search::ensure_name_order`]).
 type NameOrder = Vec<(usize, usize)>;
 
+#[cfg(test)]
+thread_local! {
+    /// The candidate units the pairing visited on this thread ([`count_pair_visit`]): a deterministic
+    /// measure of its work for the pairing-cost test, which reads it before and after a search.
+    static PAIR_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one candidate unit visited by [`Search::pairs_until_cap`]: an entry of the name order
+/// read for a test's call, or a unit it pairs with. Test builds only; nothing in a release build.
+/// O(1).
+fn count_pair_visit() {
+    #[cfg(test)]
+    PAIR_VISITS.with(|visits| visits.set(visits.get().saturating_add(1)));
+}
+
 /// The name at `(unit, position)` of a name order ([`Search::ensure_name_order`]), or `""` for a
 /// position that holds none. O(1).
 fn name_at(names: &[Vec<String>], (unit, position): (usize, usize)) -> &str {
@@ -1829,6 +1844,7 @@ impl<'a> Search<'a> {
                     .get(start..)
                     .unwrap_or(&[])
                     .iter()
+                    .inspect(|_| count_pair_visit())
                     .take_while(|&&e| name_at(&self.names, e) == name);
                 for &(unit, _) in named {
                     if self.name_counts(unit, name, file) {
@@ -1843,6 +1859,7 @@ impl<'a> Search<'a> {
                 &called
             };
             for &unit in units {
+                count_pair_visit();
                 pairs.push((t, unit));
                 if self.seen.contains(&(unit, origin, t)) {
                     continue;
@@ -4226,21 +4243,22 @@ mod tests {
     }
 
     /// The changed functions of the pairing-cost test below.
-    const HOSTILE_PAIR_UNITS: usize = 60_000;
+    const HOSTILE_PAIR_UNITS: usize = 4_000;
 
     /// The test units of the pairing-cost test below, each calling one function: under [`MAX_ASSOCIATIONS`].
-    const HOSTILE_PAIR_TESTS: usize = 16_000;
+    const HOSTILE_PAIR_TESTS: usize = 2_000;
 
-    /// The failure deadline of the pairing-cost test: a pairing that looks up each test's own calls takes seconds
-    /// in a debug build; one that checks every test against every changed unit (about 10^9 checks) takes more than a
-    /// minute and a half.
-    /// It waits on the pairing's completion, it does not measure it.
-    const PAIR_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+    /// The candidate units the pairing may visit per unit and per test of the pairing-cost test below: each test
+    /// reads the name-order entries of the names it calls (its function, plus the one entry past it that ends the
+    /// lookup) and the unit it pairs with. A pairing that checks every test against every changed unit visits
+    /// `HOSTILE_PAIR_TESTS × HOSTILE_PAIR_UNITS` candidates, three orders of magnitude more.
+    const PAIR_VISITS_PER_ITEM: usize = 4;
 
     #[test]
     fn a_file_of_many_units_and_many_tests_pairs_in_linear_time() {
         // L2: one range file holds every changed unit and a `mod tests` calling them. Pairing the file with itself
-        // checked every test against every changed unit before the relation cap applied: T × U work.
+        // checked every test against every changed unit before the relation cap applied: T × U work. The work is
+        // counted, not timed: the candidate units the pairing visits stay linear in units plus tests.
         let mut text: String = (0..HOSTILE_PAIR_UNITS)
             .map(|i| format!("pub fn f{i}() -> usize {{ {i} }}\n"))
             .collect();
@@ -4251,23 +4269,21 @@ mod tests {
             ));
         }
         text.push_str("}\n");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let changed: Vec<(String, (u32, u32))> = (0..HOSTILE_PAIR_UNITS)
-                .map(|i| {
-                    let line = u32::try_from(i + 1).expect("small");
-                    (format!("f{i}"), (line, line))
-                })
-                .collect();
-            let rows: Vec<(&str, &str, (u32, u32))> = changed
-                .iter()
-                .map(|(label, lines)| ("src/a.rs", label.as_str(), *lines))
-                .collect();
-            let _ = tx.send(associated(&[("src/a.rs", &text)], &rows));
-        });
-        let (a, u) = rx
-            .recv_timeout(PAIR_DEADLINE)
-            .unwrap_or_else(|_| panic!("pairing did not finish within {PAIR_DEADLINE:?}"));
+        let changed: Vec<(String, (u32, u32))> = (0..HOSTILE_PAIR_UNITS)
+            .map(|i| {
+                let line = u32::try_from(i + 1).expect("small");
+                (format!("f{i}"), (line, line))
+            })
+            .collect();
+        let rows: Vec<(&str, &str, (u32, u32))> = changed
+            .iter()
+            .map(|(label, lines)| ("src/a.rs", label.as_str(), *lines))
+            .collect();
+        PAIR_VISITS.with(|visits| visits.set(0));
+        let (a, u) = associated(&[("src/a.rs", &text)], &rows);
+        let visits = PAIR_VISITS.with(std::cell::Cell::get);
+        let bound = PAIR_VISITS_PER_ITEM * (HOSTILE_PAIR_UNITS + HOSTILE_PAIR_TESTS);
+        assert!(visits <= bound, "{visits} candidate visits, bound {bound}");
         let relations: usize = u.iter().map(|k| a.tests_of(k).len()).sum();
         assert!(relations <= MAX_ASSOCIATIONS, "{relations}");
         assert_eq!(relations, HOSTILE_PAIR_TESTS);
