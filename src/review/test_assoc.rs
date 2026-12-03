@@ -5759,6 +5759,10 @@ mod tests {
                 "impl<T> Tr for T where T: for<'b> Fn(&'b u8) {\n",
                 Some("T"),
             ),
+            (
+                "impl<T> Tr for Wrap<T> where Wrap<T>: for <'b> Fn(&'b u8) {\n",
+                Some("Wrap"),
+            ),
         ] {
             assert_eq!(rust_impl_self_type(header), expected, "{header}");
         }
