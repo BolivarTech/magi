@@ -3557,7 +3557,8 @@ mod tests {
             ],
         );
         assert!(a.tests_of(&u[0]).is_empty(), "add has no test");
-        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+        // Loop2 iter11 H5: the exact state, not just "not Tested": the search completed and found nothing.
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
         assert!(a.tests_of(&u[1]).is_empty());
     }
 
@@ -3579,7 +3580,8 @@ mod tests {
                 a.tests_of(&u[0]).is_empty(),
                 "a test calling a nested unit of the file is not a module without references: {body}"
             );
-            assert_ne!(a.state(&u[0]), UnitTestState::Tested, "{body}");
+            // Loop2 iter11 H5: the exact state; no changed sibling is Tested, so the search ends Untested.
+            assert_eq!(a.state(&u[0]), UnitTestState::Untested, "{body}");
         }
     }
 
@@ -5829,7 +5831,8 @@ mod tests {
             ],
         );
         assert!(a.tests_of(&u[0]).is_empty());
-        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+        // Loop2 iter11 H5: the exact state; the search completed and found nothing.
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
     }
 
     #[test]
@@ -5867,7 +5870,8 @@ mod tests {
             ],
         );
         assert!(a.tests_of(&u[0]).is_empty());
-        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+        // Loop2 iter11 H5: the exact state; the search completed and found nothing.
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
     }
 
     #[test]
@@ -5880,8 +5884,9 @@ mod tests {
             &[("src/svc.rs", "Svc", (1, 5)), ("checks/x.rs", "", (1, 4))],
         );
         assert!(a.tests_of(&u[0]).is_empty());
-        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
-        let with = "fn make() -> Svc {\n    Svc::new()\n}\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse(), 1);\n}\n";
+        // Loop2 iter11 H5: the exact state; the search completed and found nothing.
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+        let with ="fn make() -> Svc {\n    Svc::new()\n}\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse(), 1);\n}\n";
         let (a, u) = associated(
             &[("src/svc.rs", &code), ("checks/x.rs", with)],
             &[("src/svc.rs", "Svc", (1, 5)), ("checks/x.rs", "", (1, 8))],
@@ -6303,7 +6308,8 @@ mod tests {
         // [Loop2 L2] `./pay` names the test's sibling `web/pay.ts`, which the range does not touch; resolved by
         // repository-wide suffix it paired `server/pay.ts`, a module the test never imports.
         let (a, u) = js_sibling_import_range(&[]);
-        assert_ne!(a.state(&u[0]), UnitTestState::Tested);
+        // Loop2 iter11 H5: the exact state; `pay` is a common name in this range, so the search is Undetermined.
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
         assert!(a.tests_of(&u[0]).is_empty());
     }
 
@@ -6312,7 +6318,8 @@ mod tests {
         // [Loop2 L2] With both `pay` modules in the range, `./pay` pairs only the one beside the test; resolved by
         // suffix it matched both and paired neither.
         let (a, u) = js_sibling_import_range(&[("web/pay.ts", "pay")]);
-        assert_ne!(a.state(&u[0]), UnitTestState::Tested, "server/pay.ts");
+        // Loop2 iter11 H5: the exact state; `pay` is a common name in this range, so the search is Undetermined.
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined, "server/pay.ts");
         assert_eq!(a.state(&u[1]), UnitTestState::Tested, "web/pay.ts");
         assert_eq!(a.tests_of(&u[1])[0].file, "web/checkout.test.ts");
     }
