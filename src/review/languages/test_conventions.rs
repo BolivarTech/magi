@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! Test conventions per language (REQ-T01, T01b, T02, T02b, T02c, T16, T16d): which paths are tests or test
 //! infrastructure, the module a test file is named after, the conventional test paths of a code file, which units
@@ -1797,27 +1797,57 @@ fn java_has_assertion(view: &str) -> bool {
 }
 
 /// Go assertions (REQ-T16 b): a [`GO_ASSERTION_RECEIVER_MARKS`] method on any receiver of [`go_receivers`], or a
-/// testify mark ([`GO_TESTIFY_ASSERTION_MARKS`]). O(n·r·k) for r receivers, in practice one.
+/// testify mark ([`GO_TESTIFY_ASSERTION_MARKS`]). O(n·k) for the k marks, whatever the number of receivers.
 fn go_has_assertion(view: &str) -> bool {
     go_has_receiver_mark(view, GO_ASSERTION_RECEIVER_MARKS)
         || has_any_mark(view, GO_TESTIFY_ASSERTION_MARKS, false)
 }
 
 /// Whether `view` calls one of `methods` on a `*testing.T` receiver of [`go_receivers`] (`t.Error`,
-/// `tt.Skip(`). O(n·r·k).
+/// `tt.Skip(`).
+///
+/// One pass per method, never one per receiver: every occurrence of `.`+method reads back the identifier right
+/// before its `.` ([`go_receiver_before`]) and looks it up in the receiver set. A hostile test declaring thousands
+/// of `*testing.T` names therefore costs no more than one that declares a single one.
+///
+/// # Complexity
+///
+/// O(n·k) for the k methods: the identifiers read back before two occurrences of the same method never overlap
+/// (each occurrence starts with a `.`, which ends the read of the next one), and a set lookup is O(1) on average.
 fn go_has_receiver_mark(view: &str, methods: &[&str]) -> bool {
-    go_receivers(view).iter().any(|receiver| {
-        methods
-            .iter()
-            .any(|method| mark_matches(view, &format!("{receiver}.{method}"), false))
+    let receivers = go_receivers(view);
+    methods.iter().any(|method| {
+        let call = format!(".{method}");
+        view.match_indices(call.as_str()).any(|(dot, _)| {
+            go_receiver_before(view, dot).is_some_and(|name| receivers.contains(name))
+        })
     })
 }
 
-/// Every name declared with the type `*`[`GO_TEST_RECEIVER_TYPE`] in `view` (`tt *testing.T` gives `tt`), in text
-/// order without duplicates; [`GO_DEFAULT_TEST_RECEIVER`] when there is none. A name is read back as a Go
-/// identifier: Unicode letters and digits and `_` (`té`). O(n) per `*` read back to its name.
-fn go_receivers(view: &str) -> Vec<String> {
-    let mut names = Vec::new();
+/// The Go identifier that ends at byte `dot` of `view` (Unicode letters and digits and `_`, read back as in
+/// [`go_receivers`]), when the character before it is a left boundary: neither an identifier character nor a `.`
+/// ([`before_boundary`]). `None` for an empty identifier or a refused boundary. O(m) for the m bytes of the
+/// identifier.
+fn go_receiver_before(view: &str, dot: usize) -> Option<&str> {
+    let before = view.get(..dot)?;
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| c.is_alphanumeric() || c == '_')
+        .last()
+        .map(|(i, _)| i)?;
+    if !before_boundary(view, start) {
+        return None;
+    }
+    before.get(start..)
+}
+
+/// Every name declared with the type `*`[`GO_TEST_RECEIVER_TYPE`] in `view` (`tt *testing.T` gives `tt`), as a
+/// set; [`GO_DEFAULT_TEST_RECEIVER`] when there is none. A name is read back as a Go identifier: Unicode letters
+/// and digits and `_` (`té`). O(n): each `*` reads back only the blanks and the name right before it, which no
+/// other `*` reads, and each insertion is O(1) on average.
+fn go_receivers(view: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
     for (idx, ch) in view.char_indices() {
         if ch != '*' {
             continue;
@@ -1838,13 +1868,10 @@ fn go_receivers(view: &str) -> Vec<String> {
         if collected.is_empty() {
             continue;
         }
-        let name: String = collected.into_iter().rev().collect();
-        if !names.contains(&name) {
-            names.push(name);
-        }
+        names.insert(collected.into_iter().rev().collect::<String>());
     }
     if names.is_empty() {
-        names.push(GO_DEFAULT_TEST_RECEIVER.to_string());
+        names.insert(GO_DEFAULT_TEST_RECEIVER.to_string());
     }
     names
 }
