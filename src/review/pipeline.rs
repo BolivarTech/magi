@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! The review pipeline (REQ-RV05, REQ-RV06, §5.0): one `consult code-review` per batch, in
 //! series, then one report.
@@ -1353,6 +1353,9 @@ fn carries_notes(batch: &ReviewBatch, notes: bool, prompt_limit: usize) -> bool 
 
 /// The room the pre-check and the context of `batch` keep under `prompt_limit`: the prompt limit,
 /// less [`NOTES_RESERVE_TOKENS`] when the batch carries notes ([`carries_notes`]). O(1).
+///
+/// The heading is not taken off here: both readers add `CONTEXT_HEADING` to the batch's code
+/// before comparing, which makes the check the planner's `plan_limit(prompt_limit, notes, true)`.
 fn context_room(batch: &ReviewBatch, notes: bool, prompt_limit: usize) -> usize {
     plan_limit(
         prompt_limit,
@@ -2136,6 +2139,8 @@ impl DeliveredTests {
         sent: &[ContextItem],
     ) -> Self {
         let units = tests.units_of_batch(&batch.items);
+        // `reserved` only splits mandatory from optional (`select_for_items`); `left_out`, the one
+        // field read here, does not depend on it, so the empty set gives the delivery's own selection.
         let selection = tests.select_for_items(&units, &batch.items, &BTreeSet::new());
         let capped = selection
             .left_out
