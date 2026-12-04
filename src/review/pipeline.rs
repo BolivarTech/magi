@@ -10858,6 +10858,26 @@ mod tests {
     }
 
     #[test]
+    fn a_note_path_past_the_cut_keeps_its_file_name() {
+        // [Loop2 iter15 L4] A head-kept path lost its file name past 64 bytes (deep Java or monorepo paths), and two
+        // units with one label in two such files got the same note. A path keeps its end; a label its start.
+        let path = "src/main/java/com/company/project/module/submodule/deeper/FooService.java";
+        assert!(path.len() > MAX_NOTE_FIELD_BYTES, "fixture: past the cut");
+        let line = note_line(path, "build", NO_TEST_FOUND_NOTE).expect("a line");
+        assert!(line.contains("FooService.java"), "{line}");
+        let other =
+            note_line(&path.replace("Foo", "Bar"), "build", NO_TEST_FOUND_NOTE).expect("a line");
+        assert_ne!(line, other, "two files past the cut stay apart");
+        assert!(line.len() < NOTE_LINE_MAX_BYTES, "{} bytes", line.len());
+        let label = "a".repeat(MAX_NOTE_FIELD_BYTES) + "tail";
+        let long_label = note_line("src/a.rs", &label, NO_TEST_FOUND_NOTE).expect("a line");
+        assert!(
+            !long_label.contains("tail"),
+            "a label keeps its start: {long_label}"
+        );
+    }
+
+    #[test]
     fn a_diff_review_with_nothing_to_note_plans_as_without_the_reserve() {
         // [Loop1 W3 b] No context source, or no changed unit whose state can give a line (here a file no
         // extractor reads): no note can be written, so the planner keeps the v0.26.0 limit. The plan of the diff
