@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! Python-specific semantic extractor using indentation-based block detection.
 //!
@@ -32,7 +32,7 @@ use super::scanner::{CodeScanner, LexicalRules};
 use super::test_conventions::TestLanguage;
 use super::{
     gap_units, split_into_members, ChangedLines, LanguageExtractor, Member, SemanticUnit,
-    TestPathRole, UnitKind,
+    TestPathRole, UnitKind, BYTE_ORDER_MARK,
 };
 
 /// Indentation-based Python code extractor.
@@ -407,10 +407,6 @@ impl LogicalLines {
         self.backslash = !self.strings.is_open() && last_code == Some('\\');
     }
 }
-
-/// The UTF-8 byte order mark a file may open with, read past on its first line to find the
-/// keyword there ([`try_detect_python_constructs`]).
-const BYTE_ORDER_MARK: char = '\u{FEFF}';
 
 /// Intermediate detected construct.
 struct PythonConstruct {

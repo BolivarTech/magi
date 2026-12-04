@@ -32,6 +32,11 @@ mod test_conventions;
 
 pub(crate) use test_conventions::rust_module_folder;
 
+/// The UTF-8 byte order mark a file may open with. U+FEFF is no whitespace, so `str::trim` keeps
+/// it: a reader of the first line passes over it to find what opens there (the Python extractor's
+/// construct detection, the test association's decoding of a file it reads).
+pub(crate) const BYTE_ORDER_MARK: char = '\u{FEFF}';
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 

@@ -23,7 +23,7 @@ use super::input::ReviewFile;
 use super::languages::brace_family::UNNAMED_CONSTRUCT;
 use super::languages::{
     rust_module_folder, ChangedLines, ExtractorKind, LanguageExtractor, LanguageRegistry,
-    SemanticUnit, TestPathRole, UnitKind,
+    SemanticUnit, TestPathRole, UnitKind, BYTE_ORDER_MARK,
 };
 use super::rag::MAX_CALLERS_PER_NAME;
 use super::source::{ContentSource, Face};
@@ -853,6 +853,25 @@ fn rust_impl_self_type(view: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Decodes a file the search reads (a range file, an old side, a candidate) as UTF-8, without a
+/// leading [`BYTE_ORDER_MARK`]. Every reader of the text (construct detection, test-unit and mark
+/// recognition, imports, identifiers) works on the result, so the mark is passed over once, here;
+/// line numbers are unchanged, since it sits before the first line. O(n) when the mark is present
+/// (one copy), O(1) more otherwise.
+///
+/// # Returns
+///
+/// The text, or `None` when `bytes` is not UTF-8.
+// MAGI FIX (Loop2 iter14 U1): U+FEFF is no whitespace, so the brace family read no construct, test
+// attribute or call on a first line that opened with it, and that file's first test was lost.
+fn decode_text(bytes: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8(bytes).ok()?;
+    Some(match text.strip_prefix(BYTE_ORDER_MARK) {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
+}
+
 /// The named units of `text` ([`definition_units`]), their narrowest by line, and its container
 /// units with their names ([`container_names`]), sorted stably by their lines so [`container_at`] can
 /// search them; all empty when there is no text. O(bytes of `text`) plus O(C log C) for C containers.
@@ -1614,9 +1633,9 @@ impl<'a> Search<'a> {
             let extractor = self.registry.get(path);
             let role = extractor.map_or(TestPathRole::Code, |e| e.test_path_role(path));
             let text = match self.source.read(path) {
-                Ok(Some(bytes)) => match String::from_utf8(bytes) {
-                    Ok(text) => Some(text),
-                    Err(_) => {
+                Ok(Some(bytes)) => match decode_text(bytes) {
+                    Some(text) => Some(text),
+                    None => {
                         self.all_incomplete = true;
                         None
                     }
@@ -1696,7 +1715,7 @@ impl<'a> Search<'a> {
                     if bytes.is_some() {
                         read.push((Face::Old, file.to_string(), false));
                     }
-                    let text = bytes.and_then(|b| String::from_utf8(b).ok());
+                    let text = bytes.and_then(decode_text);
                     named(extractor, file, text.as_deref())
                 } else {
                     let text = range_pos
@@ -2415,7 +2434,7 @@ impl<'a> Search<'a> {
         if ambiguous || content_verdict(path, [Some(&bytes), None]).is_some() {
             return Candidate::Incomplete;
         }
-        let Ok(text) = String::from_utf8(bytes) else {
+        let Some(text) = decode_text(bytes) else {
             return Candidate::Incomplete;
         };
         let Some(extractor) = self.registry.get(path) else {
