@@ -1750,6 +1750,10 @@ mod tests {
             ("class PayTest {\n    @Disabled void old() {}\n    class Inner {\n        @Test\n        void a() { assertEquals(1, f()); }\n    }\n}\n", 5, false),
             ("class A { @Disabled int f; } class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 3, false),
             ("@Disabled @Tag(\"slow\")\nclass PayTest {\n    @Test\n    void a() { assertEquals(1, f()); }\n}\n", 4, true),
+            // [Loop2 iter12 DL1] A blank or comment-only line between the class annotation and `class` keeps the run,
+            // as in Python.
+            ("@Disabled\n\nclass PayTest {\n    @Test\n    void a() { assertEquals(1, f()); }\n}\n", 5, true),
+            ("@Disabled\n// legacy\nclass PayTest {\n    @Test\n    void a() { assertEquals(1, f()); }\n}\n", 5, true),
         ] {
             assert_eq!(covered(java.skipped_scopes(text), line), skipped, "java line {line}: {text}");
             // [CP2-13-C5] Review Focus 2: CRLF gives the same ranges.
