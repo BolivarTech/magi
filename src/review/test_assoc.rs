@@ -5304,6 +5304,75 @@ mod tests {
     }
 
     #[test]
+    fn a_one_line_test_lends_no_mark_to_the_next_test() {
+        // [Loop2 iter13 L1] A mark line holding a one-line definition opened a run that the next test's attribute
+        // continued, so the next test read the first one's `#[ignore]` (a false "all skipped" line) or its assertion
+        // (a false Tested state).
+        let code = "pub fn pay() {}\npub fn other() {}\n";
+        let state = |test: &str| {
+            let last = u32::try_from(test.lines().count()).expect("small");
+            let (a, u) = associated(
+                &[("src/a.rs", code), ("checks/x.rs", test)],
+                &[("src/a.rs", "pay", (1, 1)), ("checks/x.rs", "", (1, last))],
+            );
+            a.state(&u[0])
+        };
+        let skipped = "#[ignore] #[test] fn a() { other(); assert!(true); }\n#[test]\nfn b() { pay(); assert!(true); }\n";
+        assert_eq!(
+            state(skipped),
+            UnitTestState::Tested,
+            "rust: b carries no #[ignore]"
+        );
+        let asserting = "#[test] fn a() { other(); assert!(true); }\n#[test]\nfn b() { pay(); }\n";
+        assert_eq!(
+            state(asserting),
+            UnitTestState::NoAssertion,
+            "rust: b borrows no assertion"
+        );
+        // A mark run with braces inside its brackets still reaches its test.
+        let bracketed = "#[test_case(|x| { x })]\n#[ignore]\nfn b() { pay(); assert!(true); }\n";
+        assert_eq!(
+            state(bracketed),
+            UnitTestState::AllSkipped,
+            "rust: braces inside brackets"
+        );
+        let pay = "class Pay {\n    static int pay(int x) { return x; }\n    static int other(int x) { return x; }\n}\n";
+        let java = |test: &str| {
+            let last = u32::try_from(test.lines().count()).expect("small");
+            let (a, u) = associated(
+                &[
+                    ("src/main/java/a/Pay.java", pay),
+                    ("src/test/java/a/PayTest.java", test),
+                ],
+                &[
+                    ("src/main/java/a/Pay.java", "pay", (2, 2)),
+                    ("src/test/java/a/PayTest.java", "", (1, last)),
+                ],
+            );
+            a.state(&u[0])
+        };
+        let skipped = "class PayTest {\n    @Disabled @Test void a() { assertEquals(1, Pay.other(1)); }\n    @Test\n    void b() { assertEquals(1, Pay.pay(1)); }\n}\n";
+        assert_eq!(
+            java(skipped),
+            UnitTestState::Tested,
+            "java: b carries no @Disabled"
+        );
+        let asserting = "class PayTest {\n    @Test void a() { assertEquals(1, Pay.other(1)); }\n    @Test\n    void b() { Pay.pay(1); }\n}\n";
+        assert_eq!(
+            java(asserting),
+            UnitTestState::NoAssertion,
+            "java: b borrows no assertion"
+        );
+        // An annotation argument with braces inside its parentheses keeps the run.
+        let braced = "class PayTest {\n    @ParameterizedTest\n    @ValueSource(ints = {1})\n    @Disabled\n    void b(int x) { assertEquals(1, Pay.pay(x)); }\n}\n";
+        assert_eq!(
+            java(braced),
+            UnitTestState::AllSkipped,
+            "java: braces inside parentheses"
+        );
+    }
+
+    #[test]
     fn a_changed_range_test_of_a_deleted_code_file_associates_and_anchors() {
         // [T4 review I2] T-S31 (a): src/a.rs is deleted in the range and tests/a.rs, a range file, changes.
         // The test pairs with the deleted file's old-side unit by base name: the unit is Tested (never a
