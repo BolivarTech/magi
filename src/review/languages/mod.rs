@@ -3415,6 +3415,22 @@ void a() {
     }
 
     #[test]
+    fn a_go_mark_through_a_field_holding_the_testing_t_counts() {
+        // Loop2 iter11 L3: `h.t.Error(` was refused by the left boundary (`.`), a false "contain no assertion" line.
+        let reg = LanguageRegistry::new();
+        let go = reg.get("pay_test.go").expect("known");
+        assert!(go.has_assertion(
+            "func TestPay(t *testing.T) {\n    h := helper{t: t}\n    h.t.Error(\"x\")\n}\n"
+        ));
+        assert!(go.is_skipped_test(
+            "func TestPay(t *testing.T) {\n    h := helper{t: t}\n    h.t.Skip()\n}\n"
+        ));
+        // The suffix protection stays: `st` is not the receiver `t`.
+        assert!(!go.has_assertion("func TestPay(t *testing.T) {\n    st.Error(\"x\")\n}\n"));
+        assert!(!go.is_skipped_test("func TestPay(t *testing.T) {\n    st.Skip()\n}\n"));
+    }
+
+    #[test]
     fn many_testing_t_declarations_in_a_go_test_are_read_in_linear_time() {
         // Loop2 iter11 L2: each receiver was deduped against a Vec and matched by a full scan of the text.
         const DECLS: usize = 200_000;
