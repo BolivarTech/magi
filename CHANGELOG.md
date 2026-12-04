@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While the version is `0.x`, the **minor** position signals significant or breaking
 changes and the **patch** position signals backward-compatible fixes.
 
-## [0.27.0] - 2026-12-02
+## [0.27.0] - 2026-12-03
 
 **Upgrading from 0.26:** `code-review` now reads test files that the reviewed range does not touch, at the conventional test paths of each changed code file, and sends them to the trio as context, under the same filter, masking and withholding rules as any other context. In a file, directory or `--uncommitted` review a git-ignored candidate is never read, whether git tracks it or not. `--no-memory` does not stop this, because a test is not memory. Read [`docs/code-review.md`](docs/code-review.md), section "Tests beside the code", before pointing a review at a hosted trio.
 
@@ -36,7 +36,7 @@ changes and the **patch** position signals backward-compatible fixes.
 
 A unit gets no "No test associated" note, and no other note, when the search could not be complete. This happens when every name the unit answers to is too common to pair on (a Rust trait or `impl`, or a class whose method names are all common, often ends here), when reading the candidate paths hit `MAX_CANDIDATE_READS` or `MAX_CANDIDATE_BYTES`, when a candidate was excluded or could not be read, when the ignore check of the candidates failed, when an associated test was withheld by the secret check, and when the unit has no test of its own but another unit of the same file and side has associated tests. In that last case a helper that is exercised through the public API is not reported as untested. A test is found only at a conventional path or in the reviewed range; a test with a free name elsewhere in the repository is not.
 
-A test file's text is untrusted, so three caps bound what is read from it. Rust `use` braces and Python parenthesized imports expand at most 32 levels deep (`MAX_IMPORT_GROUP_DEPTH`), and an import nested deeper is ignored. The imports of one test file are read until four times the file's size in module paths has been built (`IMPORT_OUTPUT_BYTES_PER_INPUT_BYTE`), never more than 16 MiB (`MAX_IMPORT_OUTPUT_BYTES`), repeated paths included, and the rest are dropped. Of a Python `pytestmark` value, only the first 64 lines are read (`MAX_PYTESTMARK_VALUE_LINES`); a skip mark past them is ignored.
+A test file's text is untrusted, so five bounds limit what is read from it. Rust `use` braces and Python parenthesized imports expand at most 32 levels deep (`MAX_IMPORT_GROUP_DEPTH`), and an import nested deeper is ignored. The imports of one test file are read until four times the file's size in module paths has been built (`IMPORT_OUTPUT_BYTES_PER_INPUT_BYTE`), never more than 16 MiB (`MAX_IMPORT_OUTPUT_BYTES`), repeated paths included, and the rest are dropped. Of a Python `pytestmark` value, only the first 64 lines are read (`MAX_PYTESTMARK_VALUE_LINES`); a skip mark past them is ignored. Python test classes are read down to eight levels of nesting (`MAX_NESTED_TEST_CLASS_DEPTH`) and a class header over at most 64 lines (`MAX_CLASS_HEADER_LINES`).
 
 ## [0.26.0] - 2026-11-26
 

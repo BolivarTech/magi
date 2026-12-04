@@ -17,6 +17,8 @@ const FUNCTION_KEYWORD: &str = "function";
 /// optional name, by `(` (`function (a) {`, `function* () {`, `function named(a) {`). An object key or property
 /// named `function` (`{ function: 1 }`, `x.function`, a called `x.function(a)` or `x?. function(a)`: a `.` before
 /// it, blanks allowed) is none. O(n) in the text: the blanks read back from a match end at the previous one.
+/// A method named `function` in an object literal (`foo({ function() {} })`) is read as a function expression, so
+/// that line becomes a one-line call unit; line coverage is unchanged.
 fn holds_function_expression(text: &str) -> bool {
     text.match_indices(FUNCTION_KEYWORD).any(|(at, _)| {
         let head = text.get(..at).unwrap_or("");
