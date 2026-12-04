@@ -1675,6 +1675,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cpp_raw_string_delimiter_is_no_code_in_the_view() {
+        // [Loop2 iter15 L5] The whole `R"json(` opener stayed code, so `json(` read as a call in the code-only view:
+        // a test using the raw string paired with a changed `json()`. Only the prefix and the quote stay.
+        let text = "auto s = R\"json({\"a\": 1})json\";\n";
+        let view = code_only_view(LexicalRules::cpp(), text);
+        assert_eq!(view.len(), text.len());
+        assert!(!view.contains("json("), "{view:?}");
+        assert!(!view.contains("\"a\""), "the body stays blanked: {view:?}");
+        assert!(
+            view.starts_with("auto s = R\""),
+            "the opening quote stays: {view:?}"
+        );
+        let prefixed = code_only_view(LexicalRules::cpp(), "auto s = u8R\"x(y)x\";\n");
+        assert_eq!(prefixed, format!("auto s = u8R\"{};\n", " ".repeat(6)));
+    }
+
+    #[test]
     fn the_code_only_view_is_indexed_by_character_so_text_after_multi_byte_characters_stays_aligned(
     ) {
         // Loop2 iter11 F1: `code_mask` has one slot per character, read by `chars().enumerate()`; a byte-indexed

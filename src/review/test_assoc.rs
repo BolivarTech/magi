@@ -6666,6 +6666,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cpp_raw_string_delimiter_named_like_a_unit_is_no_call() {
+        // [Loop2 iter15 L5] `R"json(` kept its delimiter as code, so `json(` read as a call of the changed `json()`.
+        let code = "int json() { return 1; }\n";
+        let test = "TEST_CASE(\"t\") {\n    auto s = R\"json({\"a\": 1})json\";\n    REQUIRE(s.size() > 0);\n}\n";
+        let (a, u) = associated(
+            &[("src/a.cpp", code), ("tests/test_a.cpp", test)],
+            &[
+                ("src/a.cpp", "json", (1, 1)),
+                ("tests/test_a.cpp", "", (1, 4)),
+            ],
+        );
+        assert!(a.tests_of(&u[0]).is_empty());
+    }
+
+    #[test]
     fn an_unclosed_disabled_java_class_marks_no_later_test() {
         // [Loop2 iter15 U1] An unclosed `@Disabled` class (a file mid-edit, or a misread brace) has no block end:
         // scoped to the end of the file it marked every later test skipped and put a false "all marked skipped"
