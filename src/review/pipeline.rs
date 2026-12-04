@@ -2208,9 +2208,10 @@ fn test_spot(test: &AssociatedTest) -> DedupKey {
 }
 
 /// The fixed notes of one batch (REQ-T09, T14, T14b, T16b, T16c, T16d), in the order of its
-/// changed units and changed tests (by the first item showing each), capped by
+/// changed units and changed tests (by the first hunk item showing each), capped by
 /// [`capped_note_lines`]. Empty when `carries` is false: a whole-file or directory review (D7), or a
-/// batch planned without the notes reserve ([`carries_notes`]).
+/// batch planned without the notes reserve ([`carries_notes`]). Only hunk items give notes (D7, units with hunks):
+/// a file reviewed whole inside a diff review, such as an untracked file in `--uncommitted`, gives none.
 ///
 /// For a changed code unit, in this order: [`TESTS_ELSEWHERE_NOTE`] when a changed test
 /// associated with it is reviewed in another batch (the first such batch); the line of its state
@@ -2238,6 +2239,11 @@ fn batch_notes(
     let mut seen_tests: BTreeSet<&str> = BTreeSet::new();
     let mut per_unit = Vec::new();
     for item in &batch.items {
+        // [Loop2 iter15 L6] D7: notes go to units with hunks. A file reviewed whole inside a diff review (an
+        // untracked file in `--uncommitted`) is a `WholeFile` or `Unit` item and carries none.
+        if !matches!(item, BatchItem::Hunk { .. }) {
+            continue;
+        }
         for unit in tests.units_placed_on(item) {
             if seen_units.insert(unit) {
                 per_unit.push(unit_notes(unit, batch.index, placement, tests, delivered));
