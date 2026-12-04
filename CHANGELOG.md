@@ -28,6 +28,10 @@ changes and the **patch** position signals backward-compatible fixes.
 - **JavaScript and TypeScript extraction.** A top-level call of one line whose argument is a function (`it('x', () => { ... });`, with or without the final `;`, or an arrow with an expression body) is now a unit of its own, as its multi-line form already was, whether or not it is a test. It shows in any JS or TS file that is split into units.
 - **Anonymous constructs are labelled `<anonymous>`.** An anonymous construct (an anonymous namespace, a default export) is now labelled `<anonymous>` instead of `unnamed`, in note lines, the `too_large_for_batch` message and the report, so a function or method really named `unnamed` is searched by its name.
 
+### Security
+
+- **The review's git finds global excludes that `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL` locate.** Its calls now carry `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL`; the `bash` tool's children still do not. Before, a `core.excludesFile` set through `GIT_CONFIG_GLOBAL`, or an ignore file under a custom `XDG_CONFIG_HOME`, was skipped, so a test file you ignore globally could be read as a candidate and sent masked to the trio.
+
 ### Limits
 
 A unit gets no "No test associated" note, and no other note, when the search could not be complete. This happens when every name the unit answers to is too common to pair on (a Rust trait or `impl`, or a class whose method names are all common, often ends here), when reading the candidate paths hit `MAX_CANDIDATE_READS` or `MAX_CANDIDATE_BYTES`, when a candidate was excluded or could not be read, when the ignore check of the candidates failed, when an associated test was withheld by the secret check, and when the unit has no test of its own but another unit of the same file and side has associated tests. In that last case a helper that is exercised through the public API is not reported as untested. A test is found only at a conventional path or in the reviewed range; a test with a free name elsewhere in the repository is not.
