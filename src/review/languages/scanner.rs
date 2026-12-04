@@ -1472,7 +1472,7 @@ pub(crate) fn is_js_word_char(c: char) -> bool {
 
 /// The callee at the start of `view`: the run of identifier, `$` and `.` characters after leading whitespace,
 /// when a `(` follows it after optional spaces (`it(`, `it.skip (`, `TEST_CASE(`). Whitespace of at most
-/// [`CALLEE_DOT_GAP_MAX`] characters is read around a `.` (`it .skip(`, `it. only(`) and dropped from the result.
+/// [`CALLEE_DOT_GAP_MAX`] bytes is read around a `.` (`it .skip(`, `it. only(`) and dropped from the result.
 ///
 /// # Returns
 ///
@@ -1533,8 +1533,9 @@ pub(crate) fn read_callee_before(view: &str, opener: char) -> Option<Cow<'_, str
     }
 }
 
-/// The most whitespace characters read between a callee's parts around a `.` (`it .skip(`); a formatter leaves a
-/// space or a line break there at most, so this is a safety bound on the scan, not a measurement.
+/// The most whitespace bytes read between a callee's parts around a `.` (`it .skip(`); a formatter leaves a
+/// space or a line break there at most (ASCII, so bytes and characters agree), so this is a safety bound on the
+/// scan, not a measurement.
 const CALLEE_DOT_GAP_MAX: usize = 8;
 
 /// Whether `c` can appear in a callee run: an identifier character or a `.`. O(1).

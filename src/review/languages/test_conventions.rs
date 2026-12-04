@@ -1689,8 +1689,8 @@ fn go_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
 }
 
 /// Java test units (REQ-T16 a): a method with one of [`JAVA_TEST_ANNOTATIONS`] in its header ([`java_header`]), or a class
-/// with such a method among its direct members (brace depth 1; a nested test class does not make
-/// its outer class a test). O(n).
+/// with such an annotation at its first brace level (JUnit allows these annotations only on methods, so this is a
+/// method among its direct members; a nested test class does not make its outer class a test). O(n).
 fn java_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
         UnitKind::Function | UnitKind::Method => {
@@ -2576,8 +2576,8 @@ fn rust_imports(view: &str) -> Vec<String> {
                 let opens_body = braces.at_or_after(idx).is_some_and(|b| b < end_abs);
                 let ends_with_semicolon = semicolons.at_or_after(idx).is_some_and(|s| s < end_abs);
                 if !opens_body && ends_with_semicolon {
-                    // `mod a ;` with a space before the `;` is not read; a `mod` names a file beside the
-                    // test, which is never a code file, so no pair is lost.
+                    // `mod a ;` (a space before `;`) and a second `mod` on the same line are not read; a
+                    // `mod` names a file beside the test, never a code file, so no pair is lost.
                     let line = view.get(idx..end_abs).unwrap_or("");
                     let declared = line
                         .get(RUST_MOD_KEYWORD.len()..)

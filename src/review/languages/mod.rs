@@ -266,13 +266,15 @@ pub trait LanguageExtractor {
     /// Each language has a table of assertion marks, stored as written, receiver included
     /// (`t.Error`, `self.assert`, `pytest.raises`). A mark is matched on the code-only view of the
     /// text, so a mark inside a comment or a string never counts, and only where the character
-    /// before it is neither an identifier character nor a `.`: `fmt.Errorf(` holds no `t.Error`
-    /// and `RECHECK(` no `CHECK`. A bare mark also ends at an identifier boundary (`CHECKSUM(`
+    /// before it is neither an identifier character nor a `.`, except a Go receiver, which may
+    /// follow a `.` (a `*testing.T` held in a field asserts with `h.t.Error(`; `st.Error(` still
+    /// holds no `t.Error`): `fmt.Errorf(` holds no `t.Error` and `RECHECK(` no `CHECK`. A bare mark also ends at an identifier boundary (`CHECKSUM(`
     /// holds no `CHECK`), and a mark's family forms (`CHECK_FALSE`, `t.Errorf`) match because the
     /// table or the family rule names them. A keyword mark such as Python's `assert` also needs a
     /// non-identifier character after it (`assertion = …` is no assertion). In Go the
     /// receiver `t` stands for the name of the `*testing.T` parameter read from the text's
-    /// signatures (`func TestA(tt *testing.T)` asserts with `tt.Error(`); a text with no such
+    /// signatures (`func TestA(tt *testing.T)` asserts with `tt.Error(`; every name of
+    /// `a, b *testing.T` is a receiver); a text with no such
     /// parameter falls back to `t`. In Java a JUnit assertion called through its class
     /// (`Assertions.assertEquals(`, `org.junit.Assert.assertTrue(`) counts too.
     ///

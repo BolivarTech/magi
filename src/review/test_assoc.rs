@@ -479,8 +479,9 @@ impl TestAssociation {
     ///
     /// `reserved` is borrowed for the call only: the result borrows `self` and `units`.
     ///
-    /// Complexity: O(Σ|tests_of(unit)| + t log t) for t ≤ units × [`MAX_TESTS_PER_UNIT`]; every
-    /// associated test is visited once and `reviewed_here` is asked once per visit.
+    /// Complexity: O(Σ|tests_of(unit)| + t log t) for t ≤ units × [`MAX_TESTS_PER_UNIT`]: each
+    /// (unit, test) association is visited once, so a test of several units is visited once per
+    /// unit, and `reviewed_here` is asked once per visit.
     pub(crate) fn select_for_batch<'s>(
         &'s self,
         units: &'s [UnitKey],
@@ -2096,7 +2097,9 @@ impl<'a> Search<'a> {
     }
 
     /// Whether `name` is common: more than [`MAX_CALLERS_PER_NAME`] units name it outside test
-    /// files and test units, its definitions and same-named units aside (D1). Each occurrence is
+    /// files and test units (infrastructure files such as `conftest.py`, `fixtures/` and
+    /// `support/` hold no tests, REQ-T01b, so their occurrences count), its definitions and
+    /// same-named units aside (D1). Each occurrence is
     /// counted in the narrowest unit around it, as `rag::callers_for` counts callers (a method, not
     /// its class). Every name is common when the index stopped recording occurrences
     /// ([`LexicalIndex::callers_complete`] is false): the callers past the cap are not counted, so

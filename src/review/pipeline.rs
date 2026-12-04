@@ -297,6 +297,8 @@ fn note_line(path: &str, label: &str, text: &str) -> Option<String> {
             MAX_NOTE_FIELD_BYTES,
         )
     };
+    // The path needs no `leaks_secret` check of its own: `display_path` redacts the whole path when
+    // `find_secret`, a strip view or `leaks_secret` flags it (secrets.rs `display_path`).
     Some(format!(
         "{}{NOTE_PATH_SEPARATOR}{}{NOTE_LABEL_SEPARATOR}{text}",
         field(&display_path(path)),

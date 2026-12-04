@@ -514,8 +514,8 @@ fn is_visibility_path(path: &str) -> bool {
 /// (`impl `), and the word may also be followed directly by a generic parameter list
 /// (`impl<T: Clone> Foo<T>`), which is passed over, or by the brace of an anonymous construct
 /// (`class{`), which is kept. The keyword may also be the whole line (`union`, its brace on the
-/// next line, Allman style); the rest is then empty and the construct is named `unnamed`
-/// ([`construct_name`]). `None` when `text` does not open with the keyword. O(n) in the text.
+/// next line, Allman style); the rest is then empty and the construct is named
+/// [`UNNAMED_CONSTRUCT`] ([`construct_name`]). `None` when `text` does not open with the keyword. O(n) in the text.
 pub(super) fn keyword_rest<'t>(text: &'t str, kw: &str) -> Option<&'t str> {
     if let Some(rest) = blank_keyword_rest(text, kw) {
         return Some(rest);
