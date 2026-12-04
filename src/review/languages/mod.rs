@@ -3457,6 +3457,39 @@ void a() {
     }
 
     #[test]
+    fn every_name_of_a_multi_name_testing_t_declaration_is_a_receiver() {
+        // Loop2 iter12 L1: `a, b *testing.T` registered only `b`; a test asserting through `a` read "no assertion".
+        let reg = LanguageRegistry::new();
+        let go = reg.get("pay_test.go").expect("known");
+        assert!(go.has_assertion(
+            "func TestPay(t *testing.T) {\n    check := func(a, b *testing.T) { a.Error(\"x\") }\n    check(t, t)\n}\n"
+        ));
+        assert!(go.is_skipped_test(
+            "func TestPay(t *testing.T) {\n    check := func(a, b *testing.T) { a.Skip() }\n    check(t, t)\n}\n"
+        ));
+        // A type before the list is no name: `T` of `testing.T` never becomes a receiver.
+        assert!(!go.has_assertion("func f(a *testing.T, b *testing.T) {\n    T.Error(\"x\")\n}\n"));
+    }
+
+    #[test]
+    fn a_long_multi_name_testing_t_declaration_is_read_in_linear_time() {
+        // Loop2 iter12 L1: the name list before one `*testing.T` is read back once, whatever its length.
+        let names = (0..200_000)
+            .map(|i| format!("v{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let text = format!(
+            "func TestA(t *testing.T) {{\n    var {names} *testing.T\n    t.Error(\"x\")\n}}\n"
+        );
+        let found = finishes_in_linear_time("go receiver list", move || {
+            let reg = LanguageRegistry::new();
+            let go = reg.get("pay_test.go").expect("known");
+            (go.has_assertion(&text), go.is_skipped_test(&text))
+        });
+        assert_eq!(found, (true, false));
+    }
+
+    #[test]
     fn many_unclosed_disabled_java_classes_are_scoped_in_linear_time() {
         // C2: 100 000 lines `@Disabled class A {` whose blocks never close (2 MB). Each class that followed braces
         // to the end of the file, and counted every annotation line above it, reread the rest: about 10^11
