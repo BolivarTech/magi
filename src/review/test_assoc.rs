@@ -633,7 +633,8 @@ impl TestAssociation {
 ///
 /// A run is a sequence of contiguous lines that open with one of [`MARK_LINE_OPENERS`] (on the
 /// code-only view, after leading spaces), crossing blank lines and lines that are only comment;
-/// any other line ends it. Computed once per file, O(F); each lookup is O(1).
+/// any other line, and a mark line that also opens a body ([`opens_body`]), ends it. Computed once
+/// per file, O(F); each lookup is O(1).
 struct MarkRuns {
     /// By line − 1, the first line of the run above it, or the line itself when there is none.
     first: Vec<u32>,
@@ -648,7 +649,9 @@ impl MarkRuns {
             let number = u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX);
             first.push(run.unwrap_or(number));
             let code = line.trim();
-            if MARK_LINE_OPENERS.iter().any(|o| code.starts_with(o)) {
+            // [Loop2 iter13 L1] A mark line that also opens a body (`#[ignore] #[test] fn a() { … }`) holds a whole
+            // definition: it is code, so it ends the run instead of lending its marks to the next test.
+            if MARK_LINE_OPENERS.iter().any(|o| code.starts_with(o)) && !opens_body(code) {
                 run.get_or_insert(number);
             } else if !code.is_empty() {
                 run = None;
@@ -686,6 +689,23 @@ impl MarkRuns {
         text.push_str(&unit.content);
         Cow::Owned(text)
     }
+}
+
+/// Whether a code-only mark line also opens a body: it holds a `{` outside every `(…)` and `[…]`,
+/// the rule `rust_header` and `java_header` use to end a header. Braces inside an attribute or
+/// annotation argument (`#[test_case(|x| { x })]`, `@ValueSource(ints = {1})`) do not count.
+/// O(bytes of `code`).
+fn opens_body(code: &str) -> bool {
+    let mut depth = 0usize;
+    for b in code.bytes() {
+        match b {
+            b'(' | b'[' => depth = depth.saturating_add(1),
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'{' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The named units of one side of a file, with [`narrowest_by_line`] over them.
