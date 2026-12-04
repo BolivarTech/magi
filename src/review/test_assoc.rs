@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! Association of changed code units with the tests that exercise them.
 //!
@@ -2529,6 +2529,71 @@ mod tests {
         );
         assert_eq!(a.state(&u[0]), UnitTestState::Tested);
         assert_eq!(a.tests_of(&u[0])[0].file, "checks/test_things.py");
+    }
+
+    #[test]
+    fn a_dollar_named_function_pairs_with_the_test_that_calls_it() {
+        // [Loop2 iter10 L2] The extractor names a unit `$helper`, but the call scan split `$helper(` into `helper`, so
+        // the test that calls it paired nothing and the unit read Untested (a false REQ-T14 line).
+        let (a, u) = associated(
+            &[
+                ("src/dom.js", "export function $helper(x) {\n  return x + 1;\n}\n"),
+                (
+                    "src/dom.test.js",
+                    "import { $helper } from './dom';\ntest('helper', () => {\n  expect($helper(1)).toBe(2);\n});\n",
+                ),
+            ],
+            &[("src/dom.js", "$helper", (1, 3)), ("src/dom.test.js", "", (1, 4))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert!(calls("x = $helper(1);", "$helper"));
+        assert!(!calls("x = $helper(1);", "helper"));
+    }
+
+    #[test]
+    fn a_dollar_named_function_is_found_by_reference() {
+        // [Loop2 iter10 L2] The lexical index records ASCII runs only (`$helper` as `helper`), so a lookup by the
+        // unit's own name found no place and a test outside the path convention left `$helper` Untested.
+        let (a, u) = associated(
+            &[
+                (
+                    "lib/dom.js",
+                    "export function $helper(x) {\n  return x + 1;\n}\n",
+                ),
+                (
+                    "checks/things.test.js",
+                    "test('helper', () => {\n  expect($helper(1)).toBe(2);\n});\n",
+                ),
+            ],
+            &[
+                ("lib/dom.js", "$helper", (1, 3)),
+                ("checks/things.test.js", "", (1, 3)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+        assert_eq!(a.tests_of(&u[0])[0].file, "checks/things.test.js");
+    }
+
+    #[test]
+    fn a_plain_function_does_not_pair_with_a_test_that_calls_only_its_dollar_namesake() {
+        // [Loop2 iter10 L2] The reverse: `$helper(` is no call of `helper`.
+        let (a, u) = associated(
+            &[
+                (
+                    "lib/dom.js",
+                    "export function helper(x) {\n  return x + 1;\n}\n",
+                ),
+                (
+                    "checks/things.test.js",
+                    "test('helper', () => {\n  expect($helper(1)).toBe(2);\n});\n",
+                ),
+            ],
+            &[
+                ("lib/dom.js", "helper", (1, 3)),
+                ("checks/things.test.js", "", (1, 3)),
+            ],
+        );
+        assert!(a.tests_of(&u[0]).is_empty());
     }
 
     #[test]
