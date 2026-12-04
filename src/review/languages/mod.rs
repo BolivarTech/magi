@@ -233,7 +233,8 @@ pub trait LanguageExtractor {
     /// `#[async_std::test]`, `#[rstest]`, `#[test_case]`). Python, in a test file only: a function or method
     /// named `test` or `test_*`.
     /// Go, in a `_test.go` file only: a top-level function (never a method) `Test` or `Test*` whose
-    /// next character is not lowercase. Java: a method carrying `@Test`.
+    /// next character is not lowercase. Java: a method carrying one of `JAVA_TEST_ANNOTATIONS` (`@Test`,
+    /// `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`).
     /// JavaScript and TypeScript, in a test file only: an `it`, `test` or `describe` call, their skip forms (`it.skip`,
     /// `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`) and their parameterized forms
     /// (`it.each(…)(…)`, `test.each(…)(…)`, `describe.each(…)(…)`, or with a tagged-template table,
