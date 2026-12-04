@@ -200,12 +200,14 @@ const MAX_TURBOFISH_BYTES: usize = 256;
 const MAX_TURBOFISH_BRACKET_DEPTH: u32 = u64::BITS;
 
 /// Characters a list of type arguments never holds outside brackets: the scan stops at the first
-/// one (a statement end, a stray closer, a call's own `(` or a line break). Inside an array type
-/// (`[u8; 4]`) or a const block (`{ N + 1 }`) only [`TURBOFISH_NESTED_STOPS`] apply.
-const TURBOFISH_STOPS: [char; 5] = [';', '}', ']', '(', '\n'];
+/// one (a statement end, a stray closer or a call's own `(`). Inside an array type (`[u8; 4]`) or a
+/// const block (`{ N + 1 }`) only [`TURBOFISH_NESTED_STOPS`] apply. A line break is no stop:
+/// rustfmt breaks a long turbofish over lines (`parse::<\n    u32,\n>()`), and
+/// [`MAX_TURBOFISH_BYTES`] bounds the scan across lines as on one.
+const TURBOFISH_STOPS: [char; 4] = [';', '}', ']', '('];
 
-/// Characters that stop the scan even inside brackets: a call's own `(` and a line break.
-const TURBOFISH_NESTED_STOPS: [char; 2] = ['(', '\n'];
+/// Characters that stop the scan even inside brackets: a call's own `(`.
+const TURBOFISH_NESTED_STOPS: [char; 1] = ['('];
 
 /// The prefix of a relative import, resolved against the test's folder only.
 const RELATIVE_CURRENT: &str = "./";
@@ -905,7 +907,8 @@ fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
 ///
 /// A call is a whole identifier (a maximal run of alphanumeric characters, `_` and `$`, so `.name(`
 /// counts and `$name(` is a call of `$name`, not of `name`) immediately followed by `(`, or by a turbofish and then `(` (`name::<T>(`, the
-/// turbofish scanned at most [`MAX_TURBOFISH_BYTES`]). Declared limits: a Java explicit type
+/// turbofish scanned at most [`MAX_TURBOFISH_BYTES`], line breaks included, over the rest of the
+/// range `from..to`, so a turbofish rustfmt broke over lines is still a call). Declared limits: a Java explicit type
 /// argument (`Pay.<T>pay(`), a generic call written with angle brackets (`pay<T>(`, TypeScript or
 /// Java), a space before `(`, and a turbofish holding `(` (`parse::<fn(u32)>(`) are not read as
 /// calls. Computed once per test unit per review: O(n + k·log k) for n bytes and k distinct calls.
