@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! Construct detection for [`BraceFamilyExtractor`]: the line-by-line passes that find
 //! functions, types and declaration groups, their member passes, and the attribute and
@@ -40,6 +40,56 @@ fn holds_function_expression(text: &str) -> bool {
             .map(after_type_parameters)
             .is_some_and(|after| after.trim_start().starts_with('('))
     })
+}
+
+/// The byte offset just past the `)` that closes the `(` opening `text`, or `None` when `text` does not open with
+/// `(` or the list does not close. Only parentheses are counted: `text` is a code-only view, so none sits in a
+/// string or a comment. O(n) in the text.
+fn after_closing_parenthesis(text: &str) -> Option<usize> {
+    if !text.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth = depth.saturating_add(1),
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(at.saturating_add(1));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The argument lists of the call that opens `text` (which starts at the call's `(`), with the calls chained right
+/// after it: `.name(…)`, `?.name(…)` or `(…)`, blanks allowed around the `.` and before the `(`. Read through the
+/// last chained call, so `foo(a).then(r => r)` keeps its arrow and `foo(a) + (b => b)` leaves its arrow out
+/// ([`BraceFamilyExtractor::one_line_call_name`]). An argument list that does not close yields all of `text`, as
+/// before. O(n) in the text: each step moves past the list it reads.
+fn call_arguments(text: &str) -> &str {
+    let Some(mut end) = after_closing_parenthesis(text) else {
+        return text;
+    };
+    loop {
+        let rest = text.get(end..).unwrap_or("");
+        let after = rest.trim_start();
+        let next = match after.strip_prefix("?.").or_else(|| after.strip_prefix('.')) {
+            Some(member) => member
+                .trim_start()
+                .trim_start_matches(is_js_word_char)
+                .trim_start(),
+            None => after,
+        };
+        let open = text.len().saturating_sub(next.len());
+        match after_closing_parenthesis(next) {
+            Some(close) => end = open.saturating_add(close),
+            None => return text.get(..end).unwrap_or(text),
+        }
+    }
 }
 
 /// The most characters of a TypeScript type parameter list read after a function's name (`<T extends Foo>`). A
@@ -969,7 +1019,9 @@ impl BraceFamilyExtractor {
     /// `if (x) { … }` is no call) and its `(`, on a line at brace depth 0 whose own braces,
     /// parentheses and brackets balance (a balanced line inside another call's open argument list
     /// also passes), and whose arguments hold a function in code: an arrow `=>` (block or
-    /// expression body) or a `function` expression ([`holds_function_expression`]). An object
+    /// expression body) or a `function` expression ([`holds_function_expression`]). The arguments
+    /// are the call's own balanced list and those of calls chained right after it
+    /// ([`call_arguments`]: `foo(a).then(r => r);` is a unit, `foo(a) + (b => b);` is none). An object
     /// literal (`foo({ a: 1 });`), also one with a `function` key, holds none, so it stays what it
     /// was. The trailing `;` is optional. A comment between the callee and its `(`, `=>` inside
     /// a regex literal, and `=>` inside a template literal's `${…}` (which makes the line a unit)
@@ -1029,7 +1081,8 @@ impl BraceFamilyExtractor {
             return None;
         }
         let view = code_only_view(self.lexical_rules.clone(), line);
-        let arguments = view.get(view.find('(')?..)?;
+        // MAGI FIX (Loop2 iter10 L1): the rest of the line was read, so `foo(a) + (b => b);` was a unit.
+        let arguments = call_arguments(view.get(view.find('(')?..)?);
         if !(arguments.contains("=>") || holds_function_expression(arguments)) {
             return None;
         }
