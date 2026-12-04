@@ -2237,7 +2237,8 @@ fn java_separator_ends(line: &str) -> Vec<usize> {
 /// opens an annotation; while its parentheses stay open the following lines are its arguments and keep the run
 /// (`@Disabled(\n  "reason")`), for at most [`MAX_PYTESTMARK_VALUE_LINES`] lines, so an unclosed `(` never swallows the
 /// file. A run line holding one of [`JAVA_MEMBER_ENDS`] outside parentheses is an annotated declaration on its own
-/// line (`@Disabled void old() {}`): it ends the run, and the line after it starts with none. One pass, so a long
+/// line (`@Disabled void old() {}`): it ends the run, and the line after it starts with none. A blank line, or a
+/// comment-only one (blank in the code-only view), keeps an open run and counts in it. One pass, so a long
 /// run of annotation lines is never recounted per declaration. O(F·k) for the k marks.
 fn annotation_runs(lines: &[(usize, &str)]) -> Vec<(usize, bool)> {
     let mut runs = Vec::with_capacity(lines.len());
@@ -2276,6 +2277,10 @@ fn annotation_runs(lines: &[(usize, &str)]) -> Vec<(usize, bool)> {
                 run.0.saturating_add(1),
                 run.1 || has_any_mark(line, JAVA_SKIP_MARKS, true),
             );
+        } else if run.0 > 0 && line.trim().is_empty() {
+            // A blank line, or a comment-only one (blank in the code-only view), inside a run keeps it, as Python's
+            // decorators do: `@Disabled`, an empty line, then `class PayTest {` is still a disabled class.
+            run = (run.0.saturating_add(1), run.1);
         } else {
             depth = 0;
             open_lines = 0;
