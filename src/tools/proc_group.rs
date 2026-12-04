@@ -618,6 +618,18 @@ open(os.path.join(d, 'exfil.marker'), 'w').write(','.join(found))\n";
 mod tests {
     use super::test_support::measure_cold_start_ms;
 
+    #[test]
+    fn the_git_location_variables_never_reach_the_tool_children() {
+        // Loop2 iter12 L2: XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL are forwarded to the review's own git calls only;
+        // the `bash` tool's children keep the allowlist without them.
+        for name in ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"] {
+            assert!(!super::is_allowed_env_name(name), "{name}");
+            assert!(!super::TOOL_ENV_ALLOWLIST
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(name)));
+        }
+    }
+
     /// The cold-start probe must measure the SAME launch path the worker pays for.
     ///
     /// It did not, and that is what put this module's timeout test in CI's failure column

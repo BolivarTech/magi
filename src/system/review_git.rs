@@ -199,6 +199,23 @@ const QUERY_NO_MATCH_EXIT: i32 = 1;
 /// Size of each read while draining stderr.
 const DRAIN_CHUNK_BYTES: usize = 8 * 1024;
 
+/// The operator's variables that locate git's global configuration and its default excludes file
+/// (`$XDG_CONFIG_HOME/git/ignore`). Paths, never secrets. The review's git children start from a
+/// cleared environment ([`tool_child_env`]), which does not carry them: without them a global
+/// `core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore` is silently skipped, and a candidate test
+/// file the operator ignores globally would be read (REQ-T15 b). Forwarded to the review's git
+/// only, never to the `bash` tool's children.
+const OPERATOR_GIT_LOCATION_ENV: &[&str] = &["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"];
+
+/// Each name of [`OPERATOR_GIT_LOCATION_ENV`] that `lookup` answers, with its value, in the
+/// list's order. O(1): the list has two names.
+fn operator_git_location_env(
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(&'static str, OsString)> {
+    let _ = (lookup, OPERATOR_GIT_LOCATION_ENV);
+    Vec::new()
+}
+
 /// git runner with the reviewed repository's config and the caller's environment neutralized.
 ///
 /// # Examples
@@ -216,6 +233,8 @@ pub(crate) struct ScrubbedGit {
     filters: Mutex<Option<Vec<String>>>,
     /// The git executable, resolved once ([`resolve_git`]).
     program: std::sync::OnceLock<Option<PathBuf>>,
+    /// The operator's git location variables, read once ([`operator_git_location_env`]).
+    operator_env: Vec<(&'static str, OsString)>,
     /// Extra variables for every git child, so a test can point git at an operator config.
     #[cfg(test)]
     test_env: Vec<(String, String)>,
@@ -309,8 +328,19 @@ impl ScrubbedGit {
             output_cap: MAX_GIT_OUTPUT_BYTES,
             filters: Mutex::new(None),
             program: std::sync::OnceLock::new(),
+            operator_env: operator_git_location_env(|name| std::env::var_os(name)),
             #[cfg(test)]
             test_env: Vec::new(),
+        }
+    }
+
+    /// A runner whose operator git location variables come from `lookup` instead of the process
+    /// environment, so a test never mutates the environment other tests share.
+    #[cfg(test)]
+    fn with_operator_lookup(workdir: PathBuf, lookup: impl Fn(&str) -> Option<OsString>) -> Self {
+        Self {
+            operator_env: operator_git_location_env(lookup),
+            ..Self::new(workdir)
         }
     }
 
@@ -414,6 +444,7 @@ impl ScrubbedGit {
             .args(self.argv(args))
             .env_clear()
             .envs(tool_child_env())
+            .envs(self.operator_env.iter().map(|(name, value)| (*name, value)))
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_LITERAL_PATHSPECS", "1")
             // MAGI FIX (S6 loop 36): `$GIT_DIR/info/grafts` is repository data that
@@ -1003,6 +1034,58 @@ mod tests {
             ])
             .into_iter()
             .collect();
+            assert_eq!(ignored, expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn the_operators_git_location_variables_reach_the_review_git() {
+        // Loop2 iter12 L2: env_clear dropped XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL, so global excludes kept there
+        // were skipped and a globally ignored candidate was read.
+        let env = operator_git_location_env(|n| Some(OsString::from(format!("/x/{n}"))));
+        let names: Vec<&str> = env.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"]);
+        assert_eq!(
+            env.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(),
+            [
+                OsString::from("/x/XDG_CONFIG_HOME"),
+                OsString::from("/x/GIT_CONFIG_GLOBAL")
+            ]
+        );
+        assert!(operator_git_location_env(|_| None).is_empty());
+    }
+
+    #[test]
+    fn a_candidate_ignored_by_the_xdg_global_excludes_is_ignored() {
+        // Loop2 iter12 L2, end to end with real git: the operator's XDG_CONFIG_HOME reaches the check-ignore call.
+        // The lookup is injected (the process environment other tests share is never changed); the empty global
+        // config and GIT_CONFIG_NOSYSTEM keep a developer's own `core.excludesFile` from replacing the XDG default.
+        let d = repo();
+        std::fs::create_dir_all(d.path().join("tests")).expect("dir");
+        std::fs::write(d.path().join("tests/test_api_secrets.py"), "x = 1\n").expect("write");
+        let xdg = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(xdg.path().join("git")).expect("dir");
+        std::fs::write(xdg.path().join("git/ignore"), "tests/test_*_secrets.py\n").expect("write");
+        let global = xdg.path().join("empty-global-gitconfig");
+        std::fs::write(&global, "").expect("write");
+        let xdg_home = xdg.path().as_os_str().to_os_string();
+        let global_path = global.as_os_str().to_os_string();
+        let g = ScrubbedGit {
+            test_env: vec![("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string())],
+            ..ScrubbedGit::with_operator_lookup(d.path().to_path_buf(), move |n| match n {
+                "XDG_CONFIG_HOME" => Some(xdg_home.clone()),
+                "GIT_CONFIG_GLOBAL" => Some(global_path.clone()),
+                _ => None,
+            })
+        };
+        let asked = candidates(&["tests/test_api_secrets.py", "tests/test_api.py"]);
+        for input in [ReviewInput::Uncommitted, ReviewInput::Directory(".".into())] {
+            let ignored = magi_rs::review::filter::ignored_candidates(&input, &asked, d.path(), &g)
+                .expect("answer");
+            let expected: std::collections::HashSet<String> =
+                candidates(&["tests/test_api_secrets.py"])
+                    .into_iter()
+                    .collect();
             assert_eq!(ignored, expected, "{input:?}");
         }
     }
