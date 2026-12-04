@@ -6717,6 +6717,65 @@ mod tests {
     }
 
     #[test]
+    fn a_test_in_a_hunks_context_lines_only_is_not_changed() {
+        // [Loop2 iter15 L1] The header range holds git's context lines; a test they reach was counted as changed
+        // and "reviewed here", though no item brings its text (REQ-T16c 2).
+        let test = "#[test]\nfn p() { a::parse(); assert!(true); }\n#[test]\nfn q() { a::parse(); assert!(true); }\n";
+        let src = MapSource::new(
+            &[("src/a.rs", "pub fn parse() {}\n"), ("tests/a.rs", test)],
+            &[],
+        );
+        let reg = LanguageRegistry::new();
+        // Line 2 changes; lines 3-4 (all of `q`) are context in the same hunk.
+        let diff = concat!(
+            "diff --git a/tests/a.rs b/tests/a.rs\n--- a/tests/a.rs\n+++ b/tests/a.rs\n@@ -1,4 +1,4 @@\n",
+            " #[test]\n-fn p() {}\n+fn p() { a::parse(); assert!(true); }\n #[test]\n",
+            " fn q() { a::parse(); assert!(true); }\n"
+        );
+        let files = vec![
+            ReviewFile {
+                path: "src/a.rs".into(),
+                diff: None,
+            },
+            ReviewFile {
+                path: "tests/a.rs".into(),
+                diff: Some(diff.into()),
+            },
+        ];
+        let index = LexicalIndex::build_with_old(
+            &[
+                ("src/a.rs".into(), "pub fn parse() {}\n".into()),
+                ("tests/a.rs".into(), test.into()),
+            ],
+            &[],
+            &reg,
+        );
+        let unit = UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let a = TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &src,
+            &reg,
+            &|_| true,
+        );
+        let changed: Vec<(&str, bool)> = a
+            .tests_of(&unit)
+            .iter()
+            .map(|t| (t.label.as_str(), t.changed))
+            .collect();
+        assert_eq!(
+            changed,
+            vec![("p", true), ("q", false)],
+            "context lines change nothing"
+        );
+    }
+
+    #[test]
     fn a_unittest_camel_case_method_pairs_its_unit() {
         // [Loop2 iter15 L3 b] unittest collects `testPay`; a `def test_`-only rule left the file with no test and
         // put "No test associated" on `pay`.

@@ -7004,6 +7004,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_test_reached_only_by_hunk_context_lines_is_sent_whole_as_context() {
+        // [Loop2 iter15 L1] `p` changes; `q`, right below it, is reached only by git's context lines. It was counted
+        // as reviewed in the batch, so its text never came, while the judging instruction did. Now it is an
+        // unchanged associated test: reserved and sent whole under a `test` frame.
+        let v1 = "pub fn parse() -> u32 {\n    1\n}\n";
+        let v2 = v1.replace("    1\n", "    2\n");
+        let t1 = concat!(
+            "use demo::a::parse;\n\n#[test]\nfn p() {\n    assert_eq!(parse(), 0);\n}\n",
+            "#[test]\nfn q() {\n    assert_eq!(parse(), 2);\n}\n"
+        );
+        let t2 = t1.replace("parse(), 0)", "parse(), 1)");
+        let (_t, ws) = two_commits(
+            &[("src/a.rs", v1), ("tests/a.rs", t1)],
+            &[("src/a.rs", Some(&v2)), ("tests/a.rs", Some(&t2))],
+        );
+        let (_, prompts) = review_recording(&ws, ReviewInput::Commit(None), pool()).await;
+        assert_eq!(prompts.len(), 1, "fixture: one batch");
+        let prompt = &prompts[0];
+        assert!(prompt.contains(JUDGE), "fixture: the unit is judged");
+        let frame = prompt
+            .find("<<<context kind=test file=tests/a.rs")
+            .and_then(|at| prompt.get(at..))
+            .and_then(|rest| rest.split("<<<end context>>>").next())
+            .unwrap_or("");
+        assert!(
+            frame.contains("fn q()"),
+            "q arrives whole as test context: {prompt}"
+        );
+        assert!(frame.contains("assert_eq!(parse(), 2)"), "{frame}");
+    }
+
+    #[tokio::test]
     async fn a_method_of_a_java_class_gets_its_unchanged_test_as_context() {
         // [T5 review C1] Every Java method lives in a class: the class is the changed unit.
         let v1 = "public class Foo {\n    public int parse() {\n        return 1;\n    }\n}\n";
