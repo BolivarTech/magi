@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! Language-aware semantic extraction for source code.
 //!
@@ -2051,6 +2051,36 @@ mod tests {
             "run(() => { return function (a) { return a; }; });\n",
         ] {
             assert!(names(src).contains(&"run".to_string()), "a unit: {src}");
+        }
+    }
+
+    #[test]
+    fn an_arrow_outside_the_call_is_no_function_body_of_a_one_line_call() {
+        // [Loop2 iter10 L1] U19 asks for the function in the call's arguments; an arrow or a `function` expression
+        // after the call (`foo(a) + (b => b);`) made the line a unit `foo`. A call chained right after it still counts.
+        let reg = LanguageRegistry::new();
+        let ex = reg.get("bar.test.ts").expect("known");
+        let names = |src: &str| -> Vec<String> {
+            ex.extract_units(src, "bar.test.ts", ChangedLines::All)
+                .into_iter()
+                .map(|u| u.name)
+                .collect()
+        };
+        for src in [
+            "foo(a) + (b => b);\n",
+            "foo(a) ? bar : (x => x);\n",
+            "foo(a), (function () { go(); });\n",
+        ] {
+            assert!(!names(src).contains(&"foo".to_string()), "no unit: {src}");
+        }
+        for src in [
+            "foo('/', (r) => { go(); });\n",
+            "foo(a).then(r => r);\n",
+            "foo(a)?.then(r => r);\n",
+            "foo(a)(b => b);\n",
+            "foo(a).then(r => r).catch(e => e);\n",
+        ] {
+            assert!(names(src).contains(&"foo".to_string()), "a unit: {src}");
         }
     }
 
