@@ -7177,6 +7177,40 @@ mod tests {
         assert!(!prompts[0].contains(NO_TEST));
     }
 
+    #[tokio::test]
+    async fn an_untracked_file_in_an_uncommitted_review_carries_no_note() {
+        // [Loop2 iter15 L6] D7: the notes go to units with hunks in the diff modes. An untracked file in
+        // `--uncommitted` has no diff and is reviewed whole, so its unit took "No test associated" like a hunk's.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical");
+        std::fs::create_dir_all(ws.join("src")).expect("dir");
+        std::fs::write(ws.join("src/app.py"), APP_V1).expect("write");
+        git_in(&ws, &["init", "-q"]);
+        git_in(&ws, &["add", "-A"]);
+        git_in(&ws, &["commit", "-q", "-m", "v1"]);
+        std::fs::write(ws.join("src/app.py"), APP_V2).expect("write");
+        std::fs::write(ws.join("src/new.py"), "def fresh():\n    return 1\n").expect("write");
+        let (run, prompts) = review_recording(&ws, ReviewInput::Uncommitted, pool()).await;
+        run.expect("the review runs");
+        let lines: Vec<&str> = prompts.iter().flat_map(|p| p.lines()).collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("src/app.py") && l.ends_with(NO_TEST)),
+            "fixture: the unit with a hunk gets its line"
+        );
+        assert!(
+            prompts.iter().any(|p| p.contains("def fresh")),
+            "fixture: the untracked file is reviewed"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("src/new.py") && l.ends_with(NO_TEST)),
+            "a unit without a hunk carries no note"
+        );
+    }
+
     /// Reviews `input` over a repository whose `src/app.py` changed and whose conventional test path
     /// `tests/test_app.py` exists in the working tree, untracked and excluded by `.gitignore`, and
     /// checks that the test never reaches the trio or the report and leaves the unit Undetermined.
