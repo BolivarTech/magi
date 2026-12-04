@@ -5242,7 +5242,8 @@ mod tests {
     #[test]
     fn thousands_of_unclosed_turbofish_finish_and_do_not_associate() {
         // Security: an adversarial test body with thousands of `parse::<` never closed. Unbounded, each
-        // occurrence scanned to the end of the unit (quadratic); bounded, it ends at its line.
+        // occurrence scanned to the end of the unit (quadratic); bounded by bytes (Loop2 iter11 L4), each
+        // stops after the byte limit, across lines too.
         let body: String = "    let _ = parse::<\n".repeat(5_000);
         let test = format!("#[test]\nfn t() {{\n{body}    assert!(true);\n}}\n");
         let (a, u) = associated(
@@ -5398,9 +5399,12 @@ mod tests {
         // The test pairs with the deleted file's old-side unit by base name: the unit is Tested (never a
         // false "no test") and the changed test is anchored to it, so the planner can group them.
         let test = "#[test]\nfn g() { a::gone(); assert!(true); }\n";
+        // [Loop2 iter13 D3] The old side of tests/a.rs holds its pre-edit text, as the diff says, so a
+        // read of the wrong side finds no call and leaves the unit Untested.
+        let old_test = "#[test]\nx\n";
         let src = MapSource::new(
             &[("tests/a.rs", test)],
-            &[("src/a.rs", "pub fn gone() {}\n"), ("tests/a.rs", test)],
+            &[("src/a.rs", "pub fn gone() {}\n"), ("tests/a.rs", old_test)],
         );
         let reg = LanguageRegistry::new();
         let files = vec![
@@ -5419,7 +5423,7 @@ mod tests {
             &[("tests/a.rs".into(), test.into())],
             &[
                 ("src/a.rs".into(), "pub fn gone() {}\n".into()),
-                ("tests/a.rs".into(), test.into()),
+                ("tests/a.rs".into(), old_test.into()),
             ],
             &reg,
         );
