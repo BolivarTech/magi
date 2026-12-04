@@ -321,16 +321,15 @@ const PYTHON_STDLIB_MODULES: &[&str] = &[
     "zoneinfo",
 ];
 
-/// Rust assertion marks (REQ-T16 b, an open list of families): the standard library's `assert!`, `assert_eq!`,
-/// `assert_ne!` and their `debug_` forms; the `#[should_panic]` attribute is [`RUST_SHOULD_PANIC_MARK`].
-const RUST_ASSERTION_MARKS: &[&str] = &[
-    "assert!",
-    "assert_eq!",
-    "assert_ne!",
-    "debug_assert!",
-    "debug_assert_eq!",
-    "debug_assert_ne!",
-];
+/// The prefixes of a Rust assertion macro's name (REQ-T16 b, a family rule): a macro invocation (`name!(`, `name![`,
+/// `name!{`) whose last `::` segment starts with one of them is an assertion, so the standard `assert!`, `assert_eq!`,
+/// `assert_ne!` and `debug_` forms count, and so do `assert_matches!`, `insta::assert_snapshot!` and proptest's
+/// `prop_assert_eq!` ([`rust_has_assertion`]). A function named like one (`my_assert(`) or a variable (`assertion`)
+/// is not a macro and does not count. The `#[should_panic]` attribute is [`RUST_SHOULD_PANIC_MARK`].
+const RUST_ASSERTION_MACRO_PREFIXES: &[&str] = &["assert", "debug_assert", "prop_assert"];
+
+/// The characters that open a Rust macro invocation's arguments after its `!` ([`RUST_ASSERTION_MACRO_PREFIXES`]).
+const RUST_MACRO_OPENERS: [char; 3] = ['(', '[', '{'];
 
 /// The Rust `#[should_panic]` attribute (REQ-T16 b): an assertion only as a whole attribute, so the next
 /// non-whitespace character after it must be one of [`RUST_ATTRIBUTE_ENDS`] (`#[should_panic_on_ci]` is another
@@ -520,23 +519,18 @@ const PYTHON_TEST_DIRS: &[&str] = &[PYTHON_TEST_DIR];
 /// subdirectory.
 const PYTHON_CANDIDATE_TEST_DIRS: &[&str] = &[PYTHON_TEST_DIR, "tests/unit"];
 
-/// The exact name of a pytest test function (REQ-T16 a), besides the [`PYTHON_TEST_FUNCTION_PREFIX`] names. The
-/// contract names `def test_*`; `def test()` is accepted too, deliberately, because pytest's default
-/// `python_functions = "test"` collects it as a test.
-const PYTHON_TEST_FUNCTION_NAME: &str = "test";
-
-/// The prefix of a pytest / unittest test function or method name (REQ-T16 a): `def test_*`.
-const PYTHON_TEST_FUNCTION_PREFIX: &str = "test_";
+/// The start of a pytest / unittest test function or method name (REQ-T16 a): the contract names `def test_*`;
+/// `test` alone and `test` followed by an uppercase letter or a digit (`testPay`, `test1`) count too, because
+/// pytest's default `python_functions = "test"` and unittest's `testMethodPrefix` are prefixes. A lowercase
+/// continuation (`testing_helper`) is read as a helper ([`is_python_test_name`]).
+const PYTHON_TEST_NAME_PREFIX: &str = "test";
 
 /// The prefix of a pytest test class name (REQ-T16 a): `class Test*`.
 const PYTHON_TEST_CLASS_PREFIX: &str = "Test";
 
-/// The mark of a test method inside a Python class (REQ-T16 a): a class is a test container only when it holds one.
-const PYTHON_TEST_METHOD_MARK: &str = "def test_";
-
-/// The mark of a test method named exactly [`PYTHON_TEST_FUNCTION_NAME`] (REQ-T16 a), the form
-/// [`python_is_test_unit`] already accepts: `def test(`.
-const PYTHON_EXACT_TEST_METHOD_MARK: &str = "def test(";
+/// The keyword of a Python function or method definition, with its space: a class is a test container only when
+/// a direct member `def` carries a test name ([`python_has_direct_test_method`]).
+const PYTHON_DEF_KEYWORD: &str = "def ";
 
 /// Python files under a test directory that hold no tests (REQ-T01b): pytest's `conftest.py` and a package's
 /// `__init__.py`.
@@ -1477,11 +1471,29 @@ fn mark_matches(view: &str, mark: &str, needs_word_after: bool) -> bool {
     })
 }
 
-/// Rust assertions (REQ-T16 b): a [`RUST_ASSERTION_MARKS`] macro, or [`RUST_SHOULD_PANIC_MARK`] followed by one of
-/// [`RUST_ATTRIBUTE_ENDS`] ([`mark_then`]). O(n·k) for the k marks.
+/// Rust assertions (REQ-T16 b): a macro invocation whose name (the identifier right before its `!`, so the last `::`
+/// segment of a path) starts with one of [`RUST_ASSERTION_MACRO_PREFIXES`] and whose `!` is followed by one of
+/// [`RUST_MACRO_OPENERS`], or [`RUST_SHOULD_PANIC_MARK`] followed by one of [`RUST_ATTRIBUTE_ENDS`] ([`mark_then`]).
+/// O(n): each `!` reads back over one identifier.
 fn rust_has_assertion(view: &str) -> bool {
-    has_any_mark(view, RUST_ASSERTION_MARKS, false)
-        || mark_then(view, RUST_SHOULD_PANIC_MARK, &RUST_ATTRIBUTE_ENDS)
+    view.match_indices('!').any(|(bang, _)| {
+        let opens = view
+            .get(bang.saturating_add(1)..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|c| RUST_MACRO_OPENERS.contains(&c));
+        let before = view.get(..bang).unwrap_or("");
+        let name_start = before
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| is_ident_char(c))
+            .last()
+            .map_or(before.len(), |(i, _)| i);
+        let name = before.get(name_start..).unwrap_or("");
+        opens
+            && RUST_ASSERTION_MACRO_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+    }) || mark_then(view, RUST_SHOULD_PANIC_MARK, &RUST_ATTRIBUTE_ENDS)
 }
 
 /// Whether `mark` occurs in `view` at the left boundary of [`mark_matches`] with, after optional whitespace, one
@@ -1541,16 +1553,23 @@ fn rust_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     }
 }
 
-/// Python test units (REQ-T16 a): a function or method named [`PYTHON_TEST_FUNCTION_NAME`] or starting with
-/// [`PYTHON_TEST_FUNCTION_PREFIX`], or a class starting with [`PYTHON_TEST_CLASS_PREFIX`] that holds a
-/// [`PYTHON_TEST_METHOD_MARK`] method. Counts only in a test file, as pytest collects; the caller
-/// (`TestLanguage::is_test_unit`) checks the file's role. O(n).
+/// Whether `name` is a Python test name ([`PYTHON_TEST_NAME_PREFIX`]): `test` alone, or followed by `_`, an
+/// uppercase letter or a digit. O(1).
+fn is_python_test_name(name: &str) -> bool {
+    name.strip_prefix(PYTHON_TEST_NAME_PREFIX)
+        .is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|c| c == '_' || c.is_uppercase() || c.is_ascii_digit())
+        })
+}
+
+/// Python test units (REQ-T16 a): a function or method with a test name ([`is_python_test_name`]), or a class
+/// starting with [`PYTHON_TEST_CLASS_PREFIX`] that holds a test method among its direct members. Counts only in a
+/// test file, as pytest collects; the caller (`TestLanguage::is_test_unit`) checks the file's role. O(n).
 fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     match unit.kind {
-        UnitKind::Function | UnitKind::Method => {
-            unit.name == PYTHON_TEST_FUNCTION_NAME
-                || unit.name.starts_with(PYTHON_TEST_FUNCTION_PREFIX)
-        }
+        UnitKind::Function | UnitKind::Method => is_python_test_name(&unit.name),
         UnitKind::Class => {
             unit.name.starts_with(PYTHON_TEST_CLASS_PREFIX) && python_has_direct_test_method(view)
         }
@@ -1558,9 +1577,9 @@ fn python_is_test_unit(view: &str, unit: &SemanticUnit) -> bool {
     }
 }
 
-/// Whether the Python class opening `view` has a [`PYTHON_TEST_METHOD_MARK`] or [`PYTHON_EXACT_TEST_METHOD_MARK`]
-/// method among its direct members: a
-/// `def test_` (or `async def test_`) at the indentation of the class body's first line, so one nested in another
+/// Whether the Python class opening `view` has a test method ([`is_python_test_name`]) among its direct members: a
+/// `def test_…` (or `async def`, `def testPay`, `def test`) at the indentation of the class body's first line, so one
+/// nested in another
 /// method's body does not count. A `class Test*` among the direct members is read the same way, to
 /// [`MAX_NESTED_TEST_CLASS_DEPTH`] levels, as pytest collects it; a nested class of another name is not read. The
 /// header of each class, wrapped or not, is skipped ([`python_class_header_end`]). Reading stops at the first line
@@ -1592,9 +1611,9 @@ fn python_has_direct_test_method(view: &str) -> bool {
         }
         let text = line.trim_start();
         let def = text.strip_prefix(PYTHON_ASYNC_KEYWORD).unwrap_or(text);
-        if def.starts_with(PYTHON_TEST_METHOD_MARK)
-            || def.starts_with(PYTHON_EXACT_TEST_METHOD_MARK)
-        {
+        if def.strip_prefix(PYTHON_DEF_KEYWORD).is_some_and(|rest| {
+            is_python_test_name(rest.split(|c: char| !is_ident_char(c)).next().unwrap_or(""))
+        }) {
             return true;
         }
         if scopes.len() < MAX_NESTED_TEST_CLASS_DEPTH
