@@ -231,15 +231,16 @@ const NOTES_RESERVE_TOKENS: usize = (NOTES_OPEN.len()
 fn capped_note_lines(per_unit: Vec<Vec<String>>) -> Vec<String> {
     let mut out = Vec::new();
     let mut units = per_unit.into_iter().filter(|lines| !lines.is_empty());
-    let mut left: usize = 0;
+    let mut stopped = false;
     for lines in units.by_ref() {
         if out.len().saturating_add(lines.len()) > MAX_NOTES_PER_BATCH {
-            left = 1;
+            stopped = true;
             break;
         }
         out.extend(lines);
     }
-    let left = left.saturating_add(units.count());
+    // The unit that did not fit, when the loop stopped on one, and every unit after it.
+    let left = usize::from(stopped).saturating_add(units.count());
     if left > 0 {
         out.push(NOTES_LEFT_OUT_SUMMARY.replace("{k}", &left.to_string()));
     }
