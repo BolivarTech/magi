@@ -1825,9 +1825,10 @@ fn go_has_receiver_mark(view: &str, methods: &[&str]) -> bool {
 }
 
 /// The Go identifier that ends at byte `dot` of `view` (Unicode letters and digits and `_`, read back as in
-/// [`go_receivers`]), when the character before it is a left boundary: neither an identifier character nor a `.`
-/// ([`before_boundary`]). `None` for an empty identifier or a refused boundary. O(m) for the m bytes of the
-/// identifier.
+/// [`go_receivers`]), when the character before it is not an identifier character ([`is_ident_char`]). A `.` is
+/// accepted there, unlike [`before_boundary`]: a `*testing.T` held in a field is called as `h.t.Error(`, and the
+/// receiver is still the whole name `t` (`st.Error(` reads `st`, never `t`). `None` for an empty identifier or a
+/// refused boundary. O(m) for the m bytes of the identifier.
 fn go_receiver_before(view: &str, dot: usize) -> Option<&str> {
     let before = view.get(..dot)?;
     let start = before
@@ -1836,7 +1837,11 @@ fn go_receiver_before(view: &str, dot: usize) -> Option<&str> {
         .take_while(|&(_, c)| c.is_alphanumeric() || c == '_')
         .last()
         .map(|(i, _)| i)?;
-    if !before_boundary(view, start) {
+    let free = before
+        .get(..start)
+        .and_then(|s| s.chars().next_back())
+        .is_none_or(|c| !is_ident_char(c));
+    if !free {
         return None;
     }
     before.get(start..)
