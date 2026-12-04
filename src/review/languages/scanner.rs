@@ -482,9 +482,12 @@ pub struct CodeScanner {
     /// Whether [`CodeScanner::scan_line`] records, in [`Self::code_mask`], which characters of
     /// the line are code ([`code_only_view`]). Off for the extractors' scans, so they pay no cost.
     record_code: bool,
-    /// For each character of the last line scanned with [`Self::record_code`] on, whether it is
-    /// code: `false` for a comment (its delimiters included) and for the text and closing
-    /// delimiter of a string, character, template or regex literal.
+    /// One slot per **character** of the last line scanned with [`Self::record_code`] on, indexed
+    /// like `scan_line`'s `chars` (`line.chars().count()` slots, never `line.len()`): `false` for a
+    /// comment (its delimiters included) and for the text and closing delimiter of a string,
+    /// character, template or regex literal. [`code_only_view`] reads it with
+    /// `chars().enumerate()` and widens a blanked character to its `len_utf8()` bytes, which is how
+    /// the view keeps byte offsets.
     code_mask: Vec<bool>,
 }
 
@@ -622,6 +625,8 @@ impl CodeScanner {
         // code when it started in code and ended in code or in a literal it opened; a step that
         // opened a comment, read a whole Python string or closed a template expression is not.
         if self.record_code {
+            // One slot per character: `len` is `chars.len()` (the line as `Vec<char>`, above), not the line's byte
+            // length; `i` and every step bound below index the same slots.
             self.code_mask.clear();
             self.code_mask.resize(len, false);
         }
@@ -1113,8 +1118,9 @@ impl CodeScanner {
 
     /// Marks the characters a step of [`Self::scan_line`] consumed, from its start to `end`
     /// (clamped to the line), in [`Self::code_mask`]: code when the step started in code, was not
-    /// flagged `blank`, and did not leave the scanner in a comment or a Python string. O(k) for
-    /// the k characters of the step.
+    /// flagged `blank`, and did not leave the scanner in a comment or a Python string. `step.0` and
+    /// `end` are character indices into the line's `chars`, the unit of [`Self::code_mask`]. O(k)
+    /// for the k characters of the step.
     fn mark_step(&mut self, step: Option<(usize, bool)>, end: usize, blank: bool) {
         let Some((from, started_in_code)) = step else {
             return;
@@ -1218,6 +1224,8 @@ pub(crate) fn code_only_view(rules: LexicalRules, text: &str) -> String {
             None => (segment, ""),
         };
         scanner.scan_line(u32::try_from(index + 1).unwrap_or(u32::MAX), body);
+        // `k` counts characters, the mask's unit; a blanked character is replaced by as many spaces as its UTF-8
+        // bytes, so the view stays byte-aligned with `text`.
         for (k, c) in body.chars().enumerate() {
             if scanner.code_mask.get(k).copied().unwrap_or(false) {
                 view.push(c);
