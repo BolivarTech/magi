@@ -6664,4 +6664,27 @@ mod tests {
             assert_eq!(a.state(&u[0]), UnitTestState::Undetermined, "{module}");
         }
     }
+
+    #[test]
+    fn an_unclosed_disabled_java_class_marks_no_later_test() {
+        // [Loop2 iter15 U1] An unclosed `@Disabled` class (a file mid-edit, or a misread brace) has no block end:
+        // scoped to the end of the file it marked every later test skipped and put a false "all marked skipped"
+        // line in front of the mage. Pinned without a fix: the scope does reach EOF (the second text's scope covers
+        // `t`), but a test unit after an unclosed block is not extracted, so nothing is marked.
+        let code = "class Pay {\n    static int pay() { return 1; }\n}\n";
+        let pay_test = "class PayTest {\n    @Test\n    void t() { assertEquals(1, Pay.pay()); }\n";
+        let unclosed_method = format!("@Disabled\nclass Old {{\n    void x() {{\n}}\n{pay_test}");
+        let unclosed_class =
+            format!("@Disabled\nclass Old {{\n    void x() {{}}\n\n{pay_test}}}\n");
+        for test in [unclosed_method, unclosed_class] {
+            let (a, u) = associated(
+                &[
+                    ("src/main/java/a/Pay.java", code),
+                    ("src/test/java/a/PayTest.java", test.as_str()),
+                ],
+                &[("src/main/java/a/Pay.java", "pay", (2, 2))],
+            );
+            assert_ne!(a.state(&u[0]), UnitTestState::AllSkipped, "{test}");
+        }
+    }
 }
