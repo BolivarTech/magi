@@ -511,13 +511,13 @@ impl TestAssociation {
                 }
             }
         }
-        let order = |c: &WindowTest<'s>| {
+        let order = |w: &WindowTest<'s>| {
             (
-                !c.test.changed,
-                c.test.cost,
-                c.position,
-                c.test.file.as_str(),
-                c.test.lines.0,
+                !w.test.changed,
+                w.test.cost,
+                w.position,
+                w.test.file.as_str(),
+                w.test.lines.0,
             )
         };
         candidates.sort_by(|a, b| order(a).cmp(&order(b)));
@@ -526,11 +526,21 @@ impl TestAssociation {
             optional: Vec::new(),
             left_out: Vec::new(),
         };
-        for (rank, c) in candidates.into_iter().enumerate() {
-            match (rank < MAX_TESTS_TOTAL, c.mandatory) {
-                (true, true) => selected.mandatory.push(c.test),
-                (true, false) => selected.optional.push(c.test),
-                (false, _) => selected.left_out.push((c.unit, c.test)),
+        // Window tests past MAX_TESTS_TOTAL are left out here; tests past a unit's window, below.
+        for (
+            rank,
+            WindowTest {
+                unit,
+                test,
+                mandatory,
+                ..
+            },
+        ) in candidates.into_iter().enumerate()
+        {
+            match (rank < MAX_TESTS_TOTAL, mandatory) {
+                (true, true) => selected.mandatory.push(test),
+                (true, false) => selected.optional.push(test),
+                (false, _) => selected.left_out.push((unit, test)),
             }
         }
         for (unit, test) in past {
