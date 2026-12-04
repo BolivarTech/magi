@@ -3305,6 +3305,58 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_does_not_hide_a_first_line_test() {
+        // [Loop2 iter14 U1] U+FEFF is no whitespace, so a test that opens on line 1 after a BOM could read no
+        // construct or callee there, and the unit's only test was lost: the unit read Untested.
+        let rows: [(&str, &str, &str, &str, &str); 5] = [
+            (
+                "js",
+                "src/pay.js",
+                "export function pay() {\n  return 1;\n}\n",
+                "src/pay.test.js",
+                "\u{FEFF}test('pays', () => {\n  expect(pay()).toBe(1);\n});\n",
+            ),
+            (
+                "rust",
+                "src/pay.rs",
+                "pub fn pay() {\n}\n",
+                "tests/pay.rs",
+                "\u{FEFF}#[test]\nfn t() {\n    pay();\n    assert!(true);\n}\n",
+            ),
+            (
+                "go",
+                "pay.go",
+                "func pay() int {\n\treturn 1\n}\n",
+                "pay_test.go",
+                "\u{FEFF}func TestPay(t *testing.T) {\n\tif pay() != 1 {\n\t\tt.Error(\"x\")\n\t}\n}\n",
+            ),
+            (
+                "java",
+                "src/Pay.java",
+                "class Pay {\n  static int pay() {\n    return 1;\n  }\n}\n",
+                "src/PayTest.java",
+                "\u{FEFF}@Test\nvoid pays() {\n  assertEquals(1, Pay.pay());\n}\n",
+            ),
+            (
+                "cpp",
+                "src/pay.cpp",
+                "int pay() {\n  return 1;\n}\n",
+                "src/pay_test.cpp",
+                "\u{FEFF}TEST_CASE(\"pays\") {\n  REQUIRE(pay() == 1);\n}\n",
+            ),
+        ];
+        for (lang, code_path, code, test_path, test) in rows {
+            let last = u32::try_from(code.lines().count()).unwrap_or(1);
+            let label = if lang == "java" { "Pay" } else { "pay" };
+            let (a, u) = associated(
+                &[(code_path, code), (test_path, test)],
+                &[(code_path, label, (1, last))],
+            );
+            assert_eq!(a.state(&u[0]), UnitTestState::Tested, "{lang}");
+        }
+    }
+
+    #[test]
     fn a_method_really_named_unnamed_is_searched_by_name() {
         // [Loop4 3A L5] The sentinel of an anonymous construct was the legal identifier `unnamed`: a method of that
         // name was dropped from its impl's names, `f.unnamed()` in the conventional test no longer paired, and the impl
