@@ -3183,6 +3183,66 @@ mod tests {
     }
 
     #[test]
+    fn a_rust_assert_family_macro_counts_and_a_lookalike_does_not() {
+        // [Loop2 iter15 L3 a] The Rust marks were six exact macros under a rustdoc that claimed a family:
+        // `assert_matches!`, `insta::assert_snapshot!` and `prop_assert_eq!` read "contain no assertion".
+        let reg = LanguageRegistry::new();
+        let rust = reg.get("tests/a.rs").expect("rust");
+        for (text, asserts) in [
+            (
+                "#[test]\nfn t() { assert_matches!(pay(1), Ok(_)); }\n",
+                true,
+            ),
+            (
+                "#[test]\nfn t() { insta::assert_snapshot!(pay(1)); }\n",
+                true,
+            ),
+            ("#[test]\nfn t() { prop_assert_eq!(pay(1), 2); }\n", true),
+            (
+                "#[test]\nfn t() { debug_assert_matches!(pay(1), Ok(_)); }\n",
+                true,
+            ),
+            (
+                "#[test]\nfn t() { assert_json_diff::assert_json_eq![pay(1), 2]; }\n",
+                true,
+            ),
+            ("#[test]\nfn t() { let assertion = pay(1); }\n", false),
+            ("#[test]\nfn t() { my_assert(pay(1)); }\n", false),
+            ("#[test]\nfn t() { my_assert!(pay(1)); }\n", false),
+            ("#[test]\nfn t() { if assert_ok != 1 { pay(1); } }\n", false),
+        ] {
+            assert_eq!(rust.has_assertion(text), asserts, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_python_test_name_continues_with_a_non_lowercase_character() {
+        // [Loop2 iter15 L3 b] unittest collects `testPay` and `test1`; a `def test_`-only rule saw no test in the
+        // class. A lowercase continuation (`testing_helper`) stays a helper.
+        let reg = LanguageRegistry::new();
+        let path = "tests/test_pay.py";
+        let ex = reg.get(path).expect("python");
+        let class_only =
+            "class TestPay(unittest.TestCase):\n    def testPay(self):\n        self.assertEqual(pay(1), 2)\n";
+        let more = "    def test1(self):\n        self.assertTrue(pay(1))\n";
+        let src = format!("{class_only}{more}    def testing_helper(self):\n        return 1\n");
+        let all = units_one_level_down(ex, &src, path);
+        let names: Vec<&str> = all
+            .iter()
+            .filter(|u| ex.is_test_unit(u))
+            .map(|u| u.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["testPay", "test1"]);
+        let units = ex.extract_units(class_only, path, ChangedLines::All);
+        assert!(
+            units
+                .iter()
+                .any(|u| u.name == "TestPay" && ex.is_test_unit(u)),
+            "a class whose only test is camelCase is a test container"
+        );
+    }
+
+    #[test]
     fn a_catch2_scenario_is_a_test_unit() {
         // REQ-T16 a (review round 1, controller decision): the plan names `SCENARIO` beside `TEST_CASE` as a header.
         let reg = LanguageRegistry::new();

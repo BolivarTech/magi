@@ -6666,6 +6666,22 @@ mod tests {
     }
 
     #[test]
+    fn a_unittest_camel_case_method_pairs_its_unit() {
+        // [Loop2 iter15 L3 b] unittest collects `testPay`; a `def test_`-only rule left the file with no test and
+        // put "No test associated" on `pay`.
+        let code = "def pay(x):\n    return x + 1\n";
+        let test = concat!(
+            "import unittest\nfrom pkg.pay import pay\n\n\nclass TestPay(unittest.TestCase):\n",
+            "    def testPay(self):\n        self.assertEqual(pay(1), 2)\n"
+        );
+        let (a, u) = associated(
+            &[("src/pkg/pay.py", code), ("tests/test_pay.py", test)],
+            &[("src/pkg/pay.py", "pay", (1, 2))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
     fn a_cpp_raw_string_delimiter_named_like_a_unit_is_no_call() {
         // [Loop2 iter15 L5] `R"json(` kept its delimiter as code, so `json(` read as a call of the changed `json()`.
         let code = "int json() { return 1; }\n";
