@@ -3415,6 +3415,23 @@ void a() {
     }
 
     #[test]
+    fn many_testing_t_declarations_in_a_go_test_are_read_in_linear_time() {
+        // Loop2 iter11 L2: each receiver was deduped against a Vec and matched by a full scan of the text.
+        const DECLS: usize = 200_000;
+        let mut text = String::from("func TestA(t *testing.T) {\n");
+        for i in 0..DECLS {
+            text.push_str(&format!("    var v{i} *testing.T\n"));
+        }
+        text.push_str("    t.Error(\"x\")\n}\n");
+        let found = finishes_in_linear_time("go receivers", move || {
+            let reg = LanguageRegistry::new();
+            let go = reg.get("pay_test.go").expect("known");
+            (go.has_assertion(&text), go.is_skipped_test(&text))
+        });
+        assert_eq!(found, (true, false));
+    }
+
+    #[test]
     fn many_unclosed_disabled_java_classes_are_scoped_in_linear_time() {
         // C2: 100 000 lines `@Disabled class A {` whose blocks never close (2 MB). Each class that followed braces
         // to the end of the file, and counted every annotation line above it, reread the rest: about 10^11
