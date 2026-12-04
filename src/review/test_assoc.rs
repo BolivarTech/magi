@@ -2650,6 +2650,11 @@ mod tests {
             ],
         );
         assert!(a.tests_of(&u[0]).is_empty());
+        assert_eq!(
+            a.state(&u[0]),
+            UnitTestState::Untested,
+            "no route left anything unsearched"
+        );
     }
 
     #[test]
