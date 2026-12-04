@@ -2075,6 +2075,10 @@ mod tests {
             "foo(a) + (b => b);\n",
             "foo(a) ? bar : (x => x);\n",
             "foo(a), (function () { go(); });\n",
+            // [Loop2 iter11 H6] A regex literal the lexer reads holds its `(`; the call's list still closes. A list
+            // that does not close (here `]` balances the line's group count) reads as no arguments, never the rest.
+            "foo(/\\(/) + (b => b);\n",
+            "foo(] + (b => b);\n",
         ] {
             assert!(!names(src).contains(&"foo".to_string()), "no unit: {src}");
         }
