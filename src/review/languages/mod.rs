@@ -268,7 +268,8 @@ pub trait LanguageExtractor {
     /// text, so a mark inside a comment or a string never counts, and only where the character
     /// before it is neither an identifier character nor a `.`, except a Go receiver, which may
     /// follow a `.` (a `*testing.T` held in a field asserts with `h.t.Error(`; `st.Error(` still
-    /// holds no `t.Error`): `fmt.Errorf(` holds no `t.Error` and `RECHECK(` no `CHECK`. A bare mark also ends at an identifier boundary (`CHECKSUM(`
+    /// holds no `t.Error`): `fmt.Errorf(` holds no `t.Error` and `RECHECK(` no `CHECK`. A bare
+    /// mark also ends at an identifier boundary (`CHECKSUM(`
     /// holds no `CHECK`), and a mark's family forms (`CHECK_FALSE`, `t.Errorf`) match because the
     /// table or the family rule names them. A keyword mark such as Python's `assert` also needs a
     /// non-identifier character after it (`assertion = …` is no assertion). In Go the
