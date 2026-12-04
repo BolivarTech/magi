@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! Lexical-aware source code scanner for brace counting.
 //!
@@ -1652,6 +1652,29 @@ pub(crate) fn find_closing_brace_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_code_only_view_is_indexed_by_character_so_text_after_multi_byte_characters_stays_aligned(
+    ) {
+        // Loop2 iter11 F1: `code_mask` has one slot per character, read by `chars().enumerate()`; a byte-indexed
+        // read would shift every slot after `é`, `ñ` and `ü` and leak the comment's `assert!` into the view.
+        let text = "let é = \"ñü\"; // assert!(x)\n";
+        let view = code_only_view(LexicalRules::rust(), text);
+        assert_eq!(view.len(), text.len());
+        assert_eq!(
+            view,
+            format!("let é = \"{}; {}\n", " ".repeat(5), " ".repeat(13))
+        );
+        use crate::review::languages::test_conventions::TestLanguage;
+        assert!(
+            !TestLanguage::Rust.has_assertion(text),
+            "a mark in a comment never counts"
+        );
+        assert!(
+            TestLanguage::Rust.has_assertion("let é = \"ñü\"; assert!(x);\n"),
+            "a real one does"
+        );
+    }
 
     // --- Test 1: scanner_counts_braces_in_code ---
     #[test]
