@@ -1662,6 +1662,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_char_literal_keeps_its_opening_quote_and_blanks_its_text() {
+        // Loop2 iter12 H5: a `'` that opens a char literal enters `CharLiteral`: the quote stays as code and the
+        // literal's text is blanked, so a mark spelled inside it never reads as code.
+        assert_eq!(
+            code_only_view(LexicalRules::rust(), "let c = 'x'; assert!(y);\n"),
+            "let c = '  ; assert!(y);\n"
+        );
+        let c_view = code_only_view(LexicalRules::c(), "int c = 'assert';\n");
+        assert!(!c_view.contains("assert"), "{c_view:?}");
+    }
+
+    #[test]
     fn the_code_only_view_is_indexed_by_character_so_text_after_multi_byte_characters_stays_aligned(
     ) {
         // Loop2 iter11 F1: `code_mask` has one slot per character, read by `chars().enumerate()`; a byte-indexed
