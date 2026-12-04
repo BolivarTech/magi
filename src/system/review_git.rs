@@ -212,8 +212,10 @@ const OPERATOR_GIT_LOCATION_ENV: &[&str] = &["XDG_CONFIG_HOME", "GIT_CONFIG_GLOB
 fn operator_git_location_env(
     lookup: impl Fn(&str) -> Option<OsString>,
 ) -> Vec<(&'static str, OsString)> {
-    let _ = (lookup, OPERATOR_GIT_LOCATION_ENV);
-    Vec::new()
+    OPERATOR_GIT_LOCATION_ENV
+        .iter()
+        .filter_map(|&name| lookup(name).map(|value| (name, value)))
+        .collect()
 }
 
 /// git runner with the reviewed repository's config and the caller's environment neutralized.
