@@ -4379,7 +4379,26 @@ mod tests {
             Path::new("."),
             &git,
         );
+        // Loop2 iter12 D9: the error names the cause; a non-UTF-8 name was reported as "not asked about".
+        assert!(
+            matches!(&result, Err(ReviewError::Git(m)) if m == "git check-ignore answered a path that is not UTF-8"),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_check_ignore_answer_naming_a_refused_colon_candidate_fails_closed() {
+        // Loop2 iter12 D9: a `:` candidate is never written to git's stdin, so git naming it is an answer outside
+        // the paths asked, like any other.
+        let git = CheckIgnoreGit::answering(b":(top)tests/test_pay.py\0");
+        let candidates = vec![
+            ":(top)tests/test_pay.py".to_string(),
+            "tests/test_pay.py".to_string(),
+        ];
+        let result =
+            ignored_candidates(&ReviewInput::Uncommitted, &candidates, Path::new("."), &git);
         assert!(matches!(result, Err(ReviewError::Git(_))), "{result:?}");
+        assert_eq!(git.queries(), vec![b"tests/test_pay.py\0".to_vec()]);
     }
 
     #[test]
