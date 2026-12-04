@@ -3247,6 +3247,31 @@ mod tests {
     }
 
     #[test]
+    fn an_anonymous_default_class_is_undetermined_not_untested() {
+        // [Loop2 iter14 L1] An anonymous class keeps its method names, so it was not incomplete, but U27 confirms a
+        // method call only by the class's own name, which `<anonymous>` never is: the unit read Untested and got a
+        // false REQ-T14 line. One row per extractor that names a class `<anonymous>` (JavaScript, TypeScript).
+        let test = "import Pay from './pay';\ntest('settles', () => {\n  expect(new Pay().settle()).toBe(2);\n});\n";
+        for ext in ["js", "ts"] {
+            let (code_path, test_path) = (format!("src/pay.{ext}"), format!("src/pay.test.{ext}"));
+            let code = "export default class {\n  settle() {\n    return 2;\n  }\n}\n";
+            let (a, u) = associated(
+                &[(code_path.as_str(), code), (test_path.as_str(), test)],
+                &[(code_path.as_str(), "<anonymous>", (1, 5))],
+            );
+            assert_eq!(a.state(&u[0]), UnitTestState::Undetermined, "{ext}");
+            assert!(a.tests_of(&u[0]).is_empty(), "{ext}");
+            // A named class the test names still pairs (the fix touches only unnameable containers).
+            let named = "export default class Pay {\n  settle() {\n    return 2;\n  }\n}\n";
+            let (a, u) = associated(
+                &[(code_path.as_str(), named), (test_path.as_str(), test)],
+                &[(code_path.as_str(), "Pay", (1, 5))],
+            );
+            assert_eq!(a.state(&u[0]), UnitTestState::Tested, "{ext}");
+        }
+    }
+
+    #[test]
     fn a_method_really_named_unnamed_is_searched_by_name() {
         // [Loop4 3A L5] The sentinel of an anonymous construct was the legal identifier `unnamed`: a method of that
         // name was dropped from its impl's names, `f.unnamed()` in the conventional test no longer paired, and the impl
