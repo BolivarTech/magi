@@ -3284,6 +3284,27 @@ mod tests {
     }
 
     #[test]
+    fn an_anonymous_cpp_class_is_undetermined_not_untested() {
+        // [Loop2 iter14 L1] The C++ row: `class { … } pay;` is named `<anonymous>` as well, and its method call
+        // `p.settle()` can never be confirmed by a class name.
+        let test = "TEST_CASE(\"settles\") {\n  Pay p;\n  REQUIRE(p.settle() == 2);\n}\n";
+        let code = "class {\npublic:\n  int settle() {\n    return 2;\n  }\n} pay;\n";
+        let (a, u) = associated(
+            &[("src/pay.cpp", code), ("src/pay_test.cpp", test)],
+            &[("src/pay.cpp", "<anonymous>", (1, 6))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+        assert!(a.tests_of(&u[0]).is_empty());
+        // A named class the test names still pairs.
+        let named = "class Pay {\npublic:\n  int settle() {\n    return 2;\n  }\n};\n";
+        let (a, u) = associated(
+            &[("src/pay.cpp", named), ("src/pay_test.cpp", test)],
+            &[("src/pay.cpp", "Pay", (1, 6))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
+    }
+
+    #[test]
     fn a_method_really_named_unnamed_is_searched_by_name() {
         // [Loop4 3A L5] The sentinel of an anonymous construct was the legal identifier `unnamed`: a method of that
         // name was dropped from its impl's names, `f.unnamed()` in the conventional test no longer paired, and the impl
