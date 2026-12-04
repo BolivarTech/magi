@@ -19,7 +19,7 @@ use magi_core::reporting::MagiReport;
 use sha2::{Digest, Sha256};
 
 use super::batching::{
-    file_header, item_reviews, new_side_hunks, plan_batches, plan_batches_relaxed,
+    file_header, item_reviews, item_shows_test, new_side_hunks, plan_batches, plan_batches_relaxed,
     prompt_limit_tokens, unit_item_starts, BatchItem, BodyLine, Companion, HunkChange, HunkLine,
     HunkLines, Limits, ReviewBatch, LINE_NUMBER_LEGEND,
 };
@@ -2173,7 +2173,7 @@ impl DeliveredTests {
                 batch
                     .items
                     .iter()
-                    .any(|item| item_reviews(item, &t.file, t.old_side, t.lines))
+                    .any(|item| item_shows_test(item, &t.file, t.old_side, t.lines))
             })
             .map(test_spot)
             .collect();

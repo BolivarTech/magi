@@ -909,7 +909,7 @@ pub(crate) fn plan_batches_relaxed(
                 .get(item.file())
                 .into_iter()
                 .flatten()
-                .filter(|t| item_reviews(&item, &t.file, t.old_side, t.lines))
+                .filter(|t| item_shows_test(&item, &t.file, t.old_side, t.lines))
                 .map(|t| t.companion_key.clone())
                 .collect();
             slots.push(Slot {
@@ -1082,6 +1082,52 @@ pub(crate) fn item_reviews(
     lines: (u32, u32),
 ) -> bool {
     item.file() == file && item_side_range(item, old_side).is_some_and(|r| intersects(r, lines))
+}
+
+/// Whether `item` shows the test at lines `lines` of `file` on `old_side` whole: a unit or a whole file
+/// that reviews those lines ([`item_reviews`]), or a hunk with a changed line of that side inside them
+/// (an added line on the new side, a removed one on the old), whose containing unit, the whole test,
+/// reaches the batch as context. A hunk whose only contact with the test is git's context lines does not
+/// show it: no item brings its text (REQ-T16c 2). O(1) unless the hunk is on that file and intersects the
+/// test, then O(bytes of the hunk).
+pub(crate) fn item_shows_test(
+    item: &BatchItem,
+    file: &str,
+    old_side: bool,
+    lines: (u32, u32),
+) -> bool {
+    if !item_reviews(item, file, old_side, lines) {
+        return false;
+    }
+    item.hunk_change().is_none_or(|change| {
+        let side = if old_side {
+            &change.removed
+        } else {
+            &change.added
+        };
+        side.iter().any(|&n| lines.0 <= n && n <= lines.1)
+    })
+}
+
+/// The new-side lines `diff` adds, as ascending `(first, last)` runs of consecutive lines: the lines
+/// that make a test changed (a hunk's header range also holds git's context lines, which change
+/// nothing). Read through [`hunk_items`] and [`BatchItem::hunk_change`], so a hunk with no changed
+/// line at all is anchored as there. A diff `hunk_items` refuses gives no line: the planner refuses
+/// the same diff after this runs. O(bytes of `diff`).
+pub(crate) fn new_side_added_lines(path: &str, diff: &str) -> Vec<(u32, u32)> {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let items = hunk_items(path, diff).unwrap_or_default();
+    for line in items
+        .iter()
+        .filter_map(BatchItem::hunk_change)
+        .flat_map(|change| change.added)
+    {
+        match runs.last_mut() {
+            Some(run) if run.1.saturating_add(1) == line => run.1 = line,
+            _ => runs.push((line, line)),
+        }
+    }
+    runs
 }
 
 /// The first line, on its side, of each changed unit's item under the unit-to-item rule

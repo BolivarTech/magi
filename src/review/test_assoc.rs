@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::batching::{item_reviews, new_side_hunks, places_unit, BatchItem};
+use super::batching::{item_shows_test, new_side_added_lines, places_unit, BatchItem};
 use super::context::file_extension;
 use super::filter::content_verdict;
 use super::index::{definition_units, identifier_runs, LexicalIndex, MAX_DEFINITION_DEPTH};
@@ -553,7 +553,7 @@ impl TestAssociation {
     }
 
     /// Every associated test, each once (by companion key), grouped by its file: what the planner
-    /// asks to know which tests an item reviews as code (`batching::item_reviews`, the rule
+    /// asks to know which tests an item shows whole (`batching::item_shows_test`, the rule
     /// [`Self::select_for_items`] reads), built once per plan. O(t log t) for t associations.
     pub(crate) fn tests_by_file(&self) -> BTreeMap<&str, Vec<&AssociatedTest>> {
         let mut seen: BTreeSet<&str> = BTreeSet::new();
@@ -580,7 +580,7 @@ impl TestAssociation {
     }
 
     /// `Self::select_for_batch` for the batch made of `items`, where a test is reviewed here when
-    /// an item puts its lines in front of the mage (`item_reviews`). `units` are
+    /// an item shows it whole (`item_shows_test`: git's context lines do not). `units` are
     /// [`Self::units_of_batch`] of the same items. `reserved` only splits the survivors between
     /// mandatory and optional: which tests are sent and which are left out does not depend on it.
     /// O(i + `Self::select_for_batch`).
@@ -598,7 +598,7 @@ impl TestAssociation {
             by_file.get(t.file.as_str()).is_some_and(|items| {
                 items
                     .iter()
-                    .any(|i| item_reviews(i, &t.file, t.old_side, t.lines))
+                    .any(|i| item_shows_test(i, &t.file, t.old_side, t.lines))
             })
         };
         self.select_for_batch(units, reserved, &reviewed_here)
@@ -1357,7 +1357,8 @@ impl TestFile {
     /// * `extractor` - The file's extractor.
     /// * `path` - The file's path.
     /// * `text` - Its content.
-    /// * `hunks` - The new-side ranges the range changes, `None` for a file reviewed whole.
+    /// * `hunks` - The new-side runs of lines the range adds ([`new_side_added_lines`]), `None` for a file
+    ///   reviewed whole.
     /// * `old_side` - The side it was read from.
     /// * `changed` - Whether it is a range file.
     /// * `with_tests` - Whether its test units count (not for test infrastructure).
@@ -1646,7 +1647,12 @@ impl<'a> Search<'a> {
                     None
                 }
             };
-            let hunks = review_file.diff.as_deref().map(new_side_hunks);
+            // [Loop2 iter15 L1] The added lines, not the header ranges: a test reached only by git's context
+            // lines is not changed, so it is reserved and sent whole as context.
+            let hunks = review_file
+                .diff
+                .as_deref()
+                .map(|diff| new_side_added_lines(path, diff));
             let (file, spans, imports) = match (extractor, text.as_deref()) {
                 (Some(e), Some(t)) => {
                     let with_tests = role != TestPathRole::Infrastructure;
