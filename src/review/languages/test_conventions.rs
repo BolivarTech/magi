@@ -2084,7 +2084,8 @@ fn line_number(index: usize) -> u32 {
 /// Inclusive, 1-based line ranges in declaration order. O(F·k) for the k skip marks: every line is read a bounded
 /// number of times, whatever the classes declared, unclosed or nested ([`BraceBlocks`], [`annotation_runs`]); each
 /// declaration finds the first mark after the previous one on its line by binary search over the line's sorted
-/// marks, so a line of d declarations and m marks costs O((d + m)·log m) besides the marks' own scan.
+/// marks and `{`/`}`/`;` separators ([`java_separator_ends`]), so a line of d declarations, m marks and s
+/// separators costs O((d + m + s)·log(m + s)) besides the marks' own scan.
 fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let lines = lines_with_offsets(view);
     let last_line = line_number(lines.len().saturating_sub(1));
@@ -2093,6 +2094,7 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
     let mut scopes = Vec::new();
     for (i, &(start, line)) in lines.iter().enumerate() {
         let mut line_mark_ends: Option<Vec<usize>> = None;
+        let mut line_separator_ends: Option<Vec<usize>> = None;
         let mut previous_end = 0usize;
         for (rel, _) in line.match_indices(JAVA_CLASS_KEYWORD) {
             let before = line.get(..rel).unwrap_or("");
@@ -2112,13 +2114,22 @@ fn java_skipped_scopes(view: &str) -> Vec<(u32, u32)> {
             }
             let (above, run_marked) = runs.get(i).copied().unwrap_or((0, false));
             let first = i.saturating_sub(above);
-            // A mark before the keyword lies wholly before it, and after the previous declaration of the line (a
-            // mark covers the declaration that follows it); the annotation lines above cover the line's first
-            // declaration only. The line's marks are computed once, so many declarations on one line never reread it.
+            // A mark before the keyword lies wholly before it, and after both the previous declaration of the line
+            // and the last `{`, `}` or `;` before the keyword (a mark covers the declaration that follows it, never
+            // one past a member or a class body: `class A { @Disabled int f; } class B`); the annotation lines above
+            // cover the line's first declaration only, and only when nothing of that kind precedes it. The line's
+            // marks and separators are computed once, so many declarations on one line never reread it.
             let mark_ends = line_mark_ends.get_or_insert_with(|| mark_ends(line, JAVA_SKIP_MARKS));
-            let marked = (previous_end == 0 && run_marked)
+            let separators = line_separator_ends.get_or_insert_with(|| java_separator_ends(line));
+            let last_separator = separators
+                .partition_point(|&end| end <= rel)
+                .checked_sub(1)
+                .and_then(|k| separators.get(k))
+                .copied();
+            let lower = previous_end.max(last_separator.unwrap_or(0));
+            let marked = (previous_end == 0 && last_separator.is_none() && run_marked)
                 || mark_ends
-                    .get(mark_ends.partition_point(|&end| end <= previous_end))
+                    .get(mark_ends.partition_point(|&end| end <= lower))
                     .is_some_and(|&end| end <= rel);
             previous_end = rel.saturating_add(JAVA_CLASS_KEYWORD.len());
             if !marked {
@@ -2180,11 +2191,35 @@ impl BraceBlocks {
     }
 }
 
+/// The characters that end a Java member or a block when they stand outside parentheses: a line that holds one after
+/// its annotations is a declaration (`@Disabled void old() {}`, `@Disabled int f;`, `@Disabled int f = 1`), not an
+/// annotation of the class below it ([`annotation_runs`], [`java_separator_ends`]).
+const JAVA_MEMBER_ENDS: &[char] = &['{', '}', ';', '='];
+
+/// The byte offsets just past every `{`, `}` or `;` of `line` that stands outside parentheses (an annotation's
+/// array argument, `@SuppressWarnings({"a"})`, is inside them), ascending: the points past which a mark written
+/// earlier on the line no longer covers a later class declaration ([`java_skipped_scopes`]). O(n) in the line.
+fn java_separator_ends(line: &str) -> Vec<usize> {
+    let mut depth = 0usize;
+    let mut ends = Vec::new();
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '(' => depth = depth.saturating_add(1),
+            ')' => depth = depth.saturating_sub(1),
+            '{' | '}' | ';' if depth == 0 => ends.push(idx.saturating_add(ch.len_utf8())),
+            _ => {}
+        }
+    }
+    ends
+}
+
 /// For each line of `lines`, how many lines directly above it belong to an annotation run (counted upwards to the
 /// first line that does not), and whether one of them holds a [`JAVA_SKIP_MARKS`] mark. A line starting with `@`
 /// opens an annotation; while its parentheses stay open the following lines are its arguments and keep the run
 /// (`@Disabled(\n  "reason")`), for at most [`MAX_PYTESTMARK_VALUE_LINES`] lines, so an unclosed `(` never swallows the
-/// file. One pass, so a long run of annotation lines is never recounted per declaration. O(F·k) for the k marks.
+/// file. A run line holding one of [`JAVA_MEMBER_ENDS`] outside parentheses is an annotated declaration on its own
+/// line (`@Disabled void old() {}`): it ends the run, and the line after it starts with none. One pass, so a long
+/// run of annotation lines is never recounted per declaration. O(F·k) for the k marks.
 fn annotation_runs(lines: &[(usize, &str)]) -> Vec<(usize, bool)> {
     let mut runs = Vec::with_capacity(lines.len());
     let mut run = (0usize, false);
@@ -2198,12 +2233,20 @@ fn annotation_runs(lines: &[(usize, &str)]) -> Vec<(usize, bool)> {
                 depth = 0;
                 open_lines = 0;
             }
+            let mut member = false;
             for ch in line.chars() {
                 match ch {
                     '(' => depth = depth.saturating_add(1),
                     ')' => depth = depth.saturating_sub(1),
+                    c if depth <= 0 && JAVA_MEMBER_ENDS.contains(&c) => member = true,
                     _ => {}
                 }
+            }
+            if member {
+                depth = 0;
+                open_lines = 0;
+                run = (0, false);
+                continue;
             }
             open_lines = if depth > 0 {
                 open_lines.saturating_add(1)
