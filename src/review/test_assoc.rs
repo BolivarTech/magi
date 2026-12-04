@@ -2335,7 +2335,17 @@ impl<'a> Search<'a> {
                 self.set_incomplete(unit);
             }
             for path in paths {
-                if self.range_pos.contains_key(&path) {
+                if let Some(&pos) = self.range_pos.get(&path) {
+                    // [Loop2 iter15 L2] A range file at the candidate path whose role is infrastructure is never
+                    // paired (REQ-T01b), but a path rule cannot tell that it holds no test of the unit: the search
+                    // did not complete (REQ-T14c).
+                    if self
+                        .range
+                        .get(pos)
+                        .is_some_and(|f| f.role == TestPathRole::Infrastructure)
+                    {
+                        self.set_incomplete(unit);
+                    }
                     continue;
                 }
                 let outcome = match self.memo.get(&(path.clone(), old_side)) {
@@ -2399,15 +2409,13 @@ impl<'a> Search<'a> {
         if !(self.readable)(path) {
             return Candidate::Incomplete;
         }
-        // MAGI FIX (Loop8 7A L1): infrastructure holds no tests (REQ-T01b), as the range load and both
-        // range routes already decide; a candidate under a `fixtures/` or `support/` folder is not read.
-        if self
+        // MAGI FIX (Loop8 7A L1): infrastructure is never paired (REQ-T01b), as the range load and both range
+        // routes already decide. [Loop2 iter15 L2] It is still read for existence: an absent one completes the
+        // search, a present one leaves it incomplete, since a path rule cannot know the file holds no test.
+        let infrastructure = self
             .registry
             .get(path)
-            .is_some_and(|e| e.test_path_role(path) == TestPathRole::Infrastructure)
-        {
-            return Candidate::Absent;
-        }
+            .is_some_and(|e| e.test_path_role(path) == TestPathRole::Infrastructure);
         if self.reads >= MAX_CANDIDATE_READS {
             self.stopped = true;
             return Candidate::Incomplete;
@@ -2425,6 +2433,10 @@ impl<'a> Search<'a> {
         };
         let slot = self.guard.read.len();
         self.guard.read.push((face, path.to_string(), false));
+        if infrastructure {
+            // Not kept: the release guard drops its bytes.
+            return Candidate::Incomplete;
+        }
         let total = self.bytes.saturating_add(bytes.len());
         if total > MAX_CANDIDATE_BYTES {
             self.stopped = true;
