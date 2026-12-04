@@ -6231,7 +6231,46 @@ mod tests {
             &[(code, "build", (2, 2))],
         );
         assert!(a.tests_of(&u[0]).is_empty());
+        // [Loop2 iter15 L2] A path rule cannot know the file holds no tests (REQ-T01b says infrastructure "holds no
+        // tests"), so an existing infrastructure candidate leaves the search incomplete: silence, never "no test".
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+    }
+
+    #[test]
+    fn an_absent_infrastructure_candidate_still_completes_the_search() {
+        // [Loop2 iter15 L2] Only a file that exists at the infrastructure path leaves the search incomplete.
+        let code = "src/main/java/a/fixtures/Builder.java";
+        let (a, u) = associated(
+            &[(
+                code,
+                "class Builder {\n    static int build() { return 1; }\n}\n",
+            )],
+            &[(code, "build", (2, 2))],
+        );
         assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+    }
+
+    #[test]
+    fn a_changed_infrastructure_file_at_the_candidate_path_leaves_the_unit_undetermined() {
+        // [Loop2 iter15 L2] The same file inside the range: never paired (REQ-T01b), but the search did not see
+        // whether it holds a test of the unit.
+        let code = "src/main/java/a/fixtures/Builder.java";
+        let infra = "src/test/java/a/fixtures/BuilderTest.java";
+        let (a, u) = associated(
+            &[
+                (code, "class Builder {\n    static int build() { return 1; }\n}\n"),
+                (
+                    infra,
+                    "class BuilderTest {\n    @Test\n    void b() { assertEquals(1, Builder.build()); }\n}\n",
+                ),
+            ],
+            &[(code, "build", (2, 2)), (infra, "", (1, 4))],
+        );
+        assert!(
+            a.tests_of(&u[0]).is_empty(),
+            "infrastructure never pairs (REQ-T01b)"
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
     }
 
     #[test]
