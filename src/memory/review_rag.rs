@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! The retrieved context of a `code-review` batch, from the encrypted stores and the embedder
 //! (REQ-RV07, RV08, RV19, RV21, RV22).
@@ -1109,8 +1109,11 @@ impl<'a> StoreRag<'a> {
 
 #[async_trait::async_trait]
 impl RagSource for StoreRag<'_> {
-    /// The batch's context: containing units, definitions and callers from the review's own
-    /// content, then documentation and history when there is a database and an embedder.
+    /// The batch's context: containing units and the tests reserved for them (charged with the
+    /// units), definitions and callers from the review's own content, the other associated tests
+    /// (ranked after callers), then documentation and history when there is a database and an
+    /// embedder. Tests a cap left out are declared as `test` items of the context left out
+    /// (REQ-T10, T10c, T12).
     ///
     /// The query is embedded, masked ([`doc_search_query`]), before any store is touched and only
     /// when an item could still enter (room of at least [`CONTEXT_ITEM_FRAME_TOKENS`], every

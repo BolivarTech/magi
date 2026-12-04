@@ -74,8 +74,9 @@ pub struct AssociatedTest {
     pub label: String,
     /// First and last line of the test unit.
     pub lines: (u32, u32),
-    /// The side the test was read from (the side of the unit it is associated with): a test read
-    /// with `read_old` is fetched, deduplicated and delivered on the old side, never mixed with a
+    /// The side the test was read from: a range test is read on its own file's side, so a changed
+    /// test paired with a unit of a deleted file (old side) is still new-side. A test read with
+    /// `read_old` is fetched, deduplicated and delivered on the old side, never mixed with a
     /// new-side test of the same path and lines.
     pub old_side: bool,
     /// Whether the test is in the range (reviewed as code) or not.
