@@ -1745,6 +1745,11 @@ mod tests {
             ("@Disabled class A { } class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 1, true),
             ("@Disabled class A { } class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 3, false),
             ("@Disabled class A { } @Disabled class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 3, true),
+            // [Loop2 iter11 L1] An annotated member on one line (`@Disabled void old() {}`) ends the annotation run,
+            // and a mark inside an earlier class body on the same line does not reach the next class.
+            ("class PayTest {\n    @Disabled void old() {}\n    class Inner {\n        @Test\n        void a() { assertEquals(1, f()); }\n    }\n}\n", 5, false),
+            ("class A { @Disabled int f; } class B {\n    @Test\n    void b() { assertEquals(1, f()); }\n}\n", 3, false),
+            ("@Disabled @Tag(\"slow\")\nclass PayTest {\n    @Test\n    void a() { assertEquals(1, f()); }\n}\n", 4, true),
         ] {
             assert_eq!(covered(java.skipped_scopes(text), line), skipped, "java line {line}: {text}");
             // [CP2-13-C5] Review Focus 2: CRLF gives the same ranges.
