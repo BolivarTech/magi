@@ -2422,6 +2422,46 @@ mod tests {
     }
 
     #[test]
+    fn a_one_line_call_with_a_function_block_is_a_unit_only_in_js_and_ts() {
+        // Loop2 iter12 H6: `one_line_calls` is on for JS/TS only (U19, U21); the other brace languages leave such a
+        // line to the top-level filler, as before v0.27.0.
+        let reg = LanguageRegistry::new();
+        for (path, src, line, is_unit) in [
+            (
+                "a.test.js",
+                "const a = 1;\nit('x', () => { f(); });\nconst b = 2;\n",
+                2,
+                true,
+            ),
+            (
+                "a.test.ts",
+                "const a = 1;\nit('x', () => { f(); });\nconst b = 2;\n",
+                2,
+                true,
+            ),
+            (
+                "a_test.go",
+                "package p\n\nvar a = 1\nfoo(\"x\", func() { f() })\nvar b = 2\n",
+                4,
+                false,
+            ),
+            (
+                "a_test.c",
+                "int a = 1;\nfoo(\"x\", func() { f() })\nint b = 2;\n",
+                2,
+                false,
+            ),
+        ] {
+            let ex = reg.get(path).expect("known");
+            let units = ex.extract_units(src, path, ChangedLines::All);
+            let call_unit = units.iter().any(|u| {
+                u.kind == UnitKind::Function && u.start_line == line && u.end_line == line
+            });
+            assert_eq!(call_unit, is_unit, "{path}: {units:?}");
+        }
+    }
+
+    #[test]
     fn every_line_of_a_whole_file_lands_in_one_unit_and_so_does_every_split_part() {
         // [MAGI S6 loop 4, B2] the extractors are heuristics; whatever they misread, a file
         // reviewed by units must send each of its lines exactly once, unit split or not. The
@@ -2434,10 +2474,12 @@ mod tests {
             ("a.js", "const r = /}/;\nclass K {\n  constructor(a) {\n    this.a = a.replace(/\\{/g, '');\n  }\n  get x() {\n    return `${ `n${1}` }`;\n  }\n}\ndescribe('x', () => {\n  it('y', () => {});\n});\n"),
             ("a.ts", "export abstract class A {\n  abstract run(): void;\n  async go() {\n    await x();\n  }\n}\n"),
             ("a.py", "def f(\n    x,\n) -> None:\n    y = call(\n1,\n)\n    return y\n\nclass C(\n        Base,\n):\n    def a(self):\n        return 1\n"),
-            ("a.go", "package p\n\nfunc f() {\n\tif x {\n\t} else {\n\t}\n}\n"),
+            ("a.go", "package p\n\nfunc f() {\n\tif x {\n\t} else {\n\t}\n}\nfoo(\"x\", func() { f() })\n"),
             // [MAGI S6 loop 6, B2a] the lexical forms that loop 6 named.
             ("b.cpp", "void f() {\n    auto j = R\"x({\" })x\";\n}\nclass K {\n    void g() {\n    }\n};\n"),
             ("b.js", "function f() {\n  if (ok) /}/.test(s);\n  const t = `a ${\"`\"} {`;\n}\nfunction g() {\n}\n"),
+            // [Loop2 iter12 H6] a one-line call with a function block: its own unit in JS/TS, filler in Go.
+            ("c.js", "const a = 1;\nit('z', () => { f(); });\nconst b = 2;\n"),
         ];
         let registry = LanguageRegistry::new();
         // [MAGI S6 loop 6, B2a-c3] the extractors' ranges must be sorted and disjoint; nothing
