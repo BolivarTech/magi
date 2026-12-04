@@ -77,7 +77,7 @@ For each changed unit the search ends in one of five states, and the batch's pro
 
 A unit stays undetermined, and silent, in these cases: every name it answers to is too common to pair on (a Rust trait or `impl`, or a class whose method names are all common, often ends here); a candidate read stopped at `MAX_CANDIDATE_READS` or `MAX_CANDIDATE_BYTES`; a candidate was excluded or could not be read, or the ignore check of the candidates failed; its associated test was withheld by the secret check; or the unit has no test of its own while its file holds another unit of the same side with associated tests (found, without assertion, or all skipped), so a helper exercised through the public API gets no "No test associated" line. The silence is deliberate. A false "no test was found" would back a doubtful finding with the prompt itself.
 
-The notes are fixed English texts. Each states an association, never coverage. `{n}` is a batch number counted from 1 and `{k}` a count of units. A note follows the unit's path and label. Both are masked and escaped, then cut to 64 bytes (`...` marks the cut) before the note is written.
+The notes are fixed English texts. Each states an association, never coverage. `{n}` is a batch number counted from 1 and `{k}` a count of units. A note follows the unit's path and label. Both are masked and escaped, then cut to 64 bytes (`...` marks the cut) before the note is written. A path keeps its end, so the file name survives; a label keeps its start.
 
 ```text
 The tests of this code are reviewed in batch {n}; do not report them as missing.
