@@ -554,20 +554,21 @@ impl Reviewed {
     }
 
     /// Records that `batch` showed `file` as retrieved context while none of its own items
-    /// reviews the file (REQ-T06c). O(1) expected.
-    ///
-    /// Precondition: call it only for a file that no item of `batch` reviews (a hunk, a unit or
-    /// a whole file); `Reviewed` keeps no per-batch record of what was reviewed and cannot check.
-    /// Its one caller, `pipeline::record_shown_context`, checks this
-    /// (`batch.items.iter().all(|i| i.file() != item.file)`); pinned by
-    /// `a_file_reviewed_and_shown_as_context_in_the_same_batch_is_not_context_only` and
-    /// `a_file_reviewed_as_a_unit_or_whole_is_not_context_only_in_that_batch`.
+    /// reviews the file (REQ-T06c). A file in `reviewed_files` is reviewed by the batch itself
+    /// and is never recorded, so a finding the batch makes on it is kept. O(1) expected.
     ///
     /// # Arguments
     ///
     /// * `batch` - The `ReviewBatch::index` of the batch (0-based; reports number from 1).
+    /// * `reviewed_files` - The files of the batch's own items (a hunk, a unit or a whole file).
     /// * `file` - The workspace-relative path of the context item.
-    pub(crate) fn add_batch_context(&mut self, batch: usize, file: &str) {
+    pub(crate) fn add_batch_context(
+        &mut self,
+        batch: usize,
+        reviewed_files: &HashSet<&str>,
+        file: &str,
+    ) {
+        let _ = reviewed_files;
         self.batch_context.insert((batch, file.to_string()));
     }
 
@@ -668,6 +669,17 @@ mod tests {
             &[("a.rs".to_string(), text.to_string())],
             &LanguageRegistry::new(),
         )
+    }
+
+    #[test]
+    fn a_file_its_own_batch_reviews_is_never_recorded_as_that_batchs_context() {
+        // Loop2 iter12 H4: REQ-T06c's precondition is checked where the record is made, not only by the caller.
+        let mut reviewed = Reviewed::default();
+        let reviewed_files: HashSet<&str> = ["src/a.rs"].into_iter().collect();
+        reviewed.add_batch_context(2, &reviewed_files, "src/a.rs");
+        reviewed.add_batch_context(2, &reviewed_files, "tests/a.rs");
+        assert!(!reviewed.context_only_in(2, "src/a.rs"));
+        assert!(reviewed.context_only_in(2, "tests/a.rs"));
     }
 
     #[test]

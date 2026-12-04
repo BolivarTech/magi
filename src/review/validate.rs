@@ -586,7 +586,7 @@ mod tests {
         let mut reviewed = Reviewed::default();
         reviewed.add_whole_file("tests/test_api.py", 20);
         reviewed.add_whole_file("src/render.py", 10);
-        reviewed.add_batch_context(3, "tests/test_api.py");
+        reviewed.add_batch_context(3, &std::collections::HashSet::new(), "tests/test_api.py");
         let index = LexicalIndex::build(&[], &LanguageRegistry::new());
         let mut agents = two_findings();
         let v = validate_batch(
@@ -609,7 +609,7 @@ mod tests {
         let mut reviewed = Reviewed::default();
         reviewed.add_whole_file("tests/test_api.py", 20);
         reviewed.add_whole_file("src/render.py", 10);
-        reviewed.add_batch_context(3, "tests/test_api.py");
+        reviewed.add_batch_context(3, &std::collections::HashSet::new(), "tests/test_api.py");
         let index = LexicalIndex::build(&[], &LanguageRegistry::new());
         let mut agents = two_findings();
         let v = validate_batch(

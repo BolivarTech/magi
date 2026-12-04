@@ -3077,6 +3077,7 @@ fn record_shown_context(
             continue;
         }
         let changes = hunk_changes(batch);
+        let reviewed_files: HashSet<&str> = batch.items.iter().map(BatchItem::file).collect();
         for item in items {
             match explained_unit(&changes, item) {
                 Some((first, last)) => reviewed.add_lines(&item.file, first, last),
@@ -3084,7 +3085,7 @@ fn record_shown_context(
                     reviewed.add_context_file(&item.file);
                     // REQ-T06c: context in a batch that reviews none of the file.
                     if batch.items.iter().all(|i| i.file() != item.file) {
-                        reviewed.add_batch_context(batch.index, &item.file);
+                        reviewed.add_batch_context(batch.index, &reviewed_files, &item.file);
                     }
                 }
             }
