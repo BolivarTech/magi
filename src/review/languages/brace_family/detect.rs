@@ -68,11 +68,13 @@ fn after_closing_parenthesis(text: &str) -> Option<usize> {
 /// The argument lists of the call that opens `text` (which starts at the call's `(`), with the calls chained right
 /// after it: `.name(…)`, `?.name(…)` or `(…)`, blanks allowed around the `.` and before the `(`. Read through the
 /// last chained call, so `foo(a).then(r => r)` keeps its arrow and `foo(a) + (b => b)` leaves its arrow out
-/// ([`BraceFamilyExtractor::one_line_call_name`]). An argument list that does not close yields all of `text`, as
-/// before. O(n) in the text: each step moves past the list it reads.
+/// ([`BraceFamilyExtractor::one_line_call_name`]). A first argument list that does not close yields `""`: the
+/// caller only reads a line whose groups balance, so an unclosed list means the line was misread (a regex literal
+/// the lexer missed, or a stray `]`), and reading nothing leaves the line a gap unit, the safe side, instead of
+/// taking an arrow outside the call for the call's own. O(n) in the text: each step moves past the list it reads.
 fn call_arguments(text: &str) -> &str {
     let Some(mut end) = after_closing_parenthesis(text) else {
-        return text;
+        return "";
     };
     loop {
         let rest = text.get(end..).unwrap_or("");
