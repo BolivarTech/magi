@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! Deterministic validation of the findings a batch returned (REQ-RV09).
 
@@ -254,6 +254,10 @@ fn check(
 ) -> Option<(DiscardCause, Option<String>)> {
     finding.file.as_ref()?;
     let (file, line) = location;
+    // A file this batch also reviews is never recorded as its context: `pipeline::record_shown_context` checks
+    // `batch.items.iter().all(|i| i.file() != item.file)` before `add_batch_context`; pinned by
+    // `a_file_reviewed_and_shown_as_context_in_the_same_batch_is_not_context_only` and
+    // `a_file_reviewed_as_a_unit_or_whole_is_not_context_only_in_that_batch`.
     if reviewed.context_only_in(batch, file) {
         return Some((DiscardCause::ContextOnly, None));
     }

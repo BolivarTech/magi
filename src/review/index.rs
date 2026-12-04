@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! In-memory lexical index and the record of what a review showed (REQ-RV09, REQ-RV19).
 
@@ -558,6 +558,10 @@ impl Reviewed {
     ///
     /// Precondition: call it only for a file that no item of `batch` reviews (a hunk, a unit or
     /// a whole file); `Reviewed` keeps no per-batch record of what was reviewed and cannot check.
+    /// Its one caller, `pipeline::record_shown_context`, checks this
+    /// (`batch.items.iter().all(|i| i.file() != item.file)`); pinned by
+    /// `a_file_reviewed_and_shown_as_context_in_the_same_batch_is_not_context_only` and
+    /// `a_file_reviewed_as_a_unit_or_whole_is_not_context_only_in_that_batch`.
     ///
     /// # Arguments
     ///
