@@ -2441,13 +2441,13 @@ mod tests {
             ),
             (
                 "a_test.go",
-                "package p\n\nvar a = 1\nfoo(\"x\", func() { f() })\nvar b = 2\n",
+                "package p\n\nvar a = 1\nit(\"x\", () => { f(); });\nvar b = 2\n",
                 4,
                 false,
             ),
             (
                 "a_test.c",
-                "int a = 1;\nfoo(\"x\", func() { f() })\nint b = 2;\n",
+                "int a = 1;\nit(\"x\", () => { f(); });\nint b = 2;\n",
                 2,
                 false,
             ),
