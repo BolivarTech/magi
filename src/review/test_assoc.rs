@@ -4560,6 +4560,7 @@ mod tests {
         PAIR_VISITS.with(|visits| visits.set(0));
         let (a, u) = associated(&[("src/a.rs", &text)], &rows);
         let visits = PAIR_VISITS.with(std::cell::Cell::get);
+        assert!(visits > 0, "fixture: the counted walk ran");
         let bound = PAIR_VISITS_PER_ITEM * (HOSTILE_PAIR_UNITS + HOSTILE_PAIR_TESTS);
         assert!(visits <= bound, "{visits} candidate visits, bound {bound}");
         let relations: usize = u.iter().map(|k| a.tests_of(k).len()).sum();
@@ -4597,6 +4598,7 @@ mod tests {
         PAIR_VISITS.with(|visits| visits.set(0));
         let (a, u) = associated(&[("src/a.py", &code), ("tests/test_a.py", &tests)], &rows);
         let visits = PAIR_VISITS.with(std::cell::Cell::get);
+        assert!(visits > 0, "fixture: the counted walk ran");
         let bound = PAIR_VISITS_PER_ITEM * (HOSTILE_PAIR_UNITS + HOSTILE_PAIR_TESTS);
         assert!(visits <= bound, "{visits} candidate visits, bound {bound}");
         for (i, unit) in u.iter().enumerate() {
@@ -4635,6 +4637,7 @@ mod tests {
             &rows,
         );
         let visits = PAIR_VISITS.with(std::cell::Cell::get);
+        assert!(visits > 0, "fixture: the counted walk ran");
         let bound = PAIR_VISITS_PER_ITEM * (HOSTILE_PAIR_UNITS + HOSTILE_PAIR_TESTS);
         assert!(visits <= bound, "{visits} candidate visits, bound {bound}");
         for (i, unit) in u.iter().enumerate() {
@@ -5236,9 +5239,9 @@ mod tests {
     #[test]
     fn one_test_calling_thousands_of_changed_units_associates_each_of_them() {
         // I-N1: the identifiers a test unit calls are computed once per review, so a single test that
-        // calls thousands of changed units costs one pass over its text, not one pass per unit.
-        // Structural, not timed (timing asserts are flaky under the suite's Argon2 load): the test
-        // must finish and associate every unit.
+        // calls thousands of changed units costs one pass over its text. This test guards the functional
+        // result at that scale (every unit associates); the cost itself is guarded by the `PAIR_VISITS` tests
+        // above, not here.
         const UNITS: usize = 5_000;
         let code: String = (0..UNITS)
             .map(|i| format!("pub fn f{i}() {{}}\n"))
@@ -5896,7 +5899,8 @@ mod tests {
         assert!(a.tests_of(&u[0]).is_empty());
         // Loop2 iter11 H5: the exact state; the search completed and found nothing.
         assert_eq!(a.state(&u[0]), UnitTestState::Untested);
-        let with ="fn make() -> Svc {\n    Svc::new()\n}\n\n#[test]\nfn parses() {\n    assert_eq!(make().parse(), 1);\n}\n";
+        let with = "fn make() -> Svc {\n    Svc::new()\n}\n\n\
+                    #[test]\nfn parses() {\n    assert_eq!(make().parse(), 1);\n}\n";
         let (a, u) = associated(
             &[("src/svc.rs", &code), ("checks/x.rs", with)],
             &[("src/svc.rs", "Svc", (1, 5)), ("checks/x.rs", "", (1, 8))],
