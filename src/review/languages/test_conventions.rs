@@ -1849,8 +1849,11 @@ fn go_receiver_before(view: &str, dot: usize) -> Option<&str> {
 
 /// Every name declared with the type `*`[`GO_TEST_RECEIVER_TYPE`] in `view` (`tt *testing.T` gives `tt`), as a
 /// set; [`GO_DEFAULT_TEST_RECEIVER`] when there is none. A name is read back as a Go identifier: Unicode letters
-/// and digits and `_` (`té`). O(n): each `*` reads back only the blanks and the name right before it, which no
-/// other `*` reads, and each insertion is O(1) on average.
+/// and digits and `_` (`té`). Every name of a list sharing the type is a receiver (`a, b *testing.T` gives `a` and
+/// `b`): the read continues back over `, name` and stops at anything else, or at a name that follows a `.`, which
+/// is the end of a type (`a *testing.T, b *testing.T` never gives `T`). O(n): each `*` reads back only the blanks
+/// and names between it and the previous type or the opening `(`, which no other `*` reads, and each insertion is
+/// O(1) on average.
 fn go_receivers(view: &str) -> HashSet<String> {
     let mut names = HashSet::new();
     for (idx, ch) in view.char_indices() {
@@ -1861,24 +1864,40 @@ fn go_receivers(view: &str) -> HashSet<String> {
         if !after.trim_start().starts_with(GO_TEST_RECEIVER_TYPE) {
             continue;
         }
-        let before = view.get(..idx).unwrap_or("").trim_end();
-        let mut collected = Vec::new();
-        for c in before.chars().rev() {
-            if c.is_alphanumeric() || c == '_' {
-                collected.push(c);
-            } else {
+        let mut rest = view.get(..idx).unwrap_or("");
+        let mut first = true;
+        while let Some((name, head)) = go_name_before(rest) {
+            if !first && head.ends_with('.') {
                 break;
             }
+            names.insert(name.to_string());
+            first = false;
+            match head.strip_suffix(',') {
+                Some(prev) => rest = prev,
+                None => break,
+            }
         }
-        if collected.is_empty() {
-            continue;
-        }
-        names.insert(collected.into_iter().rev().collect::<String>());
     }
     if names.is_empty() {
         names.insert(GO_DEFAULT_TEST_RECEIVER.to_string());
     }
     names
+}
+
+/// The Go identifier that ends `text` after its trailing blanks are dropped, with the text before it, itself
+/// without trailing blanks; `None` when no identifier ends there. A helper of [`go_receivers`]. O(m) for the m
+/// bytes of the blanks and the identifier.
+fn go_name_before(text: &str) -> Option<(&str, &str)> {
+    let trimmed = text.trim_end();
+    let start = trimmed
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| c.is_alphanumeric() || c == '_')
+        .last()
+        .map(|(i, _)| i)?;
+    let name = trimmed.get(start..)?;
+    let head = trimmed.get(..start)?.trim_end();
+    Some((name, head))
 }
 
 /// Rust skips (REQ-T16d): [`RUST_SKIP_MARK`] followed, after any blanks, by one of [`RUST_SKIP_MARK_FOLLOWERS`], in
