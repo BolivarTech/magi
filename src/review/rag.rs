@@ -79,7 +79,8 @@ pub struct ContextItem {
 /// The context that fits a batch, and what was left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assembled {
-    /// The items that entered, in priority order.
+    /// The items that entered: in priority order, except that a test that took a definition's or a caller's span
+    /// keeps that item's place; readers that trim re-sort by kind (`pipeline::kind_rank`).
     pub items: Vec<ContextItem>,
     /// The items left out, in priority order.
     pub trimmed: Vec<(ContextKind, String)>,

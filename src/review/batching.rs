@@ -1531,9 +1531,10 @@ fn hunk_items(path: &str, diff: &str) -> Result<Vec<BatchItem>, ReviewError> {
 }
 
 /// The new-side `(first, last)` ranges of a diff's hunks, in diff order; a hunk with an empty new
-/// side (a pure deletion) is left out, and a malformed or combined (`@@@`) header is skipped. The
-/// same reading of a hunk header as [`hunk_items`], for a caller that needs only the lines a diff
-/// touches on the new side. O(bytes of `diff`).
+/// side (a pure deletion) is left out: the new-side ranges of the headers [`hunk_items`] accepts,
+/// for a caller that needs only the lines a diff touches on the new side. A malformed or combined
+/// (`@@@`) header is skipped here and refused by [`hunk_items`], which always runs after.
+/// O(bytes of `diff`).
 pub(crate) fn new_side_hunks(diff: &str) -> Vec<(u32, u32)> {
     diff.lines()
         .filter(|l| is_hunk_header(l))

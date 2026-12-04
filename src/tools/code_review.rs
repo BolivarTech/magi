@@ -6312,7 +6312,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_test_is_never_also_sent_as_a_caller() {
-        // T-S27, REQ-T10d
+        // T-S27, REQ-T10d. [Loop2 iter15 D9] The test is outside the range, so not in the index: the caller
+        // assertion below cannot fail here, and `a_changed_test_never_takes_a_caller_slot` guards REQ-T10d. What
+        // this one measures is the single delivery of the test frame.
         let (_t, ws) = two_commits(
             &[("src/app.py", APP_V1), ("tests/unit/test_app.py", TEST_APP)],
             &[("src/app.py", Some(APP_V2))],

@@ -247,8 +247,9 @@ pub struct StoreRag<'a> {
     pub withheld_history: Mutex<BTreeMap<String, String>>,
     /// The escaped cost of each associated test charged so far, by its companion key (`None` when
     /// it could not be read back): the planner, the pre-check and the delivery ask `reserve` for the
-    /// same tests again and again, and a test's text is copied to be costed once per review, not
-    /// once per question. Freed with the source, at the end of the review.
+    /// same tests again and again, so a test's text is copied once per review to cost it for the
+    /// planner, not once per question; the delivery reads and escapes it again when it sends it.
+    /// Freed with the source, at the end of the review.
     test_costs: Mutex<BTreeMap<String, Option<usize>>>,
 }
 

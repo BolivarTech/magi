@@ -268,8 +268,9 @@ impl TestAssociation {
     /// * **Caps** (REQ-T15 c/d): at most `MAX_CANDIDATE_READS` candidate reads and
     ///   `MAX_CANDIDATE_BYTES` candidate bytes per review (the read that would pass the byte cap
     ///   is discarded whole), and at most `MAX_ASSOCIATIONS` relations. Past a cap nothing more
-    ///   is read or stored, and every unit not yet Tested is Undetermined. The memory peak of the
-    ///   reads is `MAX_CANDIDATE_BYTES` plus one file under the source's per-file cap.
+    ///   is read or stored, and every unit not yet Tested is Undetermined. The candidate reads peak
+    ///   at `MAX_CANDIDATE_BYTES` plus one file under the source's per-file cap; the range files'
+    ///   code-only views, spans and definition units add O(bytes of the range) on top.
     ///
     /// A range file is identified by [`ReviewFile::path`], its new path; a rename's old path is
     /// never used. Every candidate read and not associated (left out, over a cap, or holding no
@@ -1762,10 +1763,10 @@ impl<'a> Search<'a> {
             }
         }
         // MAGI FIX (Loop3 2A L2): an empty name or the `unnamed` sentinel was searched as `unnamed(`, found
-        // nothing and read the unit as «no hay»; neither is callable, so it is dropped before the emptiness check.
+        // nothing and read the unit as «none found»; neither is callable, so it is dropped before the emptiness check.
         // MAGI FIX (Loop2 iter14 L1): an anonymous class keeps its method names, but U27 confirms a method call
         // only by an owner signal, and a signal that is empty or the sentinel no test can write: such a unit is
-        // never confirmable, so it is incomplete too, not «no hay».
+        // never confirmable, so it is incomplete too, not «none found».
         let unnameable = |s: &String| s.is_empty() || s == UNNAMED_CONSTRUCT;
         for ((names, flag), signals) in self
             .names
@@ -2849,7 +2850,7 @@ mod tests {
         // occurrences after the first few: the common-name count saw too few callers, the test's call (listed first)
         // associated by reference and the unit read Tested on an undercounted cut. An index past its cap cannot
         // tell a common name from a rare one, so the reference route is cut and the unit is Undetermined (REQ-T14c,
-        // «índice que llegó a su tope»).
+        // «an index that reached its cap»).
         let mut new: Vec<(String, String)> = vec![
             (
                 "checks/x.rs".into(),
@@ -2994,7 +2995,7 @@ mod tests {
 
     #[test]
     fn a_combined_jest_only_each_test_associates_its_code() {
-        // L3: a file holding only `it.only.each` tests had no test unit, so `pay` read as «no hay».
+        // L3: a file holding only `it.only.each` tests had no test unit, so `pay` read as «none found».
         let (a, u) = associated(
             &[
                 ("src/pay.js", "export function pay(a) {\n  return a;\n}\n"),
@@ -3279,8 +3280,8 @@ mod tests {
     #[test]
     fn an_unnamed_default_export_is_undetermined_not_untested() {
         // [Loop3 2A L2] `export default function() {}` is named by the `unnamed` sentinel, never a callable name. The
-        // test calls the default import as `pay()`, so a search for `unnamed(` found nothing and read the unit as «no
-        // hay» (REQ-T14c). A unit with no callable name is never searched by name: it is incomplete.
+        // test calls the default import as `pay()`, so a search for `unnamed(` found nothing and read the unit as «none
+        // found» (REQ-T14c). A unit with no callable name is never searched by name: it is incomplete.
         let (a, u) = associated(
             &[
                 ("src/pay.js", "export default function() {\n  return 1;\n}\n"),
@@ -3605,12 +3606,14 @@ mod tests {
     }
 
     #[test]
-    fn a_candidate_path_that_is_a_directory_or_escapes_the_workspace_is_not_read() {
-        // Review Focus 1. [PM-P-C8] The plan's fixture was the one of `no_test_anywhere_searched_is_untested`
-        // with a weaker assertion, so it measured nothing of its own. A directory or a refused link is, to the
+    fn a_candidate_read_that_fails_leaves_the_unit_undetermined() {
+        // Review Focus 1. [Loop2 iter15 D4] Named for what it measures: a failing read; the source's own refusal of
+        // a directory or a link is pinned at source.rs.
+        // [PM-P-C8] The plan's fixture was the one of `no_test_anywhere_searched_is_untested` with a weaker
+        // assertion, so it measured nothing of its own. A directory or a refused link is, to the
         // association, a candidate whose read FAILS (the real source refuses the link itself, source.rs:1972):
         // the search is incomplete, so the unit is Undetermined, never Untested, and nothing panics (REQ-T07,
-        // spec §7: «si algo falla dentro de test_assoc, la unidad queda no determinado»).
+        // spec §7: «if anything fails inside test_assoc, the unit is undetermined»).
         struct CandidateFails(MapSource);
         impl ContentSource for CandidateFails {
             fn read(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
@@ -3988,7 +3991,7 @@ mod tests {
 
     #[test]
     fn a_candidate_over_the_source_size_cap_is_not_associated() {
-        // [CP2-1-C8] REQ-T15 (b), «sobre el tope de tamaño»: the source refuses the file with `TooLarge`.
+        // [CP2-1-C8] REQ-T15 (b), «over the size cap»: the source refuses the file with `TooLarge`.
         struct TooLargeCandidate(MapSource);
         impl ContentSource for TooLargeCandidate {
             fn read(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
@@ -4976,7 +4979,7 @@ mod tests {
     #[test]
     fn a_unit_the_association_never_searched_is_undetermined() {
         // [CP2-3-C5] T6's batch_notes asks the state of every changed unit of a batch; one the association was not
-        // given must never read as «no hay» (REQ-T14c). Fails in Red by the `todo!()` of `empty`.
+        // given must never read as «none found» (REQ-T14c). Fails in Red by the `todo!()` of `empty`.
         let unit = UnitKey {
             file: "src/a.rs".into(),
             lines: (1, 1),
@@ -4992,7 +4995,7 @@ mod tests {
     #[test]
     fn a_candidate_shared_by_two_code_files_leaves_both_undetermined() {
         // [RD3-D7] T-S4 when the test is NOT in the range: tests/test_app.py is a candidate path of both src/app.py and
-        // lib/app.py (same base name), so the path pairs it with neither (REQ-T02, «dos candidatos») and the search is
+        // lib/app.py (same base name), so the path pairs it with neither (REQ-T02, «two candidates») and the search is
         // not complete: both units are Undetermined, never Untested (REQ-T14c). T6's `an_undetermined_unit_gets_no_line`
         // depends on it and no T3 test pinned it: a prototype that passed every other T3 test read the candidate for
         // `src/app.py`, found no call and emitted REQ-T14 there (measured, third dry run).

@@ -2487,9 +2487,11 @@ fn python_class_body_ends(lines: &[(usize, &str)]) -> Vec<Option<usize>> {
     ends
 }
 
-/// The most lines of a `pytestmark = …` value read, its first line included. A security bound on untrusted text,
-/// not a measurement: a real mark list spans a few lines, and this starting point leaves wide headroom. A value
-/// whose bracket is still open past it is read only that far, so many unclosed assignments never reread the file.
+/// The most lines read for one value of a mark or annotation, its first line included: a `pytestmark = …` value, a
+/// Python decorator span (`python_decorator_ends`, `python_first_decorator`) and a Java annotation's argument
+/// continuation (`annotation_runs`). A bound on untrusted text, not a measurement: a real mark list spans a few
+/// lines, and this starting point leaves wide headroom. A value whose bracket is still open past it is read only
+/// that far, so many unclosed assignments never reread the file.
 const MAX_PYTESTMARK_VALUE_LINES: usize = 64;
 
 /// The number of leading whitespace characters (spaces or tabs) of `line`. O(n).
