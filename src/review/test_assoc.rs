@@ -5133,15 +5133,38 @@ mod tests {
         );
         let long = format!("parse::<{}>(x)", "A".repeat(4096));
         assert!(!calls(&long, "parse"), "past the bound: no call");
+        // Loop2 iter11 L4: the contract changes here. A line break no longer ends the scan, since rustfmt breaks a
+        // long turbofish over lines; the byte bound alone keeps each occurrence O(1), across lines too.
         assert!(
-            !calls("parse::<\n>(x)", "parse"),
-            "a line break ends the scan"
+            calls("parse::<\n    u32,\n>(x)", "parse"),
+            "rustfmt breaks a long turbofish over lines"
+        );
+        assert!(
+            !calls(&format!("parse::<{}>(x)", "A\n".repeat(2048)), "parse"),
+            "the byte bound still holds across lines"
         );
         assert!(!calls("parse::<u32; x>(x)", "parse"), "a `;` ends the scan");
         assert!(
             !calls("parse::<u32 { x }>(x)", "parse"),
             "a brace ends the scan"
         );
+    }
+
+    #[test]
+    fn a_turbofish_split_over_lines_is_a_call() {
+        // Loop2 iter11 L4: rustfmt breaks a long turbofish over lines; read as no call, the unit got a false REQ-T14
+        // line. The test unit's whole range is read for calls, not one line.
+        let (a, u) = associated(
+            &[
+                ("src/a.rs", "pub fn parse<T>() {}\n"),
+                (
+                    "checks/x.rs",
+                    "#[test]\nfn t() {\n    let _ = parse::<\n        u32,\n    >();\n    assert!(true);\n}\n",
+                ),
+            ],
+            &[("src/a.rs", "parse", (1, 1)), ("checks/x.rs", "", (1, 7))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Tested);
     }
 
     #[test]
