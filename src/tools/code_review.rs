@@ -7566,7 +7566,9 @@ mod tests {
             "from app import parse\n\ndef test_parse():\n    assert parse() is None\n{}",
             python_function("pad", lines_for(limit, 20)) /* [RD-D8] the rewritten hunk shows each line twice */
         );
-        let t_v2 = t_v1.replace(" = ", " =  "); // [RD-D8] every body line changes: the test hunk is large
+        // [RD-D8] every body line changes: the test hunk is large. [Loop2 iter15 L1] `test_parse` changes too: a test
+        // reached only by the hunk's context lines is not changed and names no other batch.
+        let t_v2 = t_v1.replace(" = ", " =  ").replace("is None", "is  None");
         let (_t, ws) = two_commits(
             &[("src/app.py", &code), ("tests/unit/test_app.py", &t_v1)],
             &[
