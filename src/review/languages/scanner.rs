@@ -699,6 +699,14 @@ impl CodeScanner {
                     if self.rules.raw_strings == RawStringSyntax::CppDelimited {
                         if let Some((delimiter, skip)) = cpp_raw_string_start(&chars, i) {
                             last_code = Some(STRING_MARK);
+                            // [Loop2 iter15 L5] Only the prefix and the quote stay code, as other literals keep
+                            // their quote: a delimiter and its `(` left in the view read as a call (`R"json(`).
+                            let quote_end = i + skip.saturating_sub(delimiter.len() + 1);
+                            if self.record_code {
+                                self.mark_step(step, quote_end, false);
+                                step = Some((quote_end, true));
+                                blank_step = true;
+                            }
                             self.state = LexicalState::CppRawString { delimiter };
                             i += skip;
                             continue;
@@ -1194,7 +1202,7 @@ impl CodeScanner {
 /// with every byte of a comment (its delimiters included) and of the text and closing delimiter
 /// of a string, character, template or regex literal replaced by an ASCII space. Line breaks are
 /// kept, so byte offsets and line numbers match `text`. The opening delimiter of a literal (`"`,
-/// `'`, a backtick, `r#"`, `R"(`, a regex's `/`) stays, so a caller can find a literal in the view
+/// `'`, a backtick, `r#"`, the `R"` of `R"delim(`, a regex's `/`) stays, so a caller can find a literal in the view
 /// and read its text from `text` at the same offset; a Python string is blanked whole, prefix and
 /// quotes included. The code of a template expression (`${...}`) stays code.
 ///
