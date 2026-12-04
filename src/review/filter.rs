@@ -1109,8 +1109,8 @@ pub fn ignored_paths(
 /// # Errors
 ///
 /// [`ReviewError::Git`] when git fails, when a candidate holds a NUL byte, and when git's answer
-/// cannot be parsed or names a path that was not asked about. A caller reads no candidate then
-/// (fail closed).
+/// holds a name that is not UTF-8 or names a path that was not written to its stdin (a refused
+/// `:` candidate included). A caller reads no candidate then (fail closed).
 ///
 /// A candidate starting with `:` is refused (returned in the set) without being asked about.
 ///
@@ -1131,6 +1131,8 @@ pub fn ignored_candidates(
     }
     let mut stdin = Vec::new();
     let mut refused = HashSet::new();
+    // The candidates written to git's stdin: the only names its answer may hold.
+    let mut asked: HashSet<&str> = HashSet::new();
     for path in candidates {
         if path.contains('\0') {
             return Err(ReviewError::Git(
@@ -1143,6 +1145,7 @@ pub fn ignored_candidates(
             refused.insert(path.clone());
             continue;
         }
+        asked.insert(path.as_str());
         stdin.extend_from_slice(path.as_bytes());
         stdin.push(0);
     }
@@ -1158,8 +1161,12 @@ pub fn ignored_candidates(
         return Ok(refused);
     };
     let (names, not_utf8) = split_nul(&out);
-    let asked: HashSet<&str> = candidates.iter().map(String::as_str).collect();
-    if !not_utf8.is_empty() || names.iter().any(|n| !asked.contains(n.as_str())) {
+    if !not_utf8.is_empty() {
+        return Err(ReviewError::Git(
+            "git check-ignore answered a path that is not UTF-8".to_string(),
+        ));
+    }
+    if names.iter().any(|n| !asked.contains(n.as_str())) {
         return Err(ReviewError::Git(
             "git check-ignore answered a path that was not asked about".to_string(),
         ));
