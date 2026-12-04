@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::batching::{item_reviews, new_side_hunks, places_unit, BatchItem};
 use super::context::file_extension;
 use super::filter::content_verdict;
-use super::index::{definition_units, LexicalIndex, MAX_DEFINITION_DEPTH};
+use super::index::{definition_units, identifier_runs, LexicalIndex, MAX_DEFINITION_DEPTH};
 use super::input::ReviewFile;
 use super::languages::brace_family::UNNAMED_CONSTRUCT;
 use super::languages::{
@@ -902,8 +902,8 @@ fn mark_text(file_text: &str, unit: &SemanticUnit) -> String {
 /// The identifiers `view[from..to]` calls, as byte ranges of `view`, sorted by their text and
 /// without repeats, so a lookup is a binary search ([`TestFile::calls`]).
 ///
-/// A call is a whole identifier (a maximal run of alphanumeric characters and `_`, so `.name(`
-/// counts) immediately followed by `(`, or by a turbofish and then `(` (`name::<T>(`, the
+/// A call is a whole identifier (a maximal run of alphanumeric characters, `_` and `$`, so `.name(`
+/// counts and `$name(` is a call of `$name`, not of `name`) immediately followed by `(`, or by a turbofish and then `(` (`name::<T>(`, the
 /// turbofish scanned at most [`MAX_TURBOFISH_BYTES`]). Declared limits: a Java explicit type
 /// argument (`Pay.<T>pay(`), a generic call written with angle brackets (`pay<T>(`, TypeScript or
 /// Java), a space before `(`, and a turbofish holding `(` (`parse::<fn(u32)>(`) are not read as
@@ -920,16 +920,18 @@ fn file_identifiers(view: &str) -> Vec<(usize, usize)> {
     identifiers_where(view, 0, view.len(), |_| true)
 }
 
-/// The identifiers of `view[from..to]` (maximal runs of alphanumeric characters and `_`) for
-/// which `keep` holds on the text right after them, as byte ranges of `view` sorted by their text
-/// and without repeats. O(n + k·log k) for n bytes and k identifiers kept, plus what `keep` costs.
+/// The identifiers of `view[from..to]` (maximal runs of alphanumeric characters, `_` and `$`, the
+/// characters the brace-family extractor names units with) for which `keep` holds on the text
+/// right after them, as byte ranges of `view` sorted by their text and without repeats. O(n +
+/// k·log k) for n bytes and k identifiers kept, plus what `keep` costs.
 fn identifiers_where(
     view: &str,
     from: usize,
     to: usize,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<(usize, usize)> {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    // MAGI FIX (Loop2 iter10 L2): `$` split `$helper(` into `helper`, while the extractor names the unit `$helper`.
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let text = view.get(from..to).unwrap_or("");
     let mut kept = Vec::new();
     let mut start: Option<usize> = None;
@@ -951,6 +953,16 @@ fn identifiers_where(
     kept.sort_by(|&(a, b), &(c, d)| view.get(a..b).cmp(&view.get(c..d)));
     kept.dedup_by(|&mut (a, b), &mut (c, d)| view.get(a..b) == view.get(c..d));
     kept
+}
+
+/// The key the lexical index records `name` under: its first ASCII identifier run
+/// ([`identifier_runs`]), the name itself for an ASCII identifier (`$helper` gives `helper`), or
+/// `None` when it has none (`$`). Every line that holds `name` holds its key, so the key's places
+/// are a superset of the name's: a call check on the exact name filters them
+/// ([`TestFile::calls`]), and the common-name count may count in excess, the safe direction (a
+/// name counted common leaves its unit Undetermined, never Untested). O(n) in the name.
+fn index_key(name: &str) -> Option<&str> {
+    identifier_runs(name).next()
 }
 
 /// Whether `view` calls `name` ([`called_identifiers`] over the whole view). For tests of the call
@@ -2074,7 +2086,8 @@ impl<'a> Search<'a> {
     /// counted in the narrowest unit around it, as `rag::callers_for` counts callers (a method, not
     /// its class). Every name is common when the index stopped recording occurrences
     /// ([`LexicalIndex::callers_complete`] is false): the callers past the cap are not counted, so
-    /// no name can be shown rare (REQ-T14c, an index at its cap). Memorized per name;
+    /// no name can be shown rare (REQ-T14c, an index at its cap). Occurrences are read under the
+    /// name's [`index_key`]; a name with none is common. Memorized per name;
     /// O(occurrences of `name` · depth · log s).
     fn is_common(&mut self, name: &str) -> bool {
         // MAGI FIX (Loop3 2A L3): past the occurrence cap a name with more than
@@ -2085,9 +2098,14 @@ impl<'a> Search<'a> {
         if let Some(&known) = self.common.get(name) {
             return known;
         }
+        // MAGI FIX (Loop2 iter10 L2): the index records `$helper` as `helper`; a name with no
+        // index key (`$`) cannot be counted, so it is common (Undetermined, never Untested).
+        let Some(key) = index_key(name) else {
+            return true;
+        };
         let defined = self.index.definitions(name);
         let mut callers: BTreeSet<(usize, u32, u32)> = BTreeSet::new();
-        for (file, line) in self.index.occurrences(name) {
+        for (file, line) in self.index.occurrences(key) {
             if defined
                 .iter()
                 .any(|(f, a, b)| f == file && (*a..=*b).contains(&line))
@@ -2180,13 +2198,14 @@ impl<'a> Search<'a> {
     }
 
     /// The range test units that call `name`, grouped by range position, both in position order:
-    /// every occurrence of `name` in a range file that is not infrastructure, kept when the test
+    /// every occurrence of `name` (read under its [`index_key`]) in a range file that is not
+    /// infrastructure, kept when the test
     /// unit around it calls `name` ([`TestFile::calls`]). O(o·log o + c) for the o occurrences of
     /// `name` and the cost c of the call checks.
     fn places_calling(&self, name: &str) -> CallPlaces {
         let candidates: BTreeSet<(usize, usize)> = self
             .index
-            .occurrences(name)
+            .occurrences(index_key(name).unwrap_or(name))
             .inspect(|_| count_pair_visit())
             .filter_map(|(file, line)| {
                 let pos = *self.range_pos.get(file)?;
