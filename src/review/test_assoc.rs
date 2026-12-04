@@ -1675,7 +1675,9 @@ impl<'a> Search<'a> {
     /// container names when it is a container itself (a class's header piece). Unit keys are
     /// untouched: only the names searched change. An empty name and the [`UNNAMED_CONSTRUCT`]
     /// sentinel (`<anonymous>`, which no identifier can spell) are dropped, and a
-    /// unit left with no name cannot be searched by call: it is incomplete. The old side read for an old-side unit is released when the search ends, like
+    /// unit left with no name cannot be searched by call: it is incomplete; a container whose only
+    /// confirming name is the sentinel cannot have a method call confirmed (U27): it is incomplete
+    /// too. The old side read for an old-side unit is released when the search ends, like
     /// a candidate it does not keep. Each file and side is named once; a unit's container is found by
     /// binary search over the file's containers sorted by lines ([`container_at`]), so U changed units of
     /// a file of C containers cost O(U log C) comparisons, never U × C.
@@ -1736,9 +1738,19 @@ impl<'a> Search<'a> {
         }
         // MAGI FIX (Loop3 2A L2): an empty name or the `unnamed` sentinel was searched as `unnamed(`, found
         // nothing and read the unit as «no hay»; neither is callable, so it is dropped before the emptiness check.
-        for (names, flag) in self.names.iter_mut().zip(self.incomplete.iter_mut()) {
+        // MAGI FIX (Loop2 iter14 L1): an anonymous class keeps its method names, but U27 confirms a method call
+        // only by an owner signal, and a signal that is empty or the sentinel no test can write: such a unit is
+        // never confirmable, so it is incomplete too, not «no hay».
+        let unnameable = |s: &String| s.is_empty() || s == UNNAMED_CONSTRUCT;
+        for ((names, flag), signals) in self
+            .names
+            .iter_mut()
+            .zip(self.incomplete.iter_mut())
+            .zip(&self.owners)
+        {
             names.retain(|name| !name.is_empty() && name != UNNAMED_CONSTRUCT);
-            if names.is_empty() {
+            let unconfirmable = !signals.is_empty() && signals.iter().all(unnameable);
+            if names.is_empty() || unconfirmable {
                 *flag = true;
             }
         }
