@@ -273,9 +273,23 @@ fn cut_bytes(s: &str, max: usize) -> String {
     cut
 }
 
+/// `s` keeping at most its last `max` bytes on a character boundary, preceded by
+/// [`LABEL_CUT_MARK`] when it was longer: the cut of a path, whose file name is at its end
+/// ([`note_line`]). The same length bound as [`cut_bytes`]. O(n).
+fn cut_bytes_from_head(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut start = s.len().saturating_sub(max);
+    while !s.is_char_boundary(start) {
+        start = start.saturating_add(1);
+    }
+    format!("{LABEL_CUT_MARK}{}", s.get(start..).unwrap_or_default())
+}
+
 /// One note: the unit's path ([`display_path`]) and its label, each masked ([`mask_secrets`]),
 /// escaped ([`escape_fence`], then control characters) and cut to [`MAX_NOTE_FIELD_BYTES`]
-/// bytes ([`cut_bytes`]), followed by `text`. The result is one line: no character of the path or the label
+/// bytes (the path keeps its end, [`cut_bytes_from_head`]; the label its start, [`cut_bytes`]), followed by `text`. The result is one line: no character of the path or the label
 /// can end it, open a frame or forge another note ([CP2-2-C11]). A backtick is kept, so it can close the
 /// inline-code span early; that changes only how the line reads.
 ///
@@ -291,18 +305,15 @@ fn note_line(path: &str, label: &str, text: &str) -> Option<String> {
     {
         return None;
     }
-    let field = |s: &str| {
-        cut_bytes(
-            &crate::review::secrets::escape_controls(&escape_fence(&mask_secrets(s))),
-            MAX_NOTE_FIELD_BYTES,
-        )
-    };
+    let escaped =
+        |s: &str| crate::review::secrets::escape_controls(&escape_fence(&mask_secrets(s)));
     // The path needs no `leaks_secret` check of its own: `display_path` redacts the whole path when
     // `find_secret`, a strip view or `leaks_secret` flags it (secrets.rs `display_path`).
+    // [Loop2 iter15 L4] A path keeps its end, where the file name is: a head cut lost it on deep paths.
     Some(format!(
         "{}{NOTE_PATH_SEPARATOR}{}{NOTE_LABEL_SEPARATOR}{text}",
-        field(&display_path(path)),
-        field(label)
+        cut_bytes_from_head(&escaped(&display_path(path)), MAX_NOTE_FIELD_BYTES),
+        cut_bytes(&escaped(label), MAX_NOTE_FIELD_BYTES)
     ))
 }
 
