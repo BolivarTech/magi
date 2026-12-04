@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-03
 
 //! The git runner of `code-review`: an untrusted repository's config and environment never run
 //! code, and no git output takes more memory than its cap.
@@ -1003,6 +1003,37 @@ mod tests {
             ])
             .into_iter()
             .collect();
+            assert_eq!(ignored, expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_candidate_with_glob_characters_gets_the_verdict_of_its_own_name() {
+        // Loop2 iter11 F31: the stdin call lifts GIT_LITERAL_PATHSPECS, but check-ignore matches each path's literal
+        // string against the rules and never expands it against the tree.
+        let d = repo();
+        std::fs::create_dir_all(d.path().join("tests")).expect("dir");
+        std::fs::write(
+            d.path().join(".gitignore"),
+            "tests/test_0.py\ntests/*_x.py\n",
+        )
+        .expect("write");
+        std::fs::write(d.path().join("tests/test_0.py"), "x = 1\n").expect("write");
+        std::fs::write(d.path().join("tests/test_[0].py"), "x = 1\n").expect("write");
+        let g = ScrubbedGit::new(d.path().to_path_buf());
+        let asked = candidates(&[
+            "tests/test_[0].py",
+            "tests/te?t_0.py",
+            "tests/a*_x.py",
+            "tests/[ab]_x.py",
+        ]);
+        for input in [ReviewInput::Uncommitted, ReviewInput::Directory(".".into())] {
+            let ignored = magi_rs::review::filter::ignored_candidates(&input, &asked, d.path(), &g)
+                .expect("no answer outside the asked set");
+            let expected: std::collections::HashSet<String> =
+                candidates(&["tests/a*_x.py", "tests/[ab]_x.py"])
+                    .into_iter()
+                    .collect();
             assert_eq!(ignored, expected, "{input:?}");
         }
     }
