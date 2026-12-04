@@ -568,8 +568,9 @@ impl Reviewed {
         reviewed_files: &HashSet<&str>,
         file: &str,
     ) {
-        let _ = reviewed_files;
-        self.batch_context.insert((batch, file.to_string()));
+        if !reviewed_files.contains(file) {
+            self.batch_context.insert((batch, file.to_string()));
+        }
     }
 
     /// Whether `batch` showed `file` only as retrieved context, as recorded by

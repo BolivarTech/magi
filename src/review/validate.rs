@@ -254,8 +254,8 @@ fn check(
 ) -> Option<(DiscardCause, Option<String>)> {
     finding.file.as_ref()?;
     let (file, line) = location;
-    // A file this batch also reviews is never recorded as its context: `pipeline::record_shown_context` checks
-    // `batch.items.iter().all(|i| i.file() != item.file)` before `add_batch_context`; pinned by
+    // A file this batch also reviews is never recorded as its context: `Reviewed::add_batch_context` skips every
+    // file of the batch's own items; pinned by `a_file_its_own_batch_reviews_is_never_recorded_as_that_batchs_context`,
     // `a_file_reviewed_and_shown_as_context_in_the_same_batch_is_not_context_only` and
     // `a_file_reviewed_as_a_unit_or_whole_is_not_context_only_in_that_batch`.
     if reviewed.context_only_in(batch, file) {

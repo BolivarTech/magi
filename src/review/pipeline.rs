@@ -3084,9 +3084,7 @@ fn record_shown_context(
                 None => {
                     reviewed.add_context_file(&item.file);
                     // REQ-T06c: context in a batch that reviews none of the file.
-                    if batch.items.iter().all(|i| i.file() != item.file) {
-                        reviewed.add_batch_context(batch.index, &reviewed_files, &item.file);
-                    }
+                    reviewed.add_batch_context(batch.index, &reviewed_files, &item.file);
                 }
             }
         }
