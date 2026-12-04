@@ -2616,6 +2616,53 @@ mod tests {
     }
 
     #[test]
+    fn a_dollar_named_function_with_many_callers_is_a_common_name() {
+        // [Loop2 iter10 L2] The common-name count reads the index under the name's key: counted under `$helper`
+        // itself it found no caller, so a name past MAX_CALLERS_PER_NAME associated by reference.
+        let callers: String = (0..=MAX_CALLERS_PER_NAME)
+            .map(|n| format!("function c{n}() {{ return $helper({n}); }}\n"))
+            .collect();
+        let (a, u) = associated(
+            &[
+                (
+                    "lib/dom.js",
+                    "export function $helper(x) {\n  return x + 1;\n}\n",
+                ),
+                ("lib/use.js", &callers),
+                (
+                    "checks/things.test.js",
+                    "test('helper', () => {\n  expect($helper(1)).toBe(2);\n});\n",
+                ),
+            ],
+            &[
+                ("lib/dom.js", "$helper", (1, 3)),
+                ("lib/use.js", "", (1, 1)),
+                ("checks/things.test.js", "", (1, 3)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+    }
+
+    #[test]
+    fn a_function_named_only_by_a_dollar_is_undetermined_by_reference() {
+        // [Loop2 iter10 L2] `$` has no index key: its callers cannot be counted, so it is never shown Untested.
+        let (a, u) = associated(
+            &[
+                ("lib/q.js", "export function $(x) {\n  return x;\n}\n"),
+                (
+                    "checks/things.test.js",
+                    "test('q', () => {\n  expect($(1)).toBe(1);\n});\n",
+                ),
+            ],
+            &[
+                ("lib/q.js", "$", (1, 3)),
+                ("checks/things.test.js", "", (1, 3)),
+            ],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+    }
+
+    #[test]
     fn an_ambiguous_path_does_not_associate_by_path() {
         // T-S4: src/a.rs and lib/a.rs both match tests/a.rs; no reference → Undetermined.
         let (a, u) = associated(
