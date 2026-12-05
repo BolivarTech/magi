@@ -2648,6 +2648,47 @@ mod tests {
     }
 
     #[test]
+    fn a_test_in_a_reviewed_infrastructure_file_leaves_its_unit_undetermined() {
+        // [Loop2 iter16 L3] A changed @Test class in a support package, at no candidate path of the code, was dropped
+        // as infrastructure and the unit it calls read Untested ("No test associated … in the reviewed files").
+        let code = "src/main/java/a/billing/Pay.java";
+        let infra = "src/test/java/a/support/PaymentFlowTest.java";
+        let (a, u) = associated(
+            &[
+                (code, "class Pay {\n    static int pay() { return 1; }\n}\n"),
+                (
+                    infra,
+                    "class PaymentFlowTest {\n    @Test\n    void t() { assertEquals(1, Pay.pay()); }\n}\n",
+                ),
+            ],
+            &[(code, "pay", (2, 2)), (infra, "", (1, 4))],
+        );
+        assert!(
+            a.tests_of(&u[0]).is_empty(),
+            "infrastructure never pairs (REQ-T01b)"
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Undetermined);
+    }
+
+    #[test]
+    fn a_reviewed_infrastructure_file_without_a_call_leaves_its_unit_untested() {
+        // [Loop2 iter16 L3] Guard against over-applying: a support file that never calls the unit says nothing.
+        let code = "src/main/java/a/billing/Pay.java";
+        let infra = "src/test/java/a/support/PaymentFlowTest.java";
+        let (a, u) = associated(
+            &[
+                (code, "class Pay {\n    static int pay() { return 1; }\n}\n"),
+                (
+                    infra,
+                    "class PaymentFlowTest {\n    @Test\n    void t() { assertEquals(1, Other.run()); }\n}\n",
+                ),
+            ],
+            &[(code, "pay", (2, 2)), (infra, "", (1, 4))],
+        );
+        assert_eq!(a.state(&u[0]), UnitTestState::Untested);
+    }
+
+    #[test]
     fn a_test_found_by_reference_associates_without_a_path_convention() {
         // T-S2
         let (a, u) = associated(
