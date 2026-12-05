@@ -1495,7 +1495,8 @@ fn rust_has_assertion(view: &str) -> bool {
     view.match_indices('!').any(|(bang, _)| {
         let opens = view
             .get(bang.saturating_add(1)..)
-            .and_then(|rest| rest.chars().next())
+            // Rust allows whitespace (even a line break) between `!` and the opener, as `mark_then` also reads it.
+            .and_then(|rest| rest.trim_start().chars().next())
             .is_some_and(|c| RUST_MACRO_OPENERS.contains(&c));
         let before = view.get(..bang).unwrap_or("");
         let name_start = before
