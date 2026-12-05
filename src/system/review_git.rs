@@ -199,23 +199,69 @@ const QUERY_NO_MATCH_EXIT: i32 = 1;
 /// Size of each read while draining stderr.
 const DRAIN_CHUNK_BYTES: usize = 8 * 1024;
 
-/// The operator's variables that locate git's global configuration and its default excludes file
-/// (`$XDG_CONFIG_HOME/git/ignore`). Paths, never secrets. The review's git children start from a
-/// cleared environment ([`tool_child_env`]), which does not carry them: without them a global
-/// `core.excludesFile` or `$XDG_CONFIG_HOME/git/ignore` is silently skipped, and a candidate test
-/// file the operator ignores globally would be read (REQ-T15 b). Forwarded to the review's git
-/// only, never to the `bash` tool's children.
-const OPERATOR_GIT_LOCATION_ENV: &[&str] = &["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"];
+/// The operator's variables that locate or carry git's configuration: the global configuration and
+/// the default excludes file (`$XDG_CONFIG_HOME/git/ignore`), the system configuration and its
+/// switch, and the configuration git takes from the environment (`GIT_CONFIG_PARAMETERS`, and
+/// `GIT_CONFIG_COUNT` with its entries, see [`operator_git_location_env`]). The review's git
+/// children start from a cleared environment ([`tool_child_env`]), which does not carry them:
+/// without them a `core.excludesFile` set there is silently skipped, and a candidate test file the
+/// operator ignores would be read (REQ-T15 b). Forwarded to the review's git only, never to the
+/// `bash` tool's children. The values can hold credentials and are never printed.
+const OPERATOR_GIT_LOCATION_ENV: &[&str] = &[
+    "XDG_CONFIG_HOME",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    OPERATOR_GIT_CONFIG_COUNT,
+];
+
+/// The variable that declares how many `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs git reads.
+const OPERATOR_GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
+
+/// The most `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs forwarded, whatever the count says:
+/// a starting point, not a measurement, far above what an operator sets by hand.
+const MAX_OPERATOR_GIT_CONFIG_ENTRIES: usize = 64;
 
 /// Each name of [`OPERATOR_GIT_LOCATION_ENV`] that `lookup` answers, with its value, in the
-/// list's order. O(1): the list has two names.
-fn operator_git_location_env(
-    lookup: impl Fn(&str) -> Option<OsString>,
-) -> Vec<(&'static str, OsString)> {
-    OPERATOR_GIT_LOCATION_ENV
+/// list's order, then the `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` that `lookup` answers for
+/// each `n` below the count, at most [`MAX_OPERATOR_GIT_CONFIG_ENTRIES`].
+///
+/// The count is read strictly (ASCII digits only); one that is not, or none, forwards no entry.
+/// The count itself always goes as the operator set it, so git reads it as the operator's own git
+/// would: past the cap, or with a count git refuses, the missing entry or the bogus count makes
+/// every call fail, and no exclude is ever silently dropped. O(c) for the c entries forwarded.
+fn operator_git_location_env(lookup: impl Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
+    let mut env: Vec<(String, OsString)> = OPERATOR_GIT_LOCATION_ENV
         .iter()
-        .filter_map(|&name| lookup(name).map(|value| (name, value)))
-        .collect()
+        .filter_map(|&name| lookup(name).map(|value| (name.to_string(), value)))
+        .collect();
+    let count = env
+        .iter()
+        .find(|(name, _)| name == OPERATOR_GIT_CONFIG_COUNT)
+        .and_then(|(_, value)| strict_count(value))
+        .unwrap_or(0)
+        .min(MAX_OPERATOR_GIT_CONFIG_ENTRIES);
+    for n in 0..count {
+        for name in [
+            format!("GIT_CONFIG_KEY_{n}"),
+            format!("GIT_CONFIG_VALUE_{n}"),
+        ] {
+            if let Some(value) = lookup(&name) {
+                env.push((name, value));
+            }
+        }
+    }
+    env
+}
+
+/// `value` as a count when it is ASCII digits only (no sign, no space) and fits a `usize`.
+fn strict_count(value: &std::ffi::OsStr) -> Option<usize> {
+    let text = value.to_str()?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// git runner with the reviewed repository's config and the caller's environment neutralized.
@@ -235,8 +281,8 @@ pub(crate) struct ScrubbedGit {
     filters: Mutex<Option<Vec<String>>>,
     /// The git executable, resolved once ([`resolve_git`]).
     program: std::sync::OnceLock<Option<PathBuf>>,
-    /// The operator's git location variables, read once ([`operator_git_location_env`]).
-    operator_env: Vec<(&'static str, OsString)>,
+    /// The operator's git configuration variables, read once ([`operator_git_location_env`]).
+    operator_env: Vec<(String, OsString)>,
     /// Extra variables for every git child, so a test can point git at an operator config.
     #[cfg(test)]
     test_env: Vec<(String, String)>,
@@ -446,7 +492,9 @@ impl ScrubbedGit {
             .args(self.argv(args))
             .env_clear()
             .envs(tool_child_env())
-            .envs(self.operator_env.iter().map(|(name, value)| (*name, value)))
+            // The operator's own config (Loop2 iter18 U1); the `-c` settings above still win,
+            // since git applies the command line after GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS.
+            .envs(self.operator_env.iter().map(|(name, value)| (name, value)))
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_LITERAL_PATHSPECS", "1")
             // MAGI FIX (S6 loop 36): `$GIT_DIR/info/grafts` is repository data that
