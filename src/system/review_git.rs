@@ -1044,17 +1044,314 @@ mod tests {
     fn the_operators_git_location_variables_reach_the_review_git() {
         // Loop2 iter12 L2: env_clear dropped XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL, so global excludes kept there
         // were skipped and a globally ignored candidate was read.
+        // Loop2 iter18 U1: the system config location, its switch and the config git takes from the environment
+        // are forwarded too. A count that is no number forwards no entry.
         let env = operator_git_location_env(|n| Some(OsString::from(format!("/x/{n}"))));
-        let names: Vec<&str> = env.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"]);
+        let names: Vec<String> = env.iter().map(|(n, _)| n.to_string()).collect();
         assert_eq!(
-            env.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(),
+            names,
             [
-                OsString::from("/x/XDG_CONFIG_HOME"),
-                OsString::from("/x/GIT_CONFIG_GLOBAL")
+                "XDG_CONFIG_HOME",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_SYSTEM",
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_COUNT"
             ]
         );
+        assert_eq!(
+            env.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(),
+            names
+                .iter()
+                .map(|n| OsString::from(format!("/x/{n}")))
+                .collect::<Vec<_>>()
+        );
         assert!(operator_git_location_env(|_| None).is_empty());
+    }
+
+    /// The names [`operator_git_location_env`] forwards when `vars` answers the lookup.
+    fn forwarded_names(vars: &[(&str, &str)]) -> Vec<String> {
+        operator_git_location_env(|n| {
+            vars.iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, v)| OsString::from(*v))
+        })
+        .iter()
+        .map(|(n, _)| n.to_string())
+        .collect()
+    }
+
+    #[test]
+    fn the_operators_config_entries_are_forwarded_only_up_to_their_strict_count() {
+        // Loop2 iter18 U1: GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> are forwarded for n below GIT_CONFIG_COUNT only.
+        let entries: Vec<(String, String)> = (0..8)
+            .flat_map(|i| {
+                [
+                    (format!("GIT_CONFIG_KEY_{i}"), format!("k.k{i}")),
+                    (format!("GIT_CONFIG_VALUE_{i}"), format!("v{i}")),
+                ]
+            })
+            .collect();
+        let with_count = |count: &str| {
+            let mut vars: Vec<(&str, &str)> = entries
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            vars.push(("GIT_CONFIG_COUNT", count));
+            forwarded_names(&vars)
+        };
+        assert_eq!(
+            with_count("2"),
+            [
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+                "GIT_CONFIG_KEY_1",
+                "GIT_CONFIG_VALUE_1"
+            ]
+        );
+        assert_eq!(with_count("0"), ["GIT_CONFIG_COUNT"]);
+        for bogus in ["", "+1", " 1", "1 ", "1x", "-1", "0x2", "١"] {
+            assert_eq!(with_count(bogus), ["GIT_CONFIG_COUNT"], "{bogus:?}");
+        }
+        assert!(
+            forwarded_names(&[("GIT_CONFIG_KEY_0", "k.k"), ("GIT_CONFIG_VALUE_0", "v")]).is_empty(),
+            "no entry without a count"
+        );
+    }
+
+    #[test]
+    fn a_huge_operator_config_count_forwards_a_bounded_number_of_entries() {
+        // Loop2 iter18 U1: the entries read are capped, whatever count the environment declares.
+        let huge = "1000000";
+        let forwarded = operator_git_location_env(|n| match n {
+            "GIT_CONFIG_COUNT" => Some(OsString::from(huge)),
+            n if n.starts_with("GIT_CONFIG_KEY_") || n.starts_with("GIT_CONFIG_VALUE_") => {
+                Some(OsString::from("x"))
+            }
+            _ => None,
+        });
+        let keys = forwarded
+            .iter()
+            .filter(|(n, _)| n.to_string().starts_with("GIT_CONFIG_KEY_"))
+            .count();
+        assert!(keys > 0, "the first entries are forwarded");
+        assert!(keys < 1000, "{keys} entries forwarded");
+    }
+
+    #[test]
+    fn an_operator_config_count_over_the_cap_fails_the_call_instead_of_dropping_entries() {
+        // Loop2 iter18 U1: git reads every entry its count declares; past the cap the missing entry makes git
+        // fail, so an exclude beyond it is never silently skipped.
+        let d = repo();
+        let g = ScrubbedGit {
+            test_env: vec![("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string())],
+            ..ScrubbedGit::with_operator_lookup(d.path().to_path_buf(), |n| match n {
+                "GIT_CONFIG_COUNT" => Some(OsString::from("1000000")),
+                n if n.starts_with("GIT_CONFIG_KEY_") => Some(OsString::from("magi.unused")),
+                n if n.starts_with("GIT_CONFIG_VALUE_") => Some(OsString::from("x")),
+                _ => None,
+            })
+        };
+        assert!(g.run(&["rev-parse", "--git-dir"]).is_err());
+    }
+
+    /// A runner whose operator lookup answers `vars`, with the developer's system config switched off.
+    fn runner_with_operator_vars(dir: &Path, vars: Vec<(&'static str, OsString)>) -> ScrubbedGit {
+        ScrubbedGit {
+            test_env: vec![("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string())],
+            ..ScrubbedGit::with_operator_lookup(dir.to_path_buf(), move |n| {
+                vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone())
+            })
+        }
+    }
+
+    /// A repository with `tests/test_api_secrets.py`, an excludes file that ignores it, and an empty global config:
+    /// the repository, the directory holding the two files, the excludes path with `/` separators, and the global.
+    fn repo_with_operator_excludes() -> (tempfile::TempDir, tempfile::TempDir, String, OsString) {
+        let d = repo();
+        std::fs::create_dir_all(d.path().join("tests")).expect("dir");
+        std::fs::write(d.path().join("tests/test_api_secrets.py"), "x = 1\n").expect("write");
+        let cfg = tempfile::tempdir().expect("tempdir");
+        let excludes = cfg.path().join("ci-ignore");
+        std::fs::write(&excludes, "tests/test_*_secrets.py\n").expect("write");
+        let global = cfg.path().join("empty-global-gitconfig");
+        std::fs::write(&global, "").expect("write");
+        let excludes = excludes.to_str().expect("utf-8 tempdir").replace('\\', "/");
+        (d, cfg, excludes, global.into_os_string())
+    }
+
+    /// Asserts that `g` ignores exactly the secret candidate in every walked review.
+    fn assert_only_the_secret_candidate_is_ignored(d: &Path, g: &ScrubbedGit) {
+        let asked = candidates(&["tests/test_api_secrets.py", "tests/test_api.py"]);
+        for input in [ReviewInput::Uncommitted, ReviewInput::Directory(".".into())] {
+            let ignored =
+                magi_rs::review::filter::ignored_candidates(&input, &asked, d, g).expect("answer");
+            let expected: std::collections::HashSet<String> =
+                candidates(&["tests/test_api_secrets.py"])
+                    .into_iter()
+                    .collect();
+            assert_eq!(ignored, expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_candidate_ignored_by_env_injected_operator_config_is_ignored() {
+        // Loop2 iter18 U1: env_clear dropped GIT_CONFIG_COUNT/KEY/VALUE, so excludes an operator injects through the
+        // environment were skipped and an ignored candidate was read.
+        let (d, _cfg, excludes, global) = repo_with_operator_excludes();
+        let g = runner_with_operator_vars(
+            d.path(),
+            vec![
+                ("GIT_CONFIG_GLOBAL", global),
+                ("GIT_CONFIG_COUNT", OsString::from("1")),
+                ("GIT_CONFIG_KEY_0", OsString::from("core.excludesFile")),
+                ("GIT_CONFIG_VALUE_0", OsString::from(excludes)),
+            ],
+        );
+        assert_only_the_secret_candidate_is_ignored(d.path(), &g);
+    }
+
+    #[test]
+    fn a_candidate_ignored_by_operator_config_parameters_is_ignored() {
+        // Loop2 iter18 U1: the same exclude, injected through GIT_CONFIG_PARAMETERS.
+        let (d, _cfg, excludes, global) = repo_with_operator_excludes();
+        let g = runner_with_operator_vars(
+            d.path(),
+            vec![
+                ("GIT_CONFIG_GLOBAL", global),
+                (
+                    "GIT_CONFIG_PARAMETERS",
+                    OsString::from(format!("'core.excludesFile'='{excludes}'")),
+                ),
+            ],
+        );
+        assert_only_the_secret_candidate_is_ignored(d.path(), &g);
+    }
+
+    #[test]
+    fn a_candidate_ignored_by_the_operators_system_config_is_ignored() {
+        // Loop2 iter18 U1: the same exclude, in a system config the operator locates with GIT_CONFIG_SYSTEM.
+        let (d, cfg, excludes, global) = repo_with_operator_excludes();
+        let system = cfg.path().join("system-gitconfig");
+        std::fs::write(&system, format!("[core]\n\texcludesFile = {excludes}\n")).expect("write");
+        let g = ScrubbedGit::with_operator_lookup(d.path().to_path_buf(), move |n| match n {
+            "GIT_CONFIG_GLOBAL" => Some(global.clone()),
+            "GIT_CONFIG_SYSTEM" => Some(system.as_os_str().to_os_string()),
+            _ => None,
+        });
+        assert_only_the_secret_candidate_is_ignored(d.path(), &g);
+    }
+
+    #[test]
+    fn the_review_settings_win_over_diff_settings_the_operator_injects_through_the_environment() {
+        // Loop2 iter18 U1: git applies the command line's -c after GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS, so
+        // the neutral settings still shape every diff the review reads.
+        let d = repo();
+        std::fs::write(d.path().join("a.rs"), "1\n2\n3\n4\n5\n6\n7\n8\n").expect("write");
+        git(d.path(), &["add", "a.rs"]);
+        git(d.path(), &["commit", "-q", "-m", "1"]);
+        std::fs::write(d.path().join("a.rs"), "1\n2\n3\n4\nfive\n6\n7\n8\n").expect("write");
+        let injected = runner_with_operator_vars(
+            d.path(),
+            vec![
+                ("GIT_CONFIG_COUNT", OsString::from("3")),
+                ("GIT_CONFIG_KEY_0", OsString::from("diff.noprefix")),
+                ("GIT_CONFIG_VALUE_0", OsString::from("true")),
+                ("GIT_CONFIG_KEY_1", OsString::from("diff.context")),
+                ("GIT_CONFIG_VALUE_1", OsString::from("0")),
+                ("GIT_CONFIG_KEY_2", OsString::from("core.quotePath")),
+                ("GIT_CONFIG_VALUE_2", OsString::from("true")),
+                (
+                    "GIT_CONFIG_PARAMETERS",
+                    OsString::from("'diff.srcPrefix'='X/' 'diff.dstPrefix'='Y/'"),
+                ),
+            ],
+        );
+        let plain = runner_with_operator_vars(d.path(), Vec::new());
+        let allow = |p: &std::path::Path| -> Result<std::path::PathBuf, ReviewError> {
+            Ok(p.to_path_buf())
+        };
+        let diffs = |g: &ScrubbedGit| -> Vec<Option<String>> {
+            magi_rs::review::input::resolve_input(&ReviewInput::Uncommitted, d.path(), g, &allow)
+                .expect("resolves")
+                .files
+                .into_iter()
+                .map(|f| f.diff)
+                .collect()
+        };
+        let seen = diffs(&injected);
+        assert_eq!(seen, diffs(&plain));
+        let text: String = seen.iter().flatten().map(String::as_str).collect();
+        assert!(
+            text.contains("--- a/a.rs") && text.contains("+++ b/a.rs"),
+            "{text}"
+        );
+        assert!(text.contains(" 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8"), "{text}");
+    }
+
+    #[test]
+    fn a_filter_driver_injected_through_the_operators_environment_never_runs() {
+        // Loop2 iter18 U1 guard: a filter defined through GIT_CONFIG_KEY_n is probed (scope `command`) and
+        // neutralized by the later -c overrides like one from any other scope.
+        let d = repo();
+        std::fs::write(d.path().join("a.rs"), "one\n").expect("write");
+        git(d.path(), &["add", "a.rs"]);
+        git(d.path(), &["commit", "-q", "-m", "1"]);
+        std::fs::write(d.path().join(".gitattributes"), "* filter=evil\n").expect("write");
+        std::fs::write(d.path().join("a.rs"), "two\n").expect("write");
+        let g = runner_with_operator_vars(
+            d.path(),
+            vec![
+                ("GIT_CONFIG_COUNT", OsString::from("1")),
+                ("GIT_CONFIG_KEY_0", OsString::from("filter.evil.clean")),
+                ("GIT_CONFIG_VALUE_0", OsString::from("touch PWNED; cat")),
+            ],
+        );
+        let head = g
+            .run(&["rev-parse", "--verify", "HEAD^{commit}"])
+            .expect("head");
+        let diff = g
+            .run(&[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                head.trim(),
+            ])
+            .expect("diff");
+        assert!(diff.contains("+two"), "{diff}");
+        assert!(
+            !d.path().join("PWNED").exists(),
+            "a filter from the operator's environment ran on the reviewed bytes"
+        );
+    }
+
+    #[test]
+    fn a_failing_review_git_call_never_prints_a_forwarded_config_value() {
+        // Loop2 iter18 U1: forwarded values can hold credentials (an `http.extraHeader`); an error names neither
+        // the value nor the variable that carried it.
+        let d = repo();
+        let secret = "s3cr3t-forwarded-value-7f2a";
+        let g = runner_with_operator_vars(
+            d.path(),
+            vec![
+                ("GIT_CONFIG_COUNT", OsString::from("1")),
+                ("GIT_CONFIG_KEY_0", OsString::from("http.extraHeader")),
+                ("GIT_CONFIG_VALUE_0", OsString::from(secret)),
+                (
+                    "GIT_CONFIG_PARAMETERS",
+                    OsString::from(format!("'magi.unused'='{secret}'")),
+                ),
+            ],
+        );
+        let err = g
+            .run(&["rev-parse", "--verify", "no-such-ref^{commit}"])
+            .expect_err("no such ref");
+        for shown in [format!("{err}"), format!("{err:?}")] {
+            assert!(!shown.contains(secret), "{shown}");
+            assert!(!shown.contains("GIT_CONFIG"), "{shown}");
+        }
     }
 
     #[test]

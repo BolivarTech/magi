@@ -621,8 +621,18 @@ mod tests {
     #[test]
     fn the_git_location_variables_never_reach_the_tool_children() {
         // Loop2 iter12 L2: XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL are forwarded to the review's own git calls only;
-        // the `bash` tool's children keep the allowlist without them.
-        for name in ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"] {
+        // the `bash` tool's children keep the allowlist without them. Loop2 iter18 U1: so are the git config
+        // variables of the environment.
+        for name in [
+            "XDG_CONFIG_HOME",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+        ] {
             assert!(!super::is_allowed_env_name(name), "{name}");
             assert!(!super::TOOL_ENV_ALLOWLIST
                 .iter()
