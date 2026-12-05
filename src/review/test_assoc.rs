@@ -2618,6 +2618,32 @@ mod tests {
     }
 
     #[test]
+    fn showing_tests_parses_each_hunk_once_whatever_its_tests() {
+        // [Loop2 iter16 L1] `item_shows_test` parsed the hunk once per test it intersects (T × hunk bytes), before
+        // the time pre-check could refuse anything. A deterministic count, never a clock.
+        const TESTS: usize = 200;
+        let range = crate::review::test_support::OneHunkOverManyTests::new(TESTS);
+        assert_eq!(
+            range.tests.tests_of(&range.unit).len(),
+            TESTS,
+            "fixture: every test pairs"
+        );
+        let items = crate::review::batching::hunk_items("tests/a.rs", &range.diff).expect("items");
+        crate::review::batching::reset_hunk_parses();
+        let _ = range.tests.select_for_items(
+            std::slice::from_ref(&range.unit),
+            &items,
+            &BTreeSet::new(),
+        );
+        let parses = crate::review::batching::hunk_parses();
+        assert!(
+            parses <= items.len(),
+            "{parses} parses for {} items",
+            items.len()
+        );
+    }
+
+    #[test]
     fn a_test_found_by_reference_associates_without_a_path_convention() {
         // T-S2
         let (a, u) = associated(

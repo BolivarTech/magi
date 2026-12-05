@@ -79,6 +79,85 @@ impl ContentSource for MapSource {
     }
 }
 
+/// A range where one hunk rewrites every line of `tests/a.rs`, a file of `tests` asserting tests of
+/// `src/a.rs`'s `parse`, each two lines long with one changed line: one hunk intersects every test
+/// (the shape of a formatter pass or a line-ending conversion).
+pub(crate) struct OneHunkOverManyTests {
+    /// The new side of both files.
+    pub(crate) source: MapSource,
+    /// `src/a.rs` whole, `tests/a.rs` by its diff.
+    pub(crate) files: Vec<super::input::ReviewFile>,
+    /// The diff of `tests/a.rs`: one hunk over the whole file.
+    pub(crate) diff: String,
+    /// The changed unit `parse`.
+    pub(crate) unit: super::test_assoc::UnitKey,
+    /// The association of `parse` with its tests.
+    pub(crate) tests: super::test_assoc::TestAssociation,
+}
+
+impl OneHunkOverManyTests {
+    /// Builds the range for `tests` tests. O(tests).
+    pub(crate) fn new(tests: usize) -> Self {
+        use std::fmt::Write;
+        let (mut old, mut new) = (String::new(), String::new());
+        for i in 0..tests {
+            let _ = write!(old, "#[test]\nfn t{i}() {{ a::parse(); assert!(true); }}\n");
+            let _ = write!(
+                new,
+                "#[test]\nfn t{i}() {{ a::parse(); assert!( true); }}\n"
+            );
+        }
+        let lines = 2 * tests;
+        let mut diff = format!(
+            "diff --git a/tests/a.rs b/tests/a.rs\n--- a/tests/a.rs\n+++ b/tests/a.rs\n@@ -1,{lines} +1,{lines} @@\n"
+        );
+        for l in old.lines() {
+            let _ = writeln!(diff, "-{l}");
+        }
+        for l in new.lines() {
+            let _ = writeln!(diff, "+{l}");
+        }
+        let code = "pub fn parse() {}\n";
+        let source = MapSource::new(&[("src/a.rs", code), ("tests/a.rs", &new)], &[]);
+        let registry = super::languages::LanguageRegistry::new();
+        let files = vec![
+            super::input::ReviewFile {
+                path: "src/a.rs".into(),
+                diff: None,
+            },
+            super::input::ReviewFile {
+                path: "tests/a.rs".into(),
+                diff: Some(diff.clone()),
+            },
+        ];
+        let index = super::index::LexicalIndex::build_with_old(
+            &[("src/a.rs".into(), code.into()), ("tests/a.rs".into(), new)],
+            &[],
+            &registry,
+        );
+        let unit = super::test_assoc::UnitKey {
+            file: "src/a.rs".into(),
+            lines: (1, 1),
+            old_side: false,
+        };
+        let tests = super::test_assoc::TestAssociation::associate(
+            &files,
+            std::slice::from_ref(&unit),
+            &index,
+            &source,
+            &registry,
+            &|_| true,
+        );
+        Self {
+            source,
+            files,
+            diff,
+            unit,
+            tests,
+        }
+    }
+}
+
 /// Builds an `AgentOutput` through `Deserialize`, the only constructor magi-core offers.
 pub(crate) fn out(
     agent: &str,

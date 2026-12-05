@@ -252,6 +252,7 @@ impl BatchItem {
         else {
             return None;
         };
+        count_hunk_parse();
         let (mut added, mut removed) = (Vec::new(), Vec::new());
         for (_, read, _) in HunkLines::new(text, Some((*old_first_line, *first_line))) {
             match read {
@@ -1406,6 +1407,32 @@ fn count_item_compare() {
     ITEM_COMPARES.with(|compares| compares.set(compares.get().saturating_add(1)));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The hunks [`BatchItem::hunk_change`] parsed on this thread ([`count_hunk_parse`]): a
+    /// deterministic measure of the work of asking which tests the items show.
+    static HUNK_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one parse of a hunk in [`BatchItem::hunk_change`]. Test builds only; nothing in a
+/// release build. O(1).
+fn count_hunk_parse() {
+    #[cfg(test)]
+    HUNK_PARSES.with(|parses| parses.set(parses.get().saturating_add(1)));
+}
+
+/// Sets this thread's hunk parse count ([`count_hunk_parse`]) back to zero. Test builds only.
+#[cfg(test)]
+pub(crate) fn reset_hunk_parses() {
+    HUNK_PARSES.with(|parses| parses.set(0));
+}
+
+/// The hunks parsed on this thread since [`reset_hunk_parses`]. Test builds only.
+#[cfg(test)]
+pub(crate) fn hunk_parses() -> usize {
+    HUNK_PARSES.with(std::cell::Cell::get)
+}
+
 /// The order the packer receives the items in, as groups of positions in `slots`: each anchor item
 /// followed by the changed test items moved to it, every other item alone, in range order. With no
 /// anchor, one group per item in range order (REQ-T06b).
@@ -1499,7 +1526,7 @@ fn scan(path: &str, text: &str) -> Result<(), ReviewError> {
 /// ' ', '+', '-' or '\', so only a real hunk header opens with `@@`; a hand-built diff that
 /// breaks this would have its body skipped. Pinned by
 /// `a_diff_body_without_a_hunk_header_gives_no_item_like_a_mode_change`.
-fn hunk_items(path: &str, diff: &str) -> Result<Vec<BatchItem>, ReviewError> {
+pub(crate) fn hunk_items(path: &str, diff: &str) -> Result<Vec<BatchItem>, ReviewError> {
     let mut items = Vec::new();
     for hunk in parse_hunks(path, diff) {
         let Some(marker) = hunk.content.lines().find(|l| l.starts_with(HUNK_MARKER)) else {
@@ -3093,6 +3120,33 @@ mod tests {
             &|_| true,
         );
         (src, files, tests)
+    }
+
+    #[test]
+    fn planning_parses_each_hunk_once_whatever_its_tests() {
+        // [Loop2 iter16 L1] The planner's `covers` parsed a hunk once per associated test it intersects
+        // (T × hunk bytes) before the time pre-check. A deterministic count, never a clock.
+        const TESTS: usize = 200;
+        let range = crate::review::test_support::OneHunkOverManyTests::new(TESTS);
+        assert_eq!(
+            range.tests.tests_of(&range.unit).len(),
+            TESTS,
+            "fixture: every test pairs"
+        );
+        let hunks = hunk_items("tests/a.rs", &range.diff).expect("items").len();
+        reset_hunk_parses();
+        let batches = plan_batches_grouped(
+            &range.files,
+            &range.source,
+            &LanguageRegistry::new(),
+            1_000_000,
+            &no_companion,
+            &range.tests,
+        )
+        .expect("plans");
+        let parses = hunk_parses();
+        assert!(!batches.is_empty());
+        assert!(parses <= hunks, "{parses} parses for {hunks} hunk items");
     }
 
     #[test]
