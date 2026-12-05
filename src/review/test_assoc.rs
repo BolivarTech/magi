@@ -1316,23 +1316,48 @@ fn is_block(kind: UnitKind) -> bool {
 /// class) is split into its test members, down to [`MAX_DEFINITION_DEPTH`] levels, so each member's
 /// marks, assertions and calls are its own (REQ-T16d: one skipped member never skips the others); a
 /// container with no test member found, or any other test unit, stands for itself. A block's header
-/// pieces are never members. O(bytes of `unit` · depth).
+/// pieces are never members. A piece that is a plain block (a `mod` or `class` that is no test unit)
+/// gives the test members found inside it, and nothing when it holds none. O(bytes of `unit` · depth).
 fn test_members(extractor: &ExtractorKind, unit: &SemanticUnit, depth: usize) -> Vec<SemanticUnit> {
     if !is_block(unit.kind) || depth >= MAX_DEFINITION_DEPTH {
         return vec![unit.clone()];
     }
-    let members: Vec<SemanticUnit> = extractor
-        .split_block(unit)
-        .iter()
-        .filter(|p| p.kind != unit.kind || p.name != unit.name)
-        .filter(|p| extractor.is_test_unit(p))
-        .flat_map(|p| test_members(extractor, p, depth.saturating_add(1)))
-        .collect();
+    let members = block_test_members(extractor, unit, depth);
     if members.is_empty() {
         vec![unit.clone()]
     } else {
         members
     }
+}
+
+/// The test members of block `block`'s pieces ([`test_members`] of each piece that is a test unit),
+/// descending into the pieces that are plain blocks, which never stand for themselves.
+// MAGI FIX (Loop2 iter16 U1): a `mod tests` whose tests sit in nested plain modules had no test
+// member, so the whole module was one test unit: a change in one nested test counted it shown while
+// only that test reached the batch.
+fn block_test_members(
+    extractor: &ExtractorKind,
+    block: &SemanticUnit,
+    depth: usize,
+) -> Vec<SemanticUnit> {
+    if depth >= MAX_DEFINITION_DEPTH {
+        return Vec::new();
+    }
+    let deeper = depth.saturating_add(1);
+    extractor
+        .split_block(block)
+        .iter()
+        .filter(|p| p.kind != block.kind || p.name != block.name)
+        .flat_map(|p| {
+            if extractor.is_test_unit(p) {
+                test_members(extractor, p, deeper)
+            } else if is_block(p.kind) {
+                block_test_members(extractor, p, deeper)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
 }
 
 /// A file whose test units may associate: a range file (new side) or a candidate read.
