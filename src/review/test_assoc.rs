@@ -1343,6 +1343,9 @@ struct TestFile {
     view: String,
     /// Its test units, sorted by line.
     tests: Vec<TestUnit>,
+    /// The test units of a test-infrastructure file, sorted by line: never paired (REQ-T01b), but a
+    /// call from one leaves the search for the called unit incomplete ([`Search::by_name`]).
+    unpaired: Vec<TestUnit>,
     /// Every identifier of its code-only view, as byte ranges of `view` ([`file_identifiers`]).
     identifiers: Vec<(usize, usize)>,
     /// The side it was read from.
@@ -1366,7 +1369,7 @@ impl TestFile {
     ///   reviewed whole.
     /// * `old_side` - The side it was read from.
     /// * `changed` - Whether it is a range file.
-    /// * `with_tests` - Whether its test units count (not for test infrastructure).
+    /// * `with_tests` - Whether its test units pair; for test infrastructure they go to `unpaired`.
     fn load(
         extractor: &ExtractorKind,
         path: &str,
@@ -1380,14 +1383,22 @@ impl TestFile {
         let runs = MarkRuns::new(&view);
         let mut scopes: Option<Vec<(u32, u32)>> = None;
         let mut tests = Vec::new();
+        let mut unpaired = Vec::new();
         let mut spans = Vec::new();
         for unit in &units {
             if unit.kind != UnitKind::TopLevel && changed {
                 spans.push(Span::build(extractor, unit, false, 0));
             }
-            if !(with_tests && extractor.is_test_unit(unit)) {
+            if !extractor.is_test_unit(unit) {
                 continue;
             }
+            // [Loop2 iter16 L3] An infrastructure file's tests are read too, apart: they never pair, but one that
+            // calls a unit means the search for that unit cannot finish (REQ-T14c).
+            let into = if with_tests {
+                &mut tests
+            } else {
+                &mut unpaired
+            };
             for member in test_members(extractor, unit, 0) {
                 let lines = (member.start_line, member.end_line);
                 let mark = runs.text(text, &starts, &member);
@@ -1396,7 +1407,7 @@ impl TestFile {
                     .iter()
                     .any(|&(a, b)| (a..=b).contains(&lines.0));
                 let (from, to) = unit_bytes(&starts, lines);
-                tests.push(TestUnit {
+                into.push(TestUnit {
                     called: called_identifiers(&view, from, to),
                     label: member.name.clone(),
                     lines,
@@ -1411,7 +1422,8 @@ impl TestFile {
         // Constructs come first and gap units (one-line calls) after them, so the documented order is restored
         // here; `test_at` and `anchor_of` binary-search it. Stable: equal lines keep extraction order.
         tests.sort_by_key(|t| t.lines);
-        let identifiers = if tests.is_empty() {
+        unpaired.sort_by_key(|t| t.lines);
+        let identifiers = if tests.is_empty() && unpaired.is_empty() {
             Vec::new()
         } else {
             file_identifiers(&view)
@@ -1420,6 +1432,7 @@ impl TestFile {
             path: path.to_string(),
             view,
             tests,
+            unpaired,
             identifiers,
             old_side,
             changed,
@@ -1445,9 +1458,22 @@ impl TestFile {
 
     /// The position of the test unit that holds `line`, if any. O(log t).
     fn test_at(&self, line: u32) -> Option<usize> {
-        let at = self.tests.partition_point(|t| t.lines.1 < line);
-        self.tests.get(at).filter(|t| t.lines.0 <= line).map(|_| at)
+        unit_at(&self.tests, line)
     }
+
+    /// Whether the unpaired test unit that holds `line`, if any, calls `name`. O(log t + log k).
+    fn unpaired_calls_at(&self, line: u32, name: &str) -> bool {
+        unit_at(&self.unpaired, line)
+            .and_then(|at| self.unpaired.get(at))
+            .is_some_and(|test| self.calls(test, name))
+    }
+}
+
+/// The position of the unit of `units` (sorted by line, disjoint) that holds `line`, if any.
+/// O(log t).
+fn unit_at(units: &[TestUnit], line: u32) -> Option<usize> {
+    let at = units.partition_point(|t| t.lines.1 < line);
+    units.get(at).filter(|t| t.lines.0 <= line).map(|_| at)
 }
 
 /// A range file of the review.
@@ -1555,6 +1581,10 @@ struct Search<'a> {
     /// The range test units that call each name looked up by reference, by range position, then
     /// test position ([`Search::by_name`]): memorized per name, freed with the review.
     callers_by_file: BTreeMap<String, CallPlaces>,
+    /// The range positions of the test-infrastructure files with an unpaired test unit that calls
+    /// each name looked up by reference ([`Search::infrastructure_calling`]): memorized per name,
+    /// freed with the review.
+    infrastructure_callers: BTreeMap<String, Vec<usize>>,
     /// The code files of the range by language group and base name (the last segment of their
     /// path without extension), built once per review: a base name or an import is one lookup.
     modules: BTreeMap<String, BTreeMap<String, Vec<usize>>>,
@@ -1604,6 +1634,7 @@ impl<'a> Search<'a> {
             anchors: BTreeMap::new(),
             common: BTreeMap::new(),
             callers_by_file: BTreeMap::new(),
+            infrastructure_callers: BTreeMap::new(),
             modules: BTreeMap::new(),
             unit_index: units.iter().enumerate().fold(
                 BTreeMap::new(),
@@ -2256,6 +2287,21 @@ impl<'a> Search<'a> {
         if !self.callers_by_file.contains_key(name) {
             let places = self.places_calling(name);
             self.callers_by_file.insert(name.to_string(), places);
+            let infrastructure = self.infrastructure_calling(name);
+            self.infrastructure_callers
+                .insert(name.to_string(), infrastructure);
+        }
+        // [Loop2 iter16 L3] A reviewed infrastructure file never pairs (REQ-T01b), but a test in it that calls
+        // the unit means the reviewed files may hold its test: the search cannot finish (REQ-T14c).
+        let called_from_infrastructure = self
+            .infrastructure_callers
+            .get(name)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|&pos| self.range.get(pos).and_then(|r| r.file.as_ref()))
+            .any(|f| self.name_counts(unit, name, f));
+        if called_from_infrastructure {
+            self.set_incomplete(unit);
         }
         let mut places: Vec<(usize, usize)> = Vec::new();
         for (pos, tests) in self
@@ -2312,6 +2358,24 @@ impl<'a> Search<'a> {
             }
         }
         grouped
+    }
+
+    /// The range positions, ascending and each once, of the test-infrastructure files whose
+    /// unpaired test unit at an occurrence of `name` calls it ([`TestFile::unpaired_calls_at`]).
+    /// O(o·log o + c) for the o occurrences of `name` and the cost c of the call checks.
+    fn infrastructure_calling(&self, name: &str) -> Vec<usize> {
+        let positions: BTreeSet<usize> = self
+            .index
+            .occurrences(index_key(name).unwrap_or(name))
+            .filter_map(|(file, line)| {
+                let pos = *self.range_pos.get(file)?;
+                let range_file = self.range.get(pos)?;
+                let calls = range_file.role == TestPathRole::Infrastructure
+                    && range_file.file.as_ref()?.unpaired_calls_at(line, name);
+                calls.then_some(pos)
+            })
+            .collect();
+        positions.into_iter().collect()
     }
 
     /// Whether a call of `name` in `file` may associate unit `unit` (U27): always for a unit's
