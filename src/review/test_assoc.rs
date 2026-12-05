@@ -3613,6 +3613,40 @@ mod tests {
     }
 
     #[test]
+    fn a_collected_test_under_a_support_folder_leaves_its_unit_undetermined() {
+        // Loop2 iter17 L1: Python and JS/TS read test units only in Test-role files, so a collected test file under
+        // `support/` or `fixtures/` had no unpaired test and its unit read Untested. `JS_TEST_DIR` is `__tests__`.
+        for (code, code_text, span, infra, infra_text, name) in [
+            (
+                "src/pkg/flow.py",
+                "def run():\n    return 1\n",
+                (1, 2),
+                "tests/support/test_flow.py",
+                "from pkg.flow import run\n\ndef test_run():\n    assert run() == 1\n",
+                "run",
+            ),
+            (
+                "src/pay.js",
+                "export function pay() {\n  return 1;\n}\n",
+                (1, 3),
+                "__tests__/fixtures/pay.test.js",
+                "test('pays', () => {\n  expect(pay()).toBe(1);\n});\n",
+                "pay",
+            ),
+        ] {
+            let (a, u) = associated(
+                &[(code, code_text), (infra, infra_text)],
+                &[(code, name, span), (infra, "", (1, 4))],
+            );
+            assert!(
+                a.tests_of(&u[0]).is_empty(),
+                "{infra}: infrastructure never pairs (REQ-T01b)"
+            );
+            assert_eq!(a.state(&u[0]), UnitTestState::Undetermined, "{infra}");
+        }
+    }
+
+    #[test]
     fn a_java_test_class_next_to_its_code_in_src_associates() {
         // T-S17: the `Test*` prefix pairs `TestLuhn.java` with `Luhn.java` although the test lives in `src/`.
         let (a, u) = associated(
