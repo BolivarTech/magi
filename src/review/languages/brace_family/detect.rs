@@ -1030,7 +1030,9 @@ impl BraceFamilyExtractor {
     /// was. The trailing `;` is optional. A comment between the callee and its `(`, `=>` inside
     /// a regex literal, and `=>` inside a template literal's `${…}` (which makes the line a unit)
     /// are not modelled: the line then stays a gap unit. As a test it can still be a gap test unit;
-    /// as code it gets no REQ-T14 line (`TopLevel` is not a changed unit).
+    /// as code it gets no REQ-T14 line (`TopLevel` is not a changed unit). A TypeScript function type in
+    /// an argument (`register('x', h as (a: number) => void);`) also reads as an arrow and makes the
+    /// line a unit.
     ///
     /// Named as the same call written over several lines is ([`Self::signature_name`]), so
     /// `it.skip(` gives `skip`; when that reads no name, the callee's last segment. Only the

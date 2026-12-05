@@ -269,7 +269,10 @@ impl TestAssociation {
     ///   `MAX_CANDIDATE_BYTES` candidate bytes per review (the read that would pass the byte cap
     ///   is discarded whole), and at most `MAX_ASSOCIATIONS` relations. Past a cap nothing more
     ///   is read or stored, and every unit not yet Tested is Undetermined. The candidate reads peak
-    ///   at `MAX_CANDIDATE_BYTES` plus one file under the source's per-file cap; the range files'
+    ///   at `MAX_CANDIDATE_BYTES` plus one file under the source's per-file cap, plus the candidates at
+    ///   test-infrastructure paths, which are read only to learn whether they exist, are not charged to
+    ///   `MAX_CANDIDATE_BYTES` and stay held until the search ends (at most `MAX_CANDIDATE_READS` of them,
+    ///   within the source's `MAX_REVIEW_TOTAL_BYTES`); the range files'
     ///   code-only views, spans and definition units add O(bytes of the range) on top.
     ///
     /// A range file is identified by [`ReviewFile::path`], its new path; a rename's old path is
