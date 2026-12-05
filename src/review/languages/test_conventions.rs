@@ -996,8 +996,7 @@ impl TestLanguage {
             TestLanguage::Rust => rust_is_test_unit(&view, unit),
             // pytest collects only from test files: in a production file a `test_*` is code.
             TestLanguage::Python => {
-                self.test_path_role(&unit.file) == TestPathRole::Test
-                    && python_is_test_unit(&view, unit)
+                self.is_collected_path(&unit.file) && python_is_test_unit(&view, unit)
             }
             // `go test` collects only from `_test.go` files, as pytest does from test files.
             TestLanguage::Go => {
@@ -1008,7 +1007,7 @@ impl TestLanguage {
             // Jest, Mocha and Vitest collect only from test files; an in-source Vitest test sits inside an
             // `if (import.meta.vitest)` block, never a top-level unit.
             TestLanguage::JavaScript | TestLanguage::TypeScript => {
-                self.test_path_role(&unit.file) == TestPathRole::Test && js_is_test_unit(&view)
+                self.is_collected_path(&unit.file) && js_is_test_unit(&view)
             }
             TestLanguage::C | TestLanguage::Cpp => cpp_is_test_unit(&view),
         }
@@ -1181,6 +1180,21 @@ impl TestLanguage {
         match self {
             TestLanguage::Python => PYTHON_INFRASTRUCTURE_FILES.contains(&file) || has_support,
             _ => has_support,
+        }
+    }
+
+    /// Whether a test runner collects tests from `path`: a [`TestPathRole::Test`] file, or an infrastructure file
+    /// whose name carries the language's test-name mark (`tests/support/test_flow.py`, `__tests__/fixtures/a.test.js`:
+    /// pytest and Jest collect by name wherever the file sits). `helpers.py`, `conftest.py` and `__init__.py` carry
+    /// no mark and are not collected. The file still never pairs by path (REQ-T01b); reading its test units only
+    /// keeps a unit it calls from being declared untested (REQ-T14c). O(L) in the path.
+    fn is_collected_path(self, path: &str) -> bool {
+        match self.test_path_role(path) {
+            TestPathRole::Test => true,
+            TestPathRole::Infrastructure => {
+                self.has_name_mark(path.rsplit('/').next().unwrap_or(path))
+            }
+            TestPathRole::Code => false,
         }
     }
 
