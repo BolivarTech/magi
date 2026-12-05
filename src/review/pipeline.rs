@@ -1174,13 +1174,15 @@ pub fn plan_review(
 ///
 /// The content comes from `source`, the cached reads the batches are built from, so the digest
 /// covers the reviewed code (legend, heading and frames are fixed text). Retrieved documentation
-/// and history are not covered: reference text chosen after the approval, so a documentation edit
+/// and history are not covered, nor are unchanged tests read at candidate paths (REQ-T15):
+/// reference text chosen after the approval, so a documentation edit
 /// in between does not refuse the review; accepted as a narrow injection surface (someone able to
 /// write the workspace between approval and run), framed as reference data and secret-scanned.
 /// Declared limit, not an oversight (MS3 §6 loop12): covering it would make every edit of a
 /// README refuse a review whose code did not change, and the same text reaches the trio anyway
 /// through the code a reviewer is shown; the bound on what such text can do is the framing, the
-/// secret scan and the gate. O(bytes reviewed).
+/// secret scan and the gate. A candidate test edit that changes the plan still refuses the review
+/// through the batch count (`PlanChanged`). O(bytes reviewed).
 ///
 /// # Errors
 ///
