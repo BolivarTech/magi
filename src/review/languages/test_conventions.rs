@@ -17,7 +17,9 @@ use crate::review::source::MAX_REVIEW_FILE_BYTES;
 /// Python modules shipped with CPython 3.12 (`sys.stdlib_module_names`), less `test` and `__phello__`: a repository's
 /// own `test` package must stay importable. The reviewed repository's Python version is not known here: regenerate
 /// the list when a new CPython release adds a standard module. A stale entry only drops an import (a pair still
-/// needs a call), and a missing one only adds a module path that resolves to nothing; absolute imports whose first
+/// needs a call), and a missing one leaves the import as a repository path, which resolves to nothing unless the
+/// reviewed repository has a same-named top-level file; it can then pair with that file, and only for a test that
+/// also calls one of its units (REQ-T16 c); absolute imports whose first
 /// segment is in this list are ignored.
 const PYTHON_STDLIB_MODULES: &[&str] = &[
     "__future__",
