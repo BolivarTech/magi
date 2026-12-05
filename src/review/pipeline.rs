@@ -10895,6 +10895,91 @@ mod tests {
         );
     }
 
+    /// The notes of one batch holding a changed `build` in `path_a` and one in `path_b`, both
+    /// Untested (no test anywhere), as [`batch_notes`] writes them for a batch that carries notes.
+    fn notes_of_two_builds(path_a: &str, path_b: &str) -> Vec<String> {
+        use crate::review::index::LexicalIndex;
+        use crate::review::test_support::MapSource;
+        let code = "class ToStringBuilder {\n    int build() { return 1; }\n}\n";
+        let diff =
+            "@@ -2,1 +2,1 @@\n-    int build() { return 0; }\n+    int build() { return 1; }\n";
+        let source = MapSource::new(&[(path_a, code), (path_b, code)], &[]);
+        let registry = LanguageRegistry::new();
+        let files: Vec<ReviewFile> = [path_a, path_b]
+            .iter()
+            .map(|p| ReviewFile {
+                path: (*p).into(),
+                diff: Some(diff.into()),
+            })
+            .collect();
+        let index = LexicalIndex::build_with_old(
+            &[(path_a.into(), code.into()), (path_b.into(), code.into())],
+            &[],
+            &registry,
+        );
+        let units: Vec<UnitKey> = [path_a, path_b]
+            .iter()
+            .map(|p| UnitKey {
+                file: (*p).into(),
+                lines: (2, 2),
+                old_side: false,
+            })
+            .collect();
+        let mut tests =
+            TestAssociation::associate(&files, &units, &index, &source, &registry, &|_| true);
+        tests
+            .set_item_starts(unit_item_starts(&files, &units, &source, &registry).expect("starts"));
+        for unit in &units {
+            assert_eq!(
+                tests.state(unit),
+                UnitTestState::Untested,
+                "fixture: {unit:?}"
+            );
+        }
+        let labels: BTreeMap<UnitKey, String> = units
+            .iter()
+            .map(|u| (u.clone(), "build".to_string()))
+            .collect();
+        let items: Vec<BatchItem> = [path_a, path_b]
+            .iter()
+            .flat_map(|p| crate::review::batching::hunk_items(p, diff).expect("items"))
+            .collect();
+        let batch = ReviewBatch {
+            index: 0,
+            items,
+            tokens: 0,
+            companion_tokens: 0,
+        };
+        let batches = vec![batch];
+        let placement = Placement::new(&batches, &tests, &labels);
+        let delivered = DeliveredTests::new(&tests, &batches[0], &TestFates::default(), &[]);
+        batch_notes(&batches[0], &placement, &tests, &delivered, true)
+    }
+
+    #[test]
+    fn two_units_whose_cut_notes_read_alike_get_no_note() {
+        // [Loop2 iter16 L2] Two files whose last 64 path bytes agree (one package tree repeated in two modules),
+        // each with a changed `build`, wrote byte-identical note prefixes: the mage could not tell which file a
+        // note was about. Silence is the safe side (REQ-T14c, D3).
+        let tail = "src/main/java/org/acme/commons/lang/builder/ToStringBuilder.java";
+        let (a, b) = (format!("svc-a/{tail}"), format!("svc-b/{tail}"));
+        let alike = notes_of_two_builds(&a, &b);
+        assert!(
+            alike.iter().all(|l| !l.contains("ToStringBuilder.java")),
+            "{alike:#?}"
+        );
+        // Guard against over-applying: paths that differ inside the kept tail keep both notes.
+        let apart = notes_of_two_builds(&a, &b.replace("lang/builder", "lang/builders"));
+        assert_eq!(
+            apart
+                .iter()
+                .filter(|l| l.ends_with(NO_TEST_FOUND_NOTE))
+                .count(),
+            2,
+            "{apart:#?}"
+        );
+    }
+
     #[test]
     fn a_diff_review_with_nothing_to_note_plans_as_without_the_reserve() {
         // [Loop1 W3 b] No context source, or no changed unit whose state can give a line (here a file no
