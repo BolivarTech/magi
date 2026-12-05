@@ -32,7 +32,7 @@ changes and the **patch** position signals backward-compatible fixes.
 
 ### Security
 
-- **The review's git finds global excludes that `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL` locate.** Its calls now carry `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL`; the `bash` tool's children still do not. Before, a `core.excludesFile` set through `GIT_CONFIG_GLOBAL`, or an ignore file under a custom `XDG_CONFIG_HOME`, was skipped, so a test file you ignore globally could be read as a candidate and sent masked to the trio.
+- **The review's git finds global excludes that `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL` locate.** Every git call of a review now carries `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL`; the `bash` tool's children still do not. Until now each of those calls dropped both variables, so git skipped a `core.excludesFile` set through `GIT_CONFIG_GLOBAL`, or an ignore file under a custom `XDG_CONFIG_HOME`. In 0.26 and earlier, a file, directory or `--uncommitted` review could therefore list an untracked file that only those global excludes ignored, then review it and send it, masked, to the trio. Excludes in `~/.gitconfig` and in the default `~/.config/git/ignore` were always applied.
 
 ## [0.26.0] - 2026-11-26
 
