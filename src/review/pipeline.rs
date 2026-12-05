@@ -297,6 +297,13 @@ fn cut_bytes_from_head(s: &str, max: usize) -> String {
 /// (the review reads through a masked source, so a secret-shaped name arrives already masked,
 /// [RD3-D6]) or holds a key block: that unit gets no line at all ([PM-C7], T-S29). O(n).
 fn note_line(path: &str, label: &str, text: &str) -> Option<String> {
+    note_prefix(path, label).map(|prefix| format!("{prefix}{text}"))
+}
+
+/// What [`note_line`] writes before the fixed text: the cut path, the cut label and the two
+/// separators; `None` when `note_line` gives no line. Two notes with one prefix read as being about
+/// one unit ([`batch_notes`]). O(n).
+fn note_prefix(path: &str, label: &str) -> Option<String> {
     let masked = mask_secrets(label);
     if masked.trim().is_empty()
         || masked_pattern(&masked).is_some()
@@ -311,7 +318,7 @@ fn note_line(path: &str, label: &str, text: &str) -> Option<String> {
     // `find_secret`, a strip view or `leaks_secret` flags it (secrets.rs `display_path`).
     // [Loop2 iter15 L4] A path keeps its end, where the file name is: a head cut lost it on deep paths.
     Some(format!(
-        "{}{NOTE_PATH_SEPARATOR}{}{NOTE_LABEL_SEPARATOR}{text}",
+        "{}{NOTE_PATH_SEPARATOR}{}{NOTE_LABEL_SEPARATOR}",
         cut_bytes_from_head(&escaped(&display_path(path)), MAX_NOTE_FIELD_BYTES),
         cut_bytes(&escaped(label), MAX_NOTE_FIELD_BYTES)
     ))
@@ -2223,9 +2230,10 @@ fn test_spot(test: &AssociatedTest) -> DedupKey {
 /// withheld or never read back (REQ-T14c, T-S8), gets no line at all. For a changed test an item of
 /// this batch shows (in every batch that shows part of it, not only the first):
 /// [`CODE_ELSEWHERE_NOTE`] when a code unit associated with it is reviewed in another batch (the
-/// first such batch). A label [`note_line`] refuses leaves its unit without any line.
-/// O(i · (log u + k + c) + Σ|tests_of| · log t) over the batch, for i items, u changed units, k of
-/// them on an item's file and c changed tests of the review.
+/// first such batch). A label [`note_line`] refuses leaves its unit without any line, and so do two
+/// units or tests whose notes would start alike after the cut ([`without_alike_notes`]).
+/// O(i · (log u + k + c) + Σ|tests_of| · log t + g log g) over the batch, for i items, u changed
+/// units, k of them on an item's file, c changed tests of the review and g units and tests noted.
 fn batch_notes(
     batch: &ReviewBatch,
     placement: &Placement<'_>,
@@ -2247,7 +2255,14 @@ fn batch_notes(
         }
         for unit in tests.units_placed_on(item) {
             if seen_units.insert(unit) {
-                per_unit.push(unit_notes(unit, batch.index, placement, tests, delivered));
+                per_unit.push(NoteGroup {
+                    owner: (unit.file.clone(), unit.lines, unit.old_side),
+                    prefix: placement
+                        .labels
+                        .get(unit)
+                        .and_then(|label| note_prefix(&unit.file, label)),
+                    lines: unit_notes(unit, batch.index, placement, tests, delivered),
+                });
             }
         }
         // MAGI Loop 2 L14, REQ-T09: every batch whose items show part of a changed test names
@@ -2258,11 +2273,52 @@ fn batch_notes(
             .filter(|c| item_reviews(item, &c.test.file, c.test.old_side, c.test.lines))
         {
             if seen_tests.insert(changed.test.companion_key.as_str()) {
-                per_unit.push(test_notes(changed, batch.index, placement, tests));
+                per_unit.push(NoteGroup {
+                    owner: test_spot(changed.test),
+                    prefix: note_prefix(&changed.test.file, &changed.test.label),
+                    lines: test_notes(changed, batch.index, placement, tests),
+                });
             }
         }
     }
-    capped_note_lines(per_unit)
+    capped_note_lines(without_alike_notes(per_unit))
+}
+
+/// The note lines [`batch_notes`] wrote for one changed unit or changed test of a batch.
+struct NoteGroup {
+    /// The unit or test the lines are about, as `(file, lines, side)`.
+    owner: DedupKey,
+    /// What every line of the group starts with ([`note_prefix`]); `None` with no line.
+    prefix: Option<String>,
+    /// The lines, possibly none.
+    lines: Vec<String>,
+}
+
+/// The lines of each group, in order, except that a group with lines whose prefix is also the
+/// prefix of another owner's group with lines gives none: past the cut of a path and a label two
+/// units can read as one, and a mage could take the note of one for the other. Silence is the safe
+/// side (REQ-T14c). O(g log g) for g groups.
+// MAGI FIX (Loop2 iter16 L2): two files whose last 64 path bytes agree, each with a changed unit
+// of one label, wrote notes the mage could not tell apart.
+fn without_alike_notes(groups: Vec<NoteGroup>) -> Vec<Vec<String>> {
+    let mut owners: BTreeMap<&str, BTreeSet<&DedupKey>> = BTreeMap::new();
+    for group in groups.iter().filter(|g| !g.lines.is_empty()) {
+        if let Some(prefix) = &group.prefix {
+            owners.entry(prefix).or_default().insert(&group.owner);
+        }
+    }
+    let alike: BTreeSet<String> = owners
+        .into_iter()
+        .filter(|(_, owners)| owners.len() > 1)
+        .map(|(prefix, _)| prefix.to_string())
+        .collect();
+    groups
+        .into_iter()
+        .map(|group| match &group.prefix {
+            Some(prefix) if alike.contains(prefix) => Vec::new(),
+            _ => group.lines,
+        })
+        .collect()
 }
 
 /// The note lines of the changed code unit `unit` in batch `here` (see [`batch_notes`]). O(t).
