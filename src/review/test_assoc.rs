@@ -2756,7 +2756,8 @@ mod tests {
     fn a_test_in_a_nested_plain_module_is_its_own_test_unit() {
         // [Loop2 iter16 U1] `mod tests { mod parsing { #[test] fn uses() … } }` was read as one test unit, the whole
         // module, so a change in another nested test counted it shown while only that fn reached the batch.
-        let text = "pub fn parse(s: &str) -> i32 { s.len() as i32 }\n\n#[cfg(test)]\nmod tests {\n    mod parsing {\n        #[test]\n        fn uses() {\n            assert_eq!(super::super::parse(\"1\"), 1);\n        }\n    }\n    mod other {\n        #[test]\n        fn t() {\n            assert!(true);\n        }\n    }\n}\n";
+        // `t` calls another unit of the file: a test that calls none would pair with every unit (REQ-T03).
+        let text = "pub fn parse(s: &str) -> i32 { s.len() as i32 }\npub fn other() -> bool { true }\n\n#[cfg(test)]\nmod tests {\n    mod parsing {\n        #[test]\n        fn uses() {\n            assert_eq!(super::super::parse(\"1\"), 1);\n        }\n    }\n    mod checks {\n        #[test]\n        fn t() {\n            assert!(super::super::other());\n        }\n    }\n}\n";
         let (a, u) = associated(&[("src/a.rs", text)], &[("src/a.rs", "parse", (1, 1))]);
         let labels: Vec<&str> = a.tests_of(&u[0]).iter().map(|t| t.label.as_str()).collect();
         assert_eq!(
