@@ -19,9 +19,9 @@ use magi_core::reporting::MagiReport;
 use sha2::{Digest, Sha256};
 
 use super::batching::{
-    file_header, item_reviews, item_shows_test, new_side_hunks, plan_batches, plan_batches_relaxed,
+    file_header, item_reviews, new_side_hunks, plan_batches, plan_batches_relaxed,
     prompt_limit_tokens, unit_item_starts, BatchItem, BodyLine, Companion, HunkChange, HunkLine,
-    HunkLines, Limits, ReviewBatch, LINE_NUMBER_LEGEND,
+    HunkLines, Limits, ReviewBatch, ShowingItem, LINE_NUMBER_LEGEND,
 };
 use super::clock::{batch_wall_clock_secs, pre_budget};
 use super::consolidate::{
@@ -2166,14 +2166,15 @@ impl DeliveredTests {
             .filter(|i| i.kind == ContextKind::Test)
             .filter_map(dedup_key)
             .collect();
+        // Each item read once: a hunk is parsed here, not once per test it intersects.
+        let showing: Vec<ShowingItem> = batch.items.iter().map(ShowingItem::new).collect();
         let mut shown: BTreeSet<DedupKey> = units
             .iter()
             .flat_map(|unit| tests.tests_of(unit))
             .filter(|t| {
-                batch
-                    .items
+                showing
                     .iter()
-                    .any(|item| item_shows_test(item, &t.file, t.old_side, t.lines))
+                    .any(|item| item.shows_test(&t.file, t.old_side, t.lines))
             })
             .map(test_spot)
             .collect();

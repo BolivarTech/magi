@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::batching::{item_shows_test, new_side_added_lines, places_unit, BatchItem};
+use super::batching::{new_side_added_lines, places_unit, BatchItem, ShowingItem};
 use super::context::file_extension;
 use super::filter::content_verdict;
 use super::index::{definition_units, identifier_runs, LexicalIndex, MAX_DEFINITION_DEPTH};
@@ -554,7 +554,7 @@ impl TestAssociation {
     }
 
     /// Every associated test, each once (by companion key), grouped by its file: what the planner
-    /// asks to know which tests an item shows whole (`batching::item_shows_test`, the rule
+    /// asks to know which tests an item shows whole (`batching::ShowingItem::shows_test`, the rule
     /// [`Self::select_for_items`] reads), built once per plan. O(t log t) for t associations.
     pub(crate) fn tests_by_file(&self) -> BTreeMap<&str, Vec<&AssociatedTest>> {
         let mut seen: BTreeSet<&str> = BTreeSet::new();
@@ -581,7 +581,7 @@ impl TestAssociation {
     }
 
     /// `Self::select_for_batch` for the batch made of `items`, where a test is reviewed here when
-    /// an item shows it whole (`item_shows_test`: git's context lines do not). `units` are
+    /// an item shows it whole (`ShowingItem::shows_test`: git's context lines do not). `units` are
     /// [`Self::units_of_batch`] of the same items. `reserved` only splits the survivors between
     /// mandatory and optional: which tests are sent and which are left out does not depend on it.
     /// O(i + `Self::select_for_batch`).
@@ -591,15 +591,19 @@ impl TestAssociation {
         items: &[BatchItem],
         reserved: &BTreeSet<&str>,
     ) -> BatchTests<'s> {
-        let mut by_file: BTreeMap<&str, Vec<&BatchItem>> = BTreeMap::new();
+        // Each item read once: a hunk is parsed here, not once per test it intersects.
+        let mut by_file: BTreeMap<&str, Vec<ShowingItem>> = BTreeMap::new();
         for item in items {
-            by_file.entry(item.file()).or_default().push(item);
+            by_file
+                .entry(item.file())
+                .or_default()
+                .push(ShowingItem::new(item));
         }
         let reviewed_here = |t: &AssociatedTest| {
             by_file.get(t.file.as_str()).is_some_and(|items| {
                 items
                     .iter()
-                    .any(|i| item_shows_test(i, &t.file, t.old_side, t.lines))
+                    .any(|i| i.shows_test(&t.file, t.old_side, t.lines))
             })
         };
         self.select_for_batch(units, reserved, &reviewed_here)

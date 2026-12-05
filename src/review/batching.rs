@@ -798,7 +798,9 @@ pub fn plan_batches_with(
 /// the same answer), plus the sizing call of a whole file's items (`Fit::alone`), as in
 /// [`plan_batches_with`].
 ///
-/// O(n log n) in items plus O(bytes) for rendering and the egress scan; each item's anchor lookup
+/// O(n log n) in items plus O(bytes) for rendering, the egress scan and one parse of each hunk
+/// ([`ShowingItem`]), plus O(t log c) per item for the t associated tests of its file, c the hunk's
+/// changed lines, to tell which tests it reviews as code; each item's anchor lookup
 /// costs O(log t + k), the unit-to-item rule scans the items of one file, and the move check costs
 /// O(k · (g + c)) per anchor with k candidates, groups of g items and c companions (`group_order`).
 ///
@@ -906,11 +908,12 @@ pub(crate) fn plan_batches_relaxed(
             // MAGI FIX (Loop3 2A L1): the test keys the item reviews as code, so a batch holding it
             // charges no other item's companion of the same test, as the pre-check and the
             // delivery do (REQ-T08).
+            let showing = ShowingItem::new(&item);
             let covers = associated
                 .get(item.file())
                 .into_iter()
                 .flatten()
-                .filter(|t| item_shows_test(&item, &t.file, t.old_side, t.lines))
+                .filter(|t| showing.shows_test(&t.file, t.old_side, t.lines))
                 .map(|t| t.companion_key.clone())
                 .collect();
             slots.push(Slot {
@@ -1085,29 +1088,47 @@ pub(crate) fn item_reviews(
     item.file() == file && item_side_range(item, old_side).is_some_and(|r| intersects(r, lines))
 }
 
-/// Whether `item` shows the test at lines `lines` of `file` on `old_side` whole: a unit or a whole file
-/// that reviews those lines ([`item_reviews`]), or a hunk with a changed line of that side inside them
-/// (an added line on the new side, a removed one on the old), whose containing unit, the whole test,
-/// reaches the batch as context. A hunk whose only contact with the test is git's context lines does not
-/// show it: no item brings its text (REQ-T16c 2). O(1) unless the hunk is on that file and intersects the
-/// test, then O(bytes of the hunk).
-pub(crate) fn item_shows_test(
-    item: &BatchItem,
-    file: &str,
-    old_side: bool,
-    lines: (u32, u32),
-) -> bool {
-    if !item_reviews(item, file, old_side, lines) {
-        return false;
+/// A planned item read once to ask which tests it shows ([`ShowingItem::shows_test`]): the item and,
+/// for a hunk, the lines it changes ([`BatchItem::hunk_change`]).
+// MAGI FIX (Loop2 iter16 L1): the hunk was parsed again for every test it intersects, T × hunk bytes
+// before the time pre-check; it is now parsed once per item and each test is a binary search.
+pub(crate) struct ShowingItem<'a> {
+    /// The item asked about.
+    item: &'a BatchItem,
+    /// The lines the item changes when it is a hunk; `None` for a unit or a whole file.
+    change: Option<HunkChange>,
+}
+
+impl<'a> ShowingItem<'a> {
+    /// Reads `item` once: O(bytes of the hunk) for a hunk, O(1) otherwise.
+    pub(crate) fn new(item: &'a BatchItem) -> Self {
+        Self {
+            item,
+            change: item.hunk_change(),
+        }
     }
-    item.hunk_change().is_none_or(|change| {
-        let side = if old_side {
-            &change.removed
-        } else {
-            &change.added
-        };
-        side.iter().any(|&n| lines.0 <= n && n <= lines.1)
-    })
+
+    /// Whether the item shows the test at lines `lines` of `file` on `old_side` whole: a unit or a
+    /// whole file that reviews those lines ([`item_reviews`]), or a hunk with a changed line of that
+    /// side inside them (an added line on the new side, a removed one on the old), whose containing
+    /// unit, the whole test, reaches the batch as context. A hunk whose only contact with the test is
+    /// git's context lines does not show it: no item brings its text (REQ-T16c 2). O(1), plus
+    /// O(log c) for a hunk on that file intersecting the test, with c changed lines on that side.
+    pub(crate) fn shows_test(&self, file: &str, old_side: bool, lines: (u32, u32)) -> bool {
+        if !item_reviews(self.item, file, old_side, lines) {
+            return false;
+        }
+        self.change.as_ref().is_none_or(|change| {
+            let side = if old_side {
+                &change.removed
+            } else {
+                &change.added
+            };
+            // Ascending: the first changed line at or past the test's start decides.
+            let from = side.partition_point(|&n| n < lines.0);
+            side.get(from).is_some_and(|&n| n <= lines.1)
+        })
+    }
 }
 
 /// The new-side lines `diff` adds, as ascending `(first, last)` runs of consecutive lines: the lines
