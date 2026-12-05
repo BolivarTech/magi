@@ -1588,6 +1588,21 @@ mod tests {
     }
 
     #[test]
+    fn a_rust_assertion_macro_with_whitespace_before_its_arguments_is_an_assertion() {
+        // Loop2 iter19 L1: the opener had to follow `!` directly, so `assert_eq! (a(), 1)` read as no assertion and
+        // the unit got a false "contain no assertion" line.
+        let reg = LanguageRegistry::new();
+        let rs = reg.get("a.rs").expect("rust");
+        assert!(rs.has_assertion("fn t() {\n    assert_eq! (a(), 1);\n}\n"));
+        assert!(rs.has_assertion("fn t() {\n    assert!\n        (a() == 1);\n}\n"));
+        // Guards: `!=` is not a macro bang, and an identifier starting with `assert` without `!` is not a macro.
+        assert!(
+            !rs.has_assertion("fn t() {\n    let assertion = 1;\n    if assertion != (2) {}\n}\n")
+        );
+        assert!(!rs.has_assertion("fn t() {\n    assert_ok (a());\n}\n"));
+    }
+
+    #[test]
     fn an_assertion_mark_in_a_comment_does_not_count() {
         // REQ-T16 b: an assertion is code, not a mention.
         let reg = LanguageRegistry::new();
