@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-03
+// Date: 2026-12-06
 
 //! Construct detection for [`BraceFamilyExtractor`]: the line-by-line passes that find
 //! functions, types and declaration groups, their member passes, and the attribute and

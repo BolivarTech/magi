@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-02
+// Date: 2026-12-06
 
 //! Brace-delimited language extractor (Rust, C, C++, Go, Java, JS, TS).
 //!

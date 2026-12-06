@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-03
+// Date: 2026-12-06
 
 //! Test conventions per language (REQ-T01, T01b, T02, T02b, T02c, T16, T16d): which paths are tests or test
 //! infrastructure, the module a test file is named after, the conventional test paths of a code file, which units

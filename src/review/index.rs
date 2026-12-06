@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-03
+// Date: 2026-12-06
 
 //! In-memory lexical index and the record of what a review showed (REQ-RV09, REQ-RV19).
 

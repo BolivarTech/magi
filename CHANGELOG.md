@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While the version is `0.x`, the **minor** position signals significant or breaking
 changes and the **patch** position signals backward-compatible fixes.
 
-## [0.27.0] - 2026-12-03
+## [0.27.0] - 2026-12-06
 
 **Upgrading from 0.26:** `code-review` now reads test files that the reviewed range does not touch, at the conventional test paths of each changed code file, and sends them to the trio as context, under the same filter, masking and withholding rules as any other context. In a file, directory or `--uncommitted` review a git-ignored candidate is never read, whether git tracks it or not. `--no-memory` does not stop this, because a test is not memory. Read [`docs/code-review.md`](docs/code-review.md), section "Tests beside the code", before pointing a review at a hosted trio.
 

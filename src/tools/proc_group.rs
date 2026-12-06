@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-03
+// Date: 2026-12-06
 
 //! Cross-platform spawn of a child process inside a **killable group**, so a
 //! wall-clock timeout (REQ-H36) can terminate the whole subprocess *tree* — not

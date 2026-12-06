@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-03
+// Date: 2026-12-06
 
 //! The git runner of `code-review`: an untrusted repository's config and environment never run
 //! code, and no git output takes more memory than its cap.

@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 0.27.0
-// Date: 2026-12-03
+// Date: 2026-12-06
 
 //! The review pipeline (REQ-RV05, REQ-RV06, §5.0): one `consult code-review` per batch, in
 //! series, then one report.
