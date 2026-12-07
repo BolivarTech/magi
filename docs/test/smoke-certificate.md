@@ -1,15 +1,15 @@
 # Smoke Certificate
 
-- version: 0.27.0
-- commit: 138380bc
-- date: 2026-12-06 (UTC)
+- version: 0.27.1
+- commit: 97d9dcd4
+- date: 2026-12-07 (UTC)
 - profile: product defaults (no --profile)
-- binary: sha256 f8bb57da50df43ed987f81879392fbae2c0011b3cde25063ae85317811139c6e (rebuilt from the commit above)
-- real cost: 22 backend run(s) in 2947s
+- binary: sha256 a18d22630985ba0e88fc301be999850e75ffefe47c6297cfbccab67b9b6f1242 (rebuilt from the commit above)
+- real cost: 22 backend run(s) in 2688s
 - rounds needed: 2
 - scope: 58 of 58 scenarios evaluated
 - contract coverage: StructuredVerdicts v0.14.3 (6/6 REQ-EA); Vault v0.9.0, Headless v0.10.0, MagiCore MS1-MS3, OperationBudget -- partial
-- environment: active memories not measured, 5152 KB database, 2615 KB archived
+- environment: active memories not measured, 5951 KB database, 2998 KB archived
 - result: 174 passed, 0 not passed, 174 total
 
 [PASS] D1 - decide answers one question of each type against local Ollama with exit 0
