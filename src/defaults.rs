@@ -1492,10 +1492,11 @@ mod tests {
     }
 
     /// REQ-DEF-1 (v0.21.0): the scaffold pool, in rotation-preference order, is exactly the one
-    /// the spec fixes — minimax-m3 → nemotron-3-super → gpt-oss:120b → mistral-large-3 →
+    /// the spec fixes — minimax-m3 → nemotron-3-super → gpt-oss:120b → mistral-large-4 →
     /// gemma4. The order is by measured strength in the think-quality experiment
     /// (`planning/experiments/think-quality-2026-09-23/`: 3.5, 3.0 and 2.5 of 5 seeded
-    /// defects), with `mistral-large-3` (unmeasured against this product's prompts) and
+    /// defects), with `mistral-large-4` (unmeasured against this product's prompts; it replaced
+    /// `mistral-large-3:675b-cloud` in v0.27.1) and
     /// `gemma4` (the smoke harness's other inherited exclusion) closing it as last resorts.
     /// `gpt-oss:120b` enters with the `openai` lineage the Balthasar seat freed, and
     /// `kimi-k2.6` leaves because a seat now holds `moonshot`.
@@ -1517,7 +1518,7 @@ mod tests {
                 ("minimax-m3:cloud", "minimax"),
                 ("nemotron-3-super:cloud", "nvidia"),
                 ("gpt-oss:120b-cloud", "openai"),
-                ("mistral-large-3:675b-cloud", "mistral"),
+                ("mistral-large-4:cloud", "mistral"),
                 ("gemma4:cloud", "google"),
             ],
             "REQ-DEF-1 fixes the pool and its order"
