@@ -4159,7 +4159,7 @@ fn above_sanity_notice(ceiling_secs: u64, b: &BudgetTelemetry) -> Option<Notice>
 /// Cost and time, stated because this is billed output per seat, per attempt: at 55 tok/s a full
 /// cap takes ~1 192 s. **PM-S-2**: measured only on the 2026-09-23 Ollama cloud pool
 /// (glm-5.3, kimi-k2.6, deepseek-v4-pro — no HTTP 400 at this value); unmeasured for
-/// `mistral-large-3`, for `openai-compat` endpoints and for `kind = "anthropic"`. A model whose
+/// `mistral-large-4`, for `openai-compat` endpoints and for `kind = "anthropic"`. A model whose
 /// own output maximum is below this value answers the default with HTTP 400 and loses its
 /// lineage for the run — `[magi] max_tokens = 16384` restores the previous value.
 const DECLARED_COMPLETION_CAP: u32 = 65_536;

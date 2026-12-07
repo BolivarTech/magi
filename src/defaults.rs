@@ -249,7 +249,8 @@ pub const DEFAULT_ENFORCE_DIVERSITY: bool = true;
 /// other five, so depth here is bounded by the catalogue, not chosen. The ordering is by measured
 /// strength in the think-quality experiment (`planning/experiments/think-quality-2026-09-23/`:
 /// `minimax-m3` 3.5, `nemotron-3-super` 3.0, `gpt-oss:120b` 2.5 of 5 seeded defects), with
-/// `mistral-large-3` (unmeasured against this product's prompts) and `gemma4` (the smoke
+/// `mistral-large-4` (unmeasured against this product's prompts; it replaced
+/// `mistral-large-3:675b-cloud` in v0.27.1) and `gemma4` (the smoke
 /// harness's other inherited exclusion) closing the list as last resorts. The principal model
 /// (`DEFAULT_OPENAI_MODEL`) now holds the Balthasar seat, so it cannot also lead the pool — see
 /// `the_scaffold_pool_follows_the_measured_order_and_the_principal_holds_a_seat`.
@@ -265,7 +266,7 @@ pub const DEFAULT_SCAFFOLD_POOL: [(&str, &str); 5] = [
     ("minimax-m3:cloud", "minimax"),
     ("nemotron-3-super:cloud", "nvidia"),
     ("gpt-oss:120b-cloud", "openai"),
-    ("mistral-large-3:675b-cloud", "mistral"),
+    ("mistral-large-4:cloud", "mistral"),
     ("gemma4:cloud", "google"),
 ];
 

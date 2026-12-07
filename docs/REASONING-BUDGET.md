@@ -85,7 +85,7 @@ condemns the whole lineage for that run, not just the oversized request.
 
 **The 65536 default is measured only against the Ollama cloud pool replay B used on
 2026-09-27: `glm-5.3`, `kimi-k2.6`, and `deepseek-v4-pro` all completed under it with no HTTP
-400.** It is unmeasured for `mistral-large-3`, for any `openai-compat` endpoint, and for
+400.** It is unmeasured for `mistral-large-4`, for any `openai-compat` endpoint, and for
 `kind = "anthropic"`: a model whose own output maximum sits below 65536 answers this default
 with HTTP 400 and loses its lineage for the run. Check a pinned model's own output limit before
 relying on the default.

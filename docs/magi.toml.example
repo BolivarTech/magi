@@ -348,7 +348,7 @@ model   = "gpt-oss:120b-cloud"
 lineage = "openai"
 
 [[magi.fallback]]
-model   = "mistral-large-3:675b-cloud"
+model   = "mistral-large-4:cloud"
 lineage = "mistral"
 
 [[magi.fallback]]
