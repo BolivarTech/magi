@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While the version is `0.x`, the **minor** position signals significant or breaking
 changes and the **patch** position signals backward-compatible fixes.
 
+## [0.27.2] - 2026-12-07
+
+### Security
+
+- **`serde_json` is updated to 1.0.157**, closing RUSTSEC-2026-0649 (a `RawValue` read from a map skipped JSON validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the stack).
+
+### Fixed
+
+- **`code-review` no longer caps its batches at about 16 000 tokens when the pool declares fallbacks.** With a capability cache, which every `.magi/` workspace has, no fallback was measured at startup: the cache measures a candidate only when rotation reaches it, and the review never read the cache. Each fallback then counted as an unmeasured 32 768-token window, and the batch limit, half the smallest window in the pool, fell to about 16 000 tokens however large the real windows were. A surface that offers the review (`magi code-review`, `magi query` and the TUI) now measures every fallback at startup, in the same concurrent batch as the trio, and a model the probe misses takes the window the cache last recorded for it. `consult` keeps measuring its pool lazily.
+
+### Changed
+
+- **The window probe waits up to 12 seconds per request, up from 5.** `/api/show` answered within 2.2 seconds for every default model on 2026-12-07; the new ceiling leaves room for a loaded daemon or a remote endpoint. Probes still run concurrently and still fail open, so startup waits for one ceiling at most, and only against an endpoint that accepts the connection and never answers.
+
 ## [0.27.1] - 2026-12-07
 
 ### Changed

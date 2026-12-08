@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.20.0
-// Date: 2026-09-26
+// Version: 0.27.2
+// Date: 2026-12-07
 
 //! Measurement of context windows and model digest, composed over `ProviderProbe` (REQ-A24).
 //!
