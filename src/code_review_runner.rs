@@ -255,14 +255,25 @@ impl BatchConsult for TrioBatchConsult {
 
 /// The pool a review sizes its batches against: the three seats and every declared fallback,
 /// each with the window the probe measured for it (`None` when not measured).
+///
+/// A model the startup probe left unmeasured (a slow or failed probe) takes the window the
+/// capability cache holds for it on the trio's endpoint, the same rows the trio builder reads for
+/// pool windows. Only a model neither source knows stays `None`, which the planner credits with the
+/// assumed window. A cache read error counts as a miss: sizing fails open, as the probe does.
 fn review_pool(
     cfg: &MagiConfig,
     principal_kind: ProviderKind,
     endpoints: &ResolvedEndpoints,
     env_overrides: &MagiEnvModelOverrides,
     probe: &ProbeOutcome,
-    _capability_cache: Option<&Arc<ModelCapabilityCache>>,
+    capability_cache: Option<&Arc<ModelCapabilityCache>>,
 ) -> Result<Vec<(String, Option<usize>)>, String> {
+    let endpoint_redacted = magi_rs::redact::redact_url(endpoints.magi.as_str());
+    let cached_window = |model: &str| {
+        capability_cache
+            .and_then(|cache| cache.get(&endpoint_redacted, model).ok().flatten())
+            .map(|row| row.window)
+    };
     let kind = resolve_magi_kind(cfg, principal_kind)
         .map_err(|e| egress_text(&redact_foreign_error(&e).to_string()))?;
     let backend = resolve_backend_model(cfg, kind);
@@ -280,7 +291,7 @@ fn review_pool(
         .map(|m| {
             let window = match view.get(&m) {
                 Some(Measurement::Measured { window, .. }) => Some(*window),
-                _ => None,
+                _ => cached_window(&m),
             };
             (m, window)
         })

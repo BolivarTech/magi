@@ -2969,11 +2969,33 @@ fn stateless_extra_models(
 }
 
 /// The models a surface measures alongside the trio at startup.
+///
+/// A surface that offers `code-review` measures **every** pool candidate, with or without a
+/// cache: the review sizes its batches against the smallest window of the whole pool, and the
+/// lazy path measures a candidate only when rotation reaches it, so with a cache no fallback was
+/// ever measured and each one counted as the assumed 32 768 tokens (~16 000-token batches, fixed
+/// in v0.27.2). The candidates ride the trio's batch, concurrently, so startup still costs one
+/// probe ceiling. Any other surface keeps the SC-R30 rule ([`stateless_extra_models`]).
+///
+/// # Arguments
+/// * `cfg` - The loaded configuration.
+/// * `capability_cache` - The capability cache, when one opened.
+/// * `offers_code_review` - Whether this surface can run a review.
+///
+/// # Returns
+/// The pool models to probe beside the trio, in declaration order.
 fn startup_extra_models(
     cfg: &MagiConfig,
     capability_cache: Option<&Arc<ModelCapabilityCache>>,
-    _offers_code_review: bool,
+    offers_code_review: bool,
 ) -> Vec<String> {
+    if offers_code_review {
+        return cfg
+            .fallback_pool()
+            .iter()
+            .map(|entry| entry.model.clone())
+            .collect();
+    }
     stateless_extra_models(cfg, capability_cache)
 }
 

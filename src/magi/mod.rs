@@ -218,10 +218,15 @@ pub const CLASSIFY_TIMEOUT_SECS: u64 = 6;
 
 /// Ceiling for ONE probe ping (REQ-A24). Per ping, NOT shared deadline.
 ///
-/// 5 s: it is one HTTP request to an endpoint that is typically local, and startup does NOT
-/// depend on its result. It is sized by how much extra wait is tolerable at startup, not by the
-/// worst case. Well below the 30 s of `DEFAULT_PREFLIGHT_TIMEOUT`.
-pub const PROBE_TIMEOUT_SECS: u64 = 5;
+/// 12 s since v0.27.2 (5 s before). Sized by measurement, not by the startup wait: on
+/// 2026-12-07 `POST /api/show` against a local daemon answered in 1 ms to 2.2 s for the eight
+/// default cloud models, the worst being the first call after a quiet period, and 16 concurrent
+/// requests finished within 2.4 s. 12 s leaves about five times that worst case for a loaded
+/// daemon or a remote endpoint. The upper bound is structural: `CachedProbe` spends the window
+/// and digest ceilings in series inside magi-core's 30 s `DEFAULT_PREFLIGHT_TIMEOUT`, so this
+/// value must stay at or below 15 s. Probes run concurrently, so startup pays one ceiling, and
+/// only against an endpoint that accepts and never answers; a refused connection returns at once.
+pub const PROBE_TIMEOUT_SECS: u64 = 12;
 
 /// Input cap OF MAGI-RS, before magi-core (REQ-A11b).
 ///
