@@ -61,7 +61,9 @@ class ReviewInputTests(unittest.TestCase):
 
     def test_the_generated_input_fills_at_least_three_batches(self) -> None:
         total = sum(len(body) for _, body in runs.review_input_files())
-        window = int(runs.UNMEASURED_WINDOW_TOKENS * runs.BATCH_WINDOW_FRACTION)
+        # Since 0.27.2 every fallback is measured, so the plan follows the smallest MEASURED window of
+        # the pool, not the assumed one; an input sized for the assumed window plans two batches.
+        window = int(runs.REVIEW_SIZING_WINDOW_TOKENS * runs.BATCH_WINDOW_FRACTION)
         self.assertGreaterEqual(total // runs.BYTES_PER_TOKEN,
                                 runs.REVIEW_MIN_BATCHES * window)
 
