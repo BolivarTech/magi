@@ -1406,6 +1406,21 @@ mod tests {
         }
     }
 
+    /// v0.27.2 hardening: a probe that answers after the old 5 s ceiling, and inside the current
+    /// one, is measured. Paused clock, same reason as the test above.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_answering_after_the_old_five_second_ceiling_is_measured() {
+        /// The ceiling up to v0.27.1.
+        const OLD_PROBE_TIMEOUT_SECS: u64 = 5;
+        let stub = StubProbes::one_slow("a", Duration::from_secs(OLD_PROBE_TIMEOUT_SECS + 1));
+        let m = probe_models(ProviderKind::Ollama, &test_endpoint(), &["a"], &stub).await;
+        assert!(
+            matches!(m["a"], Measurement::Measured { .. }),
+            "a slow but answering endpoint must be measured, got {:?}",
+            m["a"]
+        );
+    }
+
     /// Structural regression: `probe_models` handles `ProbeSeat::NotProbeable` returned BY THE
     /// FACTORY, not only the shortcut for `kind.is_probeable() == false` from the line above.
     /// With `StubProbes::measuring`/`without_window`/`one_slow`/`counting` the factory ALWAYS

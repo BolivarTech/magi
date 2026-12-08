@@ -1591,7 +1591,9 @@ mod tests {
             );
         }
         assert!((3..=10).contains(&CLASSIFY_TIMEOUT_SECS));
-        assert!((3..=10).contains(&PROBE_TIMEOUT_SECS));
+        // v0.27.2: at least 10 s for slow endpoints; at most 15 s because `CachedProbe` spends two
+        // ceilings in series inside magi-core's 30 s preflight (pinned in `cached_probe`).
+        assert!((10..=15).contains(&PROBE_TIMEOUT_SECS));
         assert!((256 * 1024..=1024 * 1024).contains(&MAX_QUERY_BYTES));
         const {
             assert!(WARN_WINDOW_FRACTION > 0.0 && WARN_WINDOW_FRACTION < 1.0);

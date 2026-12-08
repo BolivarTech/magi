@@ -2232,7 +2232,7 @@ async fn run(secrets: ConsumedSecrets) -> anyhow::Result<ExitCode> {
         provider_kind,
         &OllamaProbeFactory,
         &env_overrides,
-        &stateless_extra_models(&magi_config, capability_cache.as_ref()),
+        &startup_extra_models(&magi_config, capability_cache.as_ref(), true),
         &mut startup_notices,
     )
     .await;
@@ -2966,6 +2966,15 @@ fn stateless_extra_models(
         .into_iter()
         .flatten()
         .collect()
+}
+
+/// The models a surface measures alongside the trio at startup.
+fn startup_extra_models(
+    cfg: &MagiConfig,
+    capability_cache: Option<&Arc<ModelCapabilityCache>>,
+    _offers_code_review: bool,
+) -> Vec<String> {
+    stateless_extra_models(cfg, capability_cache)
 }
 
 async fn probe_and_report(
@@ -5230,7 +5239,7 @@ async fn run_code_review_subcommand(
         provider_kind,
         &OllamaProbeFactory,
         &env_overrides,
-        &stateless_extra_models(&magi_config, capability_cache.as_ref()),
+        &startup_extra_models(&magi_config, capability_cache.as_ref(), true),
         &mut trio_notices,
     )
     .await;
@@ -7107,7 +7116,7 @@ async fn prepare_headless(
         provider_kind,
         &OllamaProbeFactory,
         &env_overrides,
-        &stateless_extra_models(&magi_config, capability_cache.as_ref()),
+        &startup_extra_models(&magi_config, capability_cache.as_ref(), command == "query"),
         &mut trio_notices,
     )
     .await;
@@ -16974,6 +16983,48 @@ model = \"nimble\"
                 stateless_extra_models(&cfg, Some(&cache)).is_empty(),
                 "with a cache the measurement is lazy: paying for the candidate at every start \
                  would be the cost the cache exists to avoid"
+            );
+        }
+
+        /// v0.27.2: a surface that offers `code-review` measures EVERY pool candidate at startup,
+        /// cache or no cache. The review sizes its batches against the smallest window of the
+        /// whole pool, and the lazy path measures a candidate only when rotation reaches it, so
+        /// with a cache no fallback was ever measured and each counted as 32 768 tokens.
+        ///
+        /// The other half pins that a surface without the review keeps the SC-R30 rule.
+        #[test]
+        fn a_surface_offering_code_review_measures_the_whole_pool_even_with_a_cache() {
+            let cfg = MagiConfig::from_toml_str(
+                "provider = \"ollama\"\n\
+                 [magi]\n\
+                 melchior_model = \"mel\"\nmelchior_lineage = \"lin-m\"\n\
+                 balthasar_model = \"bal\"\nbalthasar_lineage = \"lin-b\"\n\
+                 caspar_model = \"cas\"\ncaspar_lineage = \"lin-c\"\n\
+                 [[magi.fallback]]\n\
+                 model = \"first\"\nlineage = \"lin-f\"\n\
+                 [[magi.fallback]]\n\
+                 model = \"second\"\nlineage = \"lin-s\"\n",
+            )
+            .expect("valid");
+            let conn = std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().expect("in-memory sqlite"),
+            );
+            let dek = magi_rs::vault::MaskedDek::new(zeroize::Zeroizing::new(vec![4u8; 32]))
+                .expect("32 bytes");
+            let cache = Arc::new(ModelCapabilityCache::new(Arc::new(conn), dek).expect("schema"));
+            let pool: Vec<String> = cfg
+                .fallback_pool()
+                .iter()
+                .map(|e| e.model.clone())
+                .collect();
+            assert_eq!(pool.len(), 2, "fixture: two candidates");
+
+            assert_eq!(startup_extra_models(&cfg, Some(&cache), true), pool);
+            assert_eq!(startup_extra_models(&cfg, None, true), pool);
+            assert!(startup_extra_models(&cfg, Some(&cache), false).is_empty());
+            assert_eq!(
+                startup_extra_models(&cfg, None, false),
+                stateless_extra_models(&cfg, None)
             );
         }
 

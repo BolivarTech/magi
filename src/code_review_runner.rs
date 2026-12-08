@@ -261,6 +261,7 @@ fn review_pool(
     endpoints: &ResolvedEndpoints,
     env_overrides: &MagiEnvModelOverrides,
     probe: &ProbeOutcome,
+    _capability_cache: Option<&Arc<ModelCapabilityCache>>,
 ) -> Result<Vec<(String, Option<usize>)>, String> {
     let kind = resolve_magi_kind(cfg, principal_kind)
         .map_err(|e| egress_text(&redact_foreign_error(&e).to_string()))?;
@@ -367,6 +368,7 @@ pub(crate) fn build_code_review_runner(
         &b.endpoints,
         &b.env_overrides,
         &b.probe,
+        b.capability_cache.as_ref(),
     )?;
     let (configured_ceiling, max_rotations, retry_disabled) = timeout_scale(&b.cfg);
     let factory = TrioFactory {
@@ -551,10 +553,69 @@ mod tests {
             &endpoints,
             &MagiEnvModelOverrides::default(),
             &ProbeOutcome::default(),
+            None,
         )
         .expect("pool");
         let unmeasured = pool_window(&pool).unmeasured;
         assert_eq!(unmeasured, vec!["mel", "bal", "cas", "other"]);
+    }
+
+    #[test]
+    fn a_fallback_the_startup_probe_missed_takes_its_window_from_the_cache() {
+        // v0.27.2: a fallback left unmeasured at startup counted as 32 768 tokens and capped
+        // every batch at ~16 000, even when the capability cache already held its window. The
+        // trio builder reads the cache for pool windows; the review sizes against the same rows.
+        let cfg = MagiConfig::from_toml_str(
+            "provider = \"ollama\"\n\
+             [magi]\n\
+             melchior_model = \"mel\"\nmelchior_lineage = \"lin-m\"\n\
+             balthasar_model = \"bal\"\nbalthasar_lineage = \"lin-b\"\n\
+             caspar_model = \"cas\"\ncaspar_lineage = \"lin-c\"\n\
+             [[magi.fallback]]\n\
+             model = \"other\"\nlineage = \"lin-o\"\n",
+        )
+        .expect("valid");
+        let tpl = EndpointTemplate::parse("http://localhost:11434/v1", Scope::Root).expect("url");
+        let endpoints = ResolvedEndpoints {
+            root: tpl.resolve(&mut NoVaultInScope, Scope::Root).expect("root"),
+            magi: tpl.resolve(&mut NoVaultInScope, Scope::Magi).expect("magi"),
+        };
+        let conn = std::sync::Mutex::new(
+            rusqlite::Connection::open_in_memory().expect("in-memory sqlite"),
+        );
+        let dek = magi_rs::vault::MaskedDek::new(zeroize::Zeroizing::new(vec![5u8; 32]))
+            .expect("32 bytes");
+        let cache = Arc::new(ModelCapabilityCache::new(Arc::new(conn), dek).expect("schema"));
+        cache
+            .put(
+                &magi_rs::redact::redact_url(endpoints.magi.as_str()),
+                "other",
+                &crate::system::model_cache::CachedCapability {
+                    window: 200_000,
+                    digest: None,
+                },
+            )
+            .expect("put");
+
+        let pool = review_pool(
+            &cfg,
+            ProviderKind::Ollama,
+            &endpoints,
+            &MagiEnvModelOverrides::default(),
+            &ProbeOutcome::default(),
+            Some(&cache),
+        )
+        .expect("pool");
+
+        assert!(
+            pool.contains(&("other".to_string(), Some(200_000))),
+            "the cached window must size the fallback: {pool:?}"
+        );
+        assert_eq!(
+            pool_window(&pool).unmeasured,
+            vec!["mel", "bal", "cas"],
+            "only what neither the probe nor the cache knows stays unmeasured"
+        );
     }
 
     #[test]
@@ -578,6 +639,7 @@ mod tests {
             &endpoints,
             &MagiEnvModelOverrides::default(),
             &ProbeOutcome::default(),
+            None,
         )
         .expect_err("an unknown kind");
         assert!(err.contains("unknown provider"), "{err}");
