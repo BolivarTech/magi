@@ -460,8 +460,10 @@ directory swapped for a link and back again between those two tests: the product
 race the harness twice inside one capture. The `.magi` and `logs` names are compared as the product compares them: ASCII case folded, trailing dots and spaces trimmed. A run definition that declares files without the review workspace in its argv is a harness error, because nothing would write them. Every review run starts the product with the workspace as its working directory, so a relative input (`gen`, `.`, `../smoke-hostile-target`) names the same path whether the product joins it to `-w` or to its working directory.
 
 **Cost.** R13, R14, R15 and R16 never reach a model. R12 is a review of at least three batches by the
-real trio plus the gate. The tree is about 72 000 tokens and the product fills a batch to 50 % of
-the 32 768-token default window (16 384 tokens), so it plans at least five batches. Its harness
+real trio plus the gate. The tree is about 240 000 tokens and the product fills a batch to 50 % of
+the smallest window in the pool, which since 0.27.2 is measured for every fallback: 131 072 tokens
+for `gpt-oss:120b-cloud` (65 536 per batch), so it plans four batches. Through 0.27.1 the tree was
+72 000 tokens, sized for the 32 768-token window the unmeasured fallbacks were credited with. Its harness
 timeout is 3 000 s and `TRIO_RUNS_MEASURED_S["R12"]` carries 1 500 s provisionally: five of R4's
 283 s plus the gate. It has not been measured yet; the figure is written here when it is.
 

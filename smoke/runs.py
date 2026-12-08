@@ -793,10 +793,17 @@ _ENVELOPE_SYSTEM = "Answer in as few words as you can."
 #: four bytes). The batch arithmetic below is only as good as this number.
 BYTES_PER_TOKEN = 4
 
-#: The window the product assumes for a model it could not measure. R12's
-#: input is sized against it: with a measured, larger window the product plans
-#: fewer batches for an environmental reason, and S47 says so.
+#: The window the product assumes for a model it could not measure.
 UNMEASURED_WINDOW_TOKENS = 32768
+
+#: The window R12's input is sized against: the smallest one ``/api/show``
+#: reported among the default trio and fallback pool on 2026-12-07
+#: (``gpt-oss:120b-cloud``). Since 0.27.2 the product measures every fallback
+#: before a review, so it plans against the smallest MEASURED window of the
+#: pool; through 0.27.1 the fallbacks went unmeasured and the plan followed
+#: :data:`UNMEASURED_WINDOW_TOKENS`. With a larger smallest window the product
+#: plans fewer batches for an environmental reason, and S47 says so.
+REVIEW_SIZING_WINDOW_TOKENS = 131072
 
 #: The fraction of that window one batch may fill, taken at the larger of the
 #: product's two values (0.50 provisional, 0.60 measured): sizing for the
@@ -807,7 +814,7 @@ BATCH_WINDOW_FRACTION = 0.60
 REVIEW_MIN_BATCHES = 3
 
 #: Bytes of each generated source file, and the files themselves.
-REVIEW_FILE_BYTES = 96000
+REVIEW_FILE_BYTES = 320000
 REVIEW_GEN_PATHS = ("gen/a.rs", "gen/b.rs", "gen/c.rs")
 
 #: Directory (workspace-relative) the review runs read, and the one that holds
@@ -999,7 +1006,7 @@ def review_input_files() -> tuple[tuple[str, bytes], ...]:
             size += len(block)
             index += 1
         files.append((path, "".join(blocks).encode("utf-8")))
-    needed = REVIEW_MIN_BATCHES * int(UNMEASURED_WINDOW_TOKENS
+    needed = REVIEW_MIN_BATCHES * int(REVIEW_SIZING_WINDOW_TOKENS
                                       * BATCH_WINDOW_FRACTION)
     tokens = sum(len(body) for _, body in files) // BYTES_PER_TOKEN
     if tokens < needed:
