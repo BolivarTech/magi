@@ -952,12 +952,13 @@ impl<'a> StoreRag<'a> {
     ///
     /// An error of the content source, unchanged.
     fn test_item(&self, test: &AssociatedTest) -> Result<Option<ContextItem>, ReviewError> {
+        // Shared with the review's cache: only lines of the text are copied out.
         let bytes = if test.old_side {
-            self.sources.read_old(&test.file)?
+            self.sources.read_old_shared(&test.file)?
         } else {
-            self.sources.read(&test.file)?
+            self.sources.read_shared(&test.file)?
         };
-        let Some(text) = bytes.and_then(|b| String::from_utf8(b).ok()) else {
+        let Some(text) = bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok()) else {
             tracing::event!(
                 target: LOG_TARGET,
                 tracing::Level::WARN,
@@ -970,7 +971,7 @@ impl<'a> StoreRag<'a> {
             kind: ContextKind::Test,
             file: test.file.clone(),
             label: test.label.clone(),
-            text: lines_text(&text, first, last),
+            text: lines_text(text, first, last),
             candidate: false,
             lines: Some(test.lines),
             old_side: test.old_side,

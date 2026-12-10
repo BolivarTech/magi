@@ -14,6 +14,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::batching::{new_side_added_lines, places_unit, BatchItem, ShowingItem};
 use super::context::file_extension;
@@ -864,20 +865,17 @@ fn rust_impl_self_type(view: &str) -> Option<&str> {
 /// Decodes a file the search reads (a range file, an old side, a candidate) as UTF-8, without a
 /// leading [`BYTE_ORDER_MARK`]. Every reader of the text (construct detection, test-unit and mark
 /// recognition, imports, identifiers) works on the result, so the mark is passed over once, here;
-/// line numbers are unchanged, since it sits before the first line. O(n) when the mark is present
-/// (one copy), O(1) more otherwise.
+/// line numbers are unchanged, since it sits before the first line. O(n) to check the UTF-8, no
+/// copy: the text is borrowed from `bytes`.
 ///
 /// # Returns
 ///
 /// The text, or `None` when `bytes` is not UTF-8.
 // MAGI FIX (Loop2 iter14 U1): U+FEFF is no whitespace, so the brace family read no construct, test
 // attribute or call on a first line that opened with it, and that file's first test was lost.
-fn decode_text(bytes: Vec<u8>) -> Option<String> {
-    let text = String::from_utf8(bytes).ok()?;
-    Some(match text.strip_prefix(BYTE_ORDER_MARK) {
-        Some(rest) => rest.to_string(),
-        None => text,
-    })
+fn decode_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some(text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text))
 }
 
 /// The named units of `text` ([`definition_units`]), their narrowest by line, and its container
@@ -1518,8 +1516,9 @@ struct RangeFile<'r> {
     spans: Vec<Span>,
     /// The modules its text imports (test files only).
     imports: Vec<String>,
-    /// Its new-side text, kept until the unit names are resolved.
-    text: Option<String>,
+    /// Its new-side text, kept until the unit names are resolved: UTF-8 bytes shared with the
+    /// review's cache, read through [`decode_text`].
+    text: Option<Arc<[u8]>>,
 }
 
 /// What a candidate read gave, per `(path, side)`.
@@ -1697,9 +1696,10 @@ impl<'a> Search<'a> {
             }
             let extractor = self.registry.get(path);
             let role = extractor.map_or(TestPathRole::Code, |e| e.test_path_role(path));
-            let text = match self.source.read(path) {
-                Ok(Some(bytes)) => match decode_text(bytes) {
-                    Some(text) => Some(text),
+            // Shared with the review's cache, kept as read and decoded where it is used.
+            let text = match self.source.read_shared(path) {
+                Ok(Some(bytes)) => match decode_text(&bytes) {
+                    Some(_) => Some(bytes),
                     None => {
                         self.all_incomplete = true;
                         None
@@ -1717,7 +1717,7 @@ impl<'a> Search<'a> {
                 .diff
                 .as_deref()
                 .map(|diff| new_side_added_lines(path, diff));
-            let (file, spans, imports) = match (extractor, text.as_deref()) {
+            let (file, spans, imports) = match (extractor, text.as_deref().and_then(decode_text)) {
                 (Some(e), Some(t)) => {
                     let with_tests = role != TestPathRole::Infrastructure;
                     let (file, spans) =
@@ -1785,13 +1785,14 @@ impl<'a> Search<'a> {
                     if bytes.is_some() {
                         read.push((Face::Old, file.to_string(), false));
                     }
-                    let text = bytes.and_then(decode_text);
-                    named(extractor, file, text.as_deref())
+                    let text = bytes.as_deref().and_then(decode_text);
+                    named(extractor, file, text)
                 } else {
                     let text = range_pos
                         .get(file)
                         .and_then(|&p| range.get(p))
-                        .and_then(|r| r.text.as_deref());
+                        .and_then(|r| r.text.as_deref())
+                        .and_then(decode_text);
                     named(extractor, file, text)
                 }
             });
@@ -2549,15 +2550,15 @@ impl<'a> Search<'a> {
         if ambiguous || content_verdict(path, [Some(&bytes), None]).is_some() {
             return Candidate::Incomplete;
         }
-        let Some(text) = decode_text(bytes) else {
+        let Some(text) = decode_text(&bytes) else {
             return Candidate::Incomplete;
         };
         let Some(extractor) = self.registry.get(path) else {
             // Read but not understood: the search did not complete (REQ-T14c).
             return Candidate::Incomplete;
         };
-        let (file, _) = TestFile::load(extractor, path, &text, None, (old_side, false, true));
-        drop(text);
+        let (file, _) = TestFile::load(extractor, path, text, None, (old_side, false, true));
+        drop(bytes);
         let origin = self.range.len().saturating_add(self.candidates.len());
         self.candidates.push(file);
         let before = self.seen.len();

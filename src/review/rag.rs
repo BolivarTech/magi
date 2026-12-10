@@ -17,6 +17,7 @@
 //! [`doc_search_query`]; the pipeline's egress pass is a backstop on top.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::batching::{number_lines, BatchItem};
 use super::docs::{MAX_DOC_CHUNKS, MAX_DOC_INDEX_BYTES};
@@ -522,30 +523,36 @@ pub fn declare_lexical(a: &mut Assembled, index: &LexicalIndex) {
     }
 }
 
-/// Reads one side of `file` as UTF-8 text; `None` when that side is gone.
+/// Reads one side of `file`, shared with the review's cache instead of copied
+/// ([`ContentSource::read_shared`]); `None` when that side is gone. [`utf8_text`] gives its text.
+/// O(1) on a cache hit.
 ///
 /// # Errors
 ///
-/// Any error of `sources`, unchanged, and [`ReviewError::NotReviewable`] for non-UTF-8 bytes.
-fn read_text(
+/// Any error of `sources`, unchanged.
+fn read_shared_side(
     sources: &dyn ContentSource,
     file: &str,
     old_side: bool,
-) -> Result<Option<String>, ReviewError> {
-    let bytes = if old_side {
-        sources.read_old(file)?
+) -> Result<Option<Arc<[u8]>>, ReviewError> {
+    if old_side {
+        sources.read_old_shared(file)
     } else {
-        sources.read(file)?
-    };
-    bytes
-        .map(|b| {
-            // MAGI FIX (MS3 §6 loop17, R2 Caspar): the raw path reached the error's text.
-            String::from_utf8(b).map_err(|_| ReviewError::NotReviewable {
-                path: display_path(file),
-                cause: "not utf-8",
-            })
-        })
-        .transpose()
+        sources.read_shared(file)
+    }
+}
+
+/// `bytes`, read from `file`, as UTF-8 text, borrowed. O(bytes), no copy.
+///
+/// # Errors
+///
+/// [`ReviewError::NotReviewable`] for non-UTF-8 bytes, naming `file` as [`display_path`] shows it.
+fn utf8_text<'b>(bytes: &'b [u8], file: &str) -> Result<&'b str, ReviewError> {
+    // MAGI FIX (MS3 §6 loop17, R2 Caspar): the raw path reached the error's text.
+    std::str::from_utf8(bytes).map_err(|_| ReviewError::NotReviewable {
+        path: display_path(file),
+        cause: "not utf-8",
+    })
 }
 
 /// What a definition or caller file that could not be read, or was gone when read, declares,
@@ -554,16 +561,20 @@ pub const UNREADABLE_CONTEXT: &str = "could not be read and was left out";
 
 /// The new side of a context file, or `None` when it is gone or cannot be read; either pushes
 /// the file onto `unread`, so it costs its own items only, declared, never the batch (the index
-/// named it, so a side gone since is a loss to declare like a read error).
+/// named it, so a side gone since is a loss to declare like a read error). What it returns is
+/// UTF-8 text, shared with the review's cache ([`read_shared_side`]).
 fn read_or_note(
     sources: &dyn ContentSource,
     file: &str,
     unread: &mut Vec<String>,
-) -> Option<String> {
+) -> Option<Arc<[u8]>> {
     // MAGI FIX (MS3 §6 loop9): one unreadable file failed the batch's whole context.
     // MAGI FIX (MS3 §6 loop17, R2 Caspar): a file read back gone (`Ok(None)`) was dropped
     // with no declaration.
-    let text = read_text(sources, file, false).ok().flatten();
+    let text = read_shared_side(sources, file, false)
+        .ok()
+        .flatten()
+        .filter(|bytes| utf8_text(bytes, file).is_ok());
     if text.is_none() {
         unread.push(display_path(file));
     }
@@ -720,7 +731,7 @@ pub fn definitions_for(
     unread: &mut Vec<String>,
 ) -> (Vec<ContextItem>, RetrievalCuts) {
     let mut names = HashSet::new();
-    let mut files: HashMap<&str, Option<String>> = HashMap::new();
+    let mut files: HashMap<&str, Option<Arc<[u8]>>> = HashMap::new();
     let mut items = Vec::new();
     let mut cuts = RetrievalCuts::default();
     // MAGI FIX (MS3 §6 loop17, R2 Melchior): names of a comment block spent the total before
@@ -756,7 +767,11 @@ pub fn definitions_for(
             if !files.contains_key(file.as_str()) {
                 files.insert(file, read_or_note(sources, file, unread));
             }
-            let Some(Some(body)) = files.get(file.as_str()) else {
+            // `read_or_note` keeps only UTF-8 text, so the second check cannot fail.
+            let Some(Some(Ok(body))) = files
+                .get(file.as_str())
+                .map(|read| read.as_deref().map(std::str::from_utf8))
+            else {
                 continue;
             };
             items.push(ContextItem {
@@ -852,8 +867,11 @@ pub fn callers_for(
                 // is never read nor declared unreadable.
                 let loaded = match registry.get(file) {
                     Some(extractor) if extractor.test_path_role(file) == TestPathRole::Test => None,
-                    Some(extractor) => read_or_note(sources, file, unread)
-                        .map(|text| FileUnits::load(extractor, file, &text)),
+                    // `read_or_note` keeps only UTF-8 text, so the check cannot drop a file.
+                    Some(extractor) => read_or_note(sources, file, unread).and_then(|bytes| {
+                        let text = std::str::from_utf8(&bytes).ok()?;
+                        Some(FileUnits::load(extractor, file, text))
+                    }),
                     None => None,
                 };
                 files.insert(file.to_string(), loaded);
@@ -1075,11 +1093,12 @@ fn side_units(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(text) = read_text(sources, read_path, old_side)? else {
+    let Some(bytes) = read_shared_side(sources, read_path, old_side)? else {
         return Ok(Vec::new());
     };
+    let text = utf8_text(&bytes, read_path)?;
     // MAGI FIX (MS3 §6 loop4): each hunk of one file extracted the whole file again.
-    let units = cache.units(old_side, read_path, file, &text, extractor);
+    let units = cache.units(old_side, read_path, file, text, extractor);
     let mut found: Vec<ContextItem> = Vec::new();
     for &line in lines {
         let covered = found

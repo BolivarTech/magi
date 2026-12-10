@@ -1431,7 +1431,6 @@ fn named_changed_units(
     source: &dyn ContentSource,
     registry: &LanguageRegistry,
 ) -> Result<Vec<(UnitKey, String)>, ReviewError> {
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     let mut seen: BTreeSet<UnitKey> = BTreeSet::new();
     let mut units = Vec::new();
     for file in files {
@@ -1441,7 +1440,9 @@ fn named_changed_units(
         if extractor.test_path_role(&file.path) != TestPathRole::Code {
             continue;
         }
-        let new = source.read(&file.path)?.map(text);
+        // Borrowed from the review's cache: a UTF-8 side is decoded without a copy.
+        let shared = source.read_shared(&file.path)?;
+        let new = shared.as_deref().map(String::from_utf8_lossy);
         let (found, old_side) = match (&file.diff, new) {
             (None, Some(new)) => (
                 extractor.extract_units(&new, &file.path, ChangedLines::All),
@@ -1454,9 +1455,13 @@ fn named_changed_units(
                     .collect();
                 (extractor.extract_units(&new, &file.path, &lines), false)
             }
-            (Some(_), None) => match source.read_old(&old_path(file))? {
+            (Some(_), None) => match source.read_old_shared(&old_path(file))? {
                 Some(old) => (
-                    extractor.extract_units(&text(old), &file.path, ChangedLines::All),
+                    extractor.extract_units(
+                        &String::from_utf8_lossy(&old),
+                        &file.path,
+                        ChangedLines::All,
+                    ),
                     true,
                 ),
                 None => continue,
@@ -3457,7 +3462,7 @@ fn reviewed_of(
     });
     for (file, UnitProgress { all_done, finished }) in units {
         let whole = if all_done {
-            match source.read(file) {
+            match source.read_shared(file) {
                 Ok(bytes) => Some(bytes.map_or(0, |b| String::from_utf8_lossy(&b).lines().count())),
                 Err(e) => {
                     let error = redact_foreign_text(&e.to_string());
@@ -3600,10 +3605,11 @@ fn gate_code(
     let ambiguous =
         !face.whole && holds(&face.new) && (holds(&face.deleted) || holds(&face.old_units));
     let old_side = !(face.whole || holds(&face.new));
+    // Shared with the review's cache: the text below is the one copy.
     let read = if !old_side {
-        source.read(file)
+        source.read_shared(file)
     } else if holds(&face.old) {
-        source.read_old(old_paths.get(file).map_or(file, String::as_str))
+        source.read_old_shared(old_paths.get(file).map_or(file, String::as_str))
     } else {
         return None;
     };
