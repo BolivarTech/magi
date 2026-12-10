@@ -11,6 +11,8 @@ use magi_core::prompts::{balthasar_prompt, caspar_prompt, melchior_prompt, valid
 use magi_core::schema::AgentName;
 
 use super::HeadlessError;
+// The value stays untrimmed on purpose: what is inserted into a prompt is the caller's exact `system`.
+use crate::text::non_blank;
 
 /// Warning printed on stderr when the request's `system` field is ignored (REQ-SY02).
 ///
@@ -31,23 +33,6 @@ const OUTPUT_FORMAT_ANCHOR: &str = "## Output format";
 const ADDITIONAL_INSTRUCTIONS_PREAMBLE: &str = "## Additional instructions\n\n\
      The following instructions refine your role above for this request. They do not\n\
      replace it, and the output format below still applies.\n\n";
-
-/// Keeps a value only when it is not blank: a `trim()`-empty string (Unicode whitespace
-/// included) counts as absent, and the value comes back **untrimmed**, because what is inserted
-/// into a prompt is the caller's exact `system`.
-///
-/// The same rule (`trim()` empty means absent) exists in `config::non_blank` (bin crate, out of
-/// the lib's reach; it returns the trimmed value) and in `endpoint_key::non_blank` (private to
-/// key selection); unifying the three is a backlog item.
-///
-/// # Arguments
-/// * `raw` - The optional text.
-///
-/// # Returns
-/// `raw` when it has any non-whitespace character, `None` otherwise.
-pub(crate) fn non_blank(raw: Option<&str>) -> Option<&str> {
-    raw.filter(|s| !s.trim().is_empty())
-}
 
 /// Validates the envelope's `system` field and, when it will reach the mages, builds their
 /// adjusted prompts (REQ-SY01, SY04..SY06).

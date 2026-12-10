@@ -19,9 +19,9 @@
 //! reach `pub` APIs from the lib.
 
 use super::input::Envelope;
-use super::system_field::non_blank;
 use super::types::{AppliedCaps, SystemPolicy};
 use crate::magi::BudgetTelemetry;
+use crate::text::non_blank;
 
 /// Defaults derived from `magi.toml` (plus built-in) filled in by the bin.
 ///

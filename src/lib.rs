@@ -14,4 +14,7 @@ pub mod notices;
 pub mod redact;
 pub mod review;
 pub mod section_keys;
+/// Shared text predicates; internal to the crate pair (library + binary), not a supported API.
+#[doc(hidden)]
+pub mod text;
 pub mod vault;

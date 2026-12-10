@@ -17,6 +17,8 @@
 
 use reqwest::Url;
 
+use crate::text::non_blank;
+
 /// Reduces a URL to its origin: scheme, host (no trailing dot) and port.
 ///
 /// Returns `None` when the URL does not parse or has no host.
@@ -85,14 +87,6 @@ pub fn origin_url(raw: &str) -> Option<String> {
     } else {
         format!("{scheme}://{host}")
     })
-}
-
-/// Keeps a key only when it is not blank.
-///
-/// Same rule as `config::non_blank` and `headless::system_field::non_blank` (`trim()` empty means
-/// absent); this copy returns the value untrimmed. Unifying the three is a backlog item.
-fn non_blank(key: Option<&str>) -> Option<&str> {
-    key.filter(|k| !k.trim().is_empty())
 }
 
 /// Picks the API key to send to a section's endpoint.
