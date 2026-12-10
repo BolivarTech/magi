@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::error::ReviewError;
 use super::secrets::{
@@ -219,6 +219,18 @@ pub trait ContentSource: Send + Sync {
     ///
     /// As [`ContentSource::read`].
     fn read_old(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError>;
+
+    /// Reads `path` from the new side as shared bytes.
+    fn read_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
+        let _ = path;
+        Ok(None)
+    }
+
+    /// Reads `path` from the old side as shared bytes.
+    fn read_old_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
+        let _ = path;
+        Ok(None)
+    }
 
     /// Drops whatever is held for `path` on side `face` only, so a file the review left out
     /// costs nothing afterwards. A no-op for a source that holds nothing (the default); a later
@@ -1229,6 +1241,155 @@ mod tests {
         assert_eq!(
             cache.read("a.rs").expect("a clean side reads again"),
             Some(b"fn a() {}\n".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_cache_hit_shares_the_stored_bytes_instead_of_copying_them() {
+        // D-S1, REQ-D01: C1 measured 91.8 MB of hit-path clones in one review.
+        let inner = crate::review::test_support::MapSource::new(
+            &[("a.rs", "fn a() {}\n")],
+            &[("a.rs", "fn old() {}\n")],
+        );
+        let cache = CachedSource::new(&inner);
+        let first = cache.read_shared("a.rs").expect("read").expect("present");
+        let second = cache.read_shared("a.rs").expect("read").expect("present");
+        assert!(Arc::ptr_eq(&first, &second), "a hit must not copy the file");
+        assert_eq!(&*first, b"fn a() {}\n");
+        let old_a = cache
+            .read_old_shared("a.rs")
+            .expect("read")
+            .expect("present");
+        let old_b = cache
+            .read_old_shared("a.rs")
+            .expect("read")
+            .expect("present");
+        assert!(Arc::ptr_eq(&old_a, &old_b), "the old side is shared too");
+        assert_eq!(&*old_a, b"fn old() {}\n");
+    }
+
+    #[test]
+    fn read_and_read_shared_serve_the_same_bytes() {
+        let inner = crate::review::test_support::MapSource::new(&[("a.rs", "x\ny\n")], &[]);
+        let cache = CachedSource::new(&inner);
+        let shared = cache.read_shared("a.rs").expect("read").expect("present");
+        assert_eq!(cache.read("a.rs").expect("read"), Some(shared.to_vec()));
+        assert_eq!(cache.read_shared("gone.rs").expect("read"), None);
+        assert_eq!(cache.read_old_shared("a.rs").expect("read"), None);
+    }
+
+    #[test]
+    fn the_default_read_shared_wraps_the_plain_read_for_a_source_with_no_cache() {
+        let inner = crate::review::test_support::MapSource::new(&[("a.rs", "n")], &[("a.rs", "o")]);
+        assert_eq!(&*inner.read_shared("a.rs").expect("r").expect("p"), b"n");
+        assert_eq!(
+            &*inner.read_old_shared("a.rs").expect("r").expect("p"),
+            b"o"
+        );
+        assert_eq!(inner.read_shared("gone.rs").expect("r"), None);
+    }
+
+    #[test]
+    fn read_shared_refuses_a_released_key_block_side_through_both_methods() {
+        // MAGI S6 MS3 loop3/loop4: the egress rules run before any bytes are served.
+        let begin = concat!("-----", "BEGIN ", "PRIVATE KEY-----");
+        let end = concat!("-----", "END ", "PRIVATE KEY-----");
+        let keyed = format!("{begin}\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8w\n{end}\n");
+        let inner = crate::review::test_support::MapSource::new(
+            &[("k.pem", keyed.as_str())],
+            &[("k.pem", keyed.as_str())],
+        );
+        let cache = CachedSource::new(&inner);
+        assert!(cache
+            .read_shared("k.pem")
+            .expect("the filter reads it")
+            .is_some());
+        assert!(cache
+            .read_old_shared("k.pem")
+            .expect("the filter reads it")
+            .is_some());
+        cache.release(Face::New, "k.pem");
+        cache.release(Face::Old, "k.pem");
+        assert!(matches!(
+            cache.read_shared("k.pem"),
+            Err(ReviewError::EgressSecret { .. })
+        ));
+        assert!(matches!(
+            cache.read_old_shared("k.pem"),
+            Err(ReviewError::EgressSecret { .. })
+        ));
+    }
+
+    #[test]
+    fn once_sealed_read_shared_never_serves_a_raw_secret_side() {
+        // MAGI S6 MS3 loop5: sealed + raw_secret is refused for a side never classified too.
+        let begin = concat!("-----", "BEGIN ", "PRIVATE KEY-----");
+        let keyed = format!("{begin}\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8w\n");
+        let inner = crate::review::test_support::MapSource::new(
+            &[
+                ("seen.pem", keyed.as_str()),
+                ("never.pem", keyed.as_str()),
+                ("a.rs", "fn a() {}\n"),
+            ],
+            &[("old.pem", keyed.as_str())],
+        );
+        let cache = CachedSource::new(&inner);
+        assert!(cache.read_shared("seen.pem").expect("read").is_some());
+        cache.seal();
+        for path in ["seen.pem", "never.pem"] {
+            assert!(
+                matches!(
+                    cache.read_shared(path),
+                    Err(ReviewError::EgressSecret { .. })
+                ),
+                "{path} was served raw after the seal"
+            );
+        }
+        // [CP2-1-C5] D-S1: the old side is sealed too.
+        assert!(
+            matches!(
+                cache.read_old_shared("old.pem"),
+                Err(ReviewError::EgressSecret { .. })
+            ),
+            "the old side was served raw after the seal"
+        );
+        assert_eq!(
+            &*cache.read_shared("a.rs").expect("clean").expect("present"),
+            b"fn a() {}\n"
+        );
+    }
+
+    #[test]
+    fn read_shared_masks_a_one_line_secret_like_read_does() {
+        let token = concat!("ghp_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); // allow-secret-scan
+        let text = format!("let t = \"{token}\";\n");
+        let inner = crate::review::test_support::MapSource::new(&[("t.rs", text.as_str())], &[]);
+        let cache = CachedSource::new(&inner);
+        let served = cache.read_shared("t.rs").expect("masked").expect("present");
+        assert!(!String::from_utf8_lossy(&served).contains(token));
+        assert_eq!(cache.read("t.rs").expect("read"), Some(served.to_vec()));
+    }
+
+    #[test]
+    fn read_shared_charges_the_total_cap_and_a_release_reads_the_inner_source_again() {
+        let inner = crate::review::test_support::MapSource::new(
+            &[("big.rs", "0123456789"), ("a.rs", "ab")],
+            &[],
+        );
+        let cache = CachedSource::with_caps(&inner, 4, 0);
+        assert!(matches!(
+            cache.read_shared("big.rs"),
+            Err(ReviewError::InputTooLarge { .. })
+        ));
+        let first = cache.read_shared("a.rs").expect("fits").expect("present");
+        cache.release(Face::New, "a.rs");
+        let again = cache
+            .read_shared("a.rs")
+            .expect("re-read")
+            .expect("present");
+        assert!(
+            !Arc::ptr_eq(&first, &again),
+            "a released side is fetched again, not kept"
         );
     }
 
