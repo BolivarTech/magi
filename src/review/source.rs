@@ -222,14 +222,12 @@ pub trait ContentSource: Send + Sync {
 
     /// Reads `path` from the new side as shared bytes.
     fn read_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
-        let _ = path;
-        Ok(None)
+        Ok(self.read(path)?.map(Arc::from))
     }
 
     /// Reads `path` from the old side as shared bytes.
     fn read_old_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
-        let _ = path;
-        Ok(None)
+        Ok(self.read_old(path)?.map(Arc::from))
     }
 
     /// Drops whatever is held for `path` on side `face` only, so a file the review left out
@@ -800,9 +798,9 @@ pub struct CachedSource<'a> {
 #[derive(Default)]
 struct Held {
     /// New-side reads by path.
-    new: HashMap<String, Option<Vec<u8>>>,
+    new: HashMap<String, Option<Arc<[u8]>>>,
     /// Old-side reads by path.
-    old: HashMap<String, Option<Vec<u8>>>,
+    old: HashMap<String, Option<Arc<[u8]>>>,
     /// What was masked in each held side, by side and path (RV22).
     masks: HashMap<(Face, String), SideMask>,
     /// Sides released while they were held raw with a secret in them ([`HeldSide::raw_secret`]:
@@ -884,7 +882,7 @@ impl<'a> CachedSource<'a> {
     /// today. A stage that reads in parallel would need a read outside the lock and a re-check
     /// before the insert.
     // MAGI FIX (S6 loop 15, A2-5): the lock's scope was undocumented.
-    fn get(&self, face: Face, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+    fn get(&self, face: Face, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         // MAGI FIX (MS3 §6 loop3): the filter left this file out for its key block; a later read
         // would have fetched the raw key again.
@@ -951,6 +949,7 @@ impl<'a> CachedSource<'a> {
             Face::New => &mut held.new,
             Face::Old => &mut held.old,
         };
+        let read: Option<Arc<[u8]>> = read.map(Arc::from);
         side.insert(path.to_string(), read.clone());
         Ok(read)
     }
@@ -1102,10 +1101,18 @@ impl ContentSource for CachedSource<'_> {
     /// [`ReviewError::EgressSecret`] for a released side that was, or would be, held raw with a
     /// secret in it.
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
-        self.get(Face::New, path)
+        Ok(self.get(Face::New, path)?.map(|bytes| bytes.to_vec()))
     }
 
     fn read_old(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+        Ok(self.get(Face::Old, path)?.map(|bytes| bytes.to_vec()))
+    }
+
+    fn read_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
+        self.get(Face::New, path)
+    }
+
+    fn read_old_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
         self.get(Face::Old, path)
     }
 
