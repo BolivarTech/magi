@@ -220,12 +220,34 @@ pub trait ContentSource: Send + Sync {
     /// As [`ContentSource::read`].
     fn read_old(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError>;
 
-    /// Reads `path` from the new side as shared bytes.
+    /// Reads `path` from the new side as shared bytes: the same bytes as
+    /// [`ContentSource::read`]. A source that holds what it read (the review's
+    /// [`CachedSource`]) may hand out its stored bytes without copying them; the default wraps
+    /// `read`, one copy into the `Arc`, so a wrapper that does not forward this method still
+    /// serves the right bytes, it only saves nothing.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(None)` when the path does not exist on that side.
+    ///
+    /// # Errors
+    ///
+    /// As [`ContentSource::read`].
     fn read_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
         Ok(self.read(path)?.map(Arc::from))
     }
 
-    /// Reads `path` from the old side as shared bytes.
+    /// Reads `path` from the old side as shared bytes: the same bytes as
+    /// [`ContentSource::read_old`], shared when the source holds them
+    /// ([`ContentSource::read_shared`]).
+    ///
+    /// # Returns
+    ///
+    /// `Ok(None)` when there is no old side or the path does not exist on it.
+    ///
+    /// # Errors
+    ///
+    /// As [`ContentSource::read_old`].
     fn read_old_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
         Ok(self.read_old(path)?.map(Arc::from))
     }
@@ -783,7 +805,8 @@ impl ContentSource for RevisionSource<'_> {
 /// per-file cap ([`MAX_REVIEW_FILE_BYTES`]),
 /// and one that would go further is refused and not kept. A read of what is already held costs
 /// nothing. Memory is O(bytes reviewed); a lookup is
-/// O(1) expected plus the copy it returns.
+/// O(1) expected; [`ContentSource::read_shared`] copies nothing, while
+/// [`ContentSource::read`] adds the copy it returns.
 pub struct CachedSource<'a> {
     inner: &'a dyn ContentSource,
     cap: u64,
@@ -874,6 +897,12 @@ impl<'a> CachedSource<'a> {
     }
 
     /// Reads one side of `path`, from the cache or from the inner source.
+    ///
+    /// The egress rules run before any bytes are served: a withheld side, or a sealed side held
+    /// raw with a secret, is refused before the cache is even looked up; a miss is refused too
+    /// when it would be served raw with a secret after a seal or a release, or would pass the
+    /// total cap. A hit hands out the stored `Arc` (O(1), no copy); a miss reads, masks and
+    /// stores the side once.
     ///
     /// The lock is held across the inner read, so a check and its insert never race and a side
     /// is read at most once. That serializes concurrent readers behind one slow read (a `git
