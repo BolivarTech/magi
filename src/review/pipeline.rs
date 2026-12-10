@@ -1200,7 +1200,12 @@ fn content_digest(
     for file in kept {
         part(file.path.as_bytes());
         part(file.diff.as_deref().unwrap_or_default().as_bytes());
-        part(&source.read(&file.path)?.unwrap_or_default());
+        part(
+            source
+                .read_shared(&file.path)?
+                .as_deref()
+                .unwrap_or_default(),
+        );
     }
     Ok(hash.finalize().into())
 }
@@ -3324,19 +3329,19 @@ fn build_index(
     source: &dyn ContentSource,
     registry: &LanguageRegistry,
 ) -> Result<LexicalIndex, ReviewError> {
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let mut new_texts = Vec::new();
     let mut old_texts = Vec::new();
     for file in files {
-        if let Some(bytes) = source.read(&file.path)? {
-            new_texts.push((file.path.clone(), text(bytes)));
+        if let Some(bytes) = source.read_shared(&file.path)? {
+            new_texts.push((file.path.clone(), text(&bytes)));
         }
         if file.diff.is_some() {
             // MAGI FIX (MS3 §6 loop8): keyed by its old path, never the new one; it adds names
             // only (`renamed_old_side_adds_names_only`).
             let old = old_path(file);
-            if let Some(bytes) = source.read_old(&old)? {
-                old_texts.push((old, text(bytes)));
+            if let Some(bytes) = source.read_old_shared(&old)? {
+                old_texts.push((old, text(&bytes)));
             }
         }
     }

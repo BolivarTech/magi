@@ -1336,13 +1336,13 @@ impl<'r> PlannedFile<'r> {
         let Some(extractor) = registry.get(&file.path) else {
             return Ok(Self::Nothing);
         };
-        let Some(text) = source
-            .read(&file.path)?
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-        else {
+        let Some(shared) = source.read_shared(&file.path)? else {
             return Ok(Self::Nothing);
         };
-        let units = extractor.extract_units(&text, &file.path, ChangedLines::All);
+        let Ok(text) = std::str::from_utf8(&shared) else {
+            return Ok(Self::Nothing);
+        };
+        let units = extractor.extract_units(text, &file.path, ChangedLines::All);
         let mut by_lines = BTreeMap::new();
         for (pos, u) in units.iter().enumerate() {
             if u.kind != UnitKind::TopLevel {
