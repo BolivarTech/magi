@@ -902,7 +902,8 @@ impl<'a> CachedSource<'a> {
     /// raw with a secret, is refused before the cache is even looked up; a miss is refused too
     /// when it would be served raw with a secret after a seal or a release, or would pass the
     /// total cap. A hit hands out the stored `Arc` (O(1), no copy); a miss reads, masks and
-    /// stores the side once.
+    /// stores the side once, copying it into the stored `Arc` and keeping the bytes it built
+    /// ([`Served`]), so an owned read of a miss copies nothing more.
     ///
     /// The lock is held across the inner read, so a check and its insert never race and a side
     /// is read at most once. That serializes concurrent readers behind one slow read (a `git
@@ -911,7 +912,7 @@ impl<'a> CachedSource<'a> {
     /// today. A stage that reads in parallel would need a read outside the lock and a re-check
     /// before the insert.
     // MAGI FIX (S6 loop 15, A2-5): the lock's scope was undocumented.
-    fn get(&self, face: Face, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
+    fn get(&self, face: Face, path: &str) -> Result<Option<Served>, ReviewError> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         // MAGI FIX (MS3 §6 loop3): the filter left this file out for its key block; a later read
         // would have fetched the raw key again.
@@ -926,7 +927,10 @@ impl<'a> CachedSource<'a> {
             Face::Old => &held.old,
         };
         if let Some(bytes) = side.get(path) {
-            return Ok(bytes.clone());
+            return Ok(bytes.clone().map(|shared| Served {
+                shared,
+                fresh: None,
+            }));
         }
         let raw = match face {
             Face::New => self.inner.read(path)?,
@@ -978,9 +982,30 @@ impl<'a> CachedSource<'a> {
             Face::New => &mut held.new,
             Face::Old => &mut held.old,
         };
-        let read: Option<Arc<[u8]>> = read.map(Arc::from);
-        side.insert(path.to_string(), read.clone());
-        Ok(read)
+        let shared: Option<Arc<[u8]>> = read.as_deref().map(Arc::from);
+        side.insert(path.to_string(), shared.clone());
+        Ok(shared.map(|shared| Served {
+            shared,
+            fresh: read,
+        }))
+    }
+}
+
+/// One side as [`CachedSource::get`] serves it: the stored bytes and, on a miss, the bytes as
+/// built for the cache, so [`ContentSource::read`] hands those out instead of copying the stored
+/// ones a second time (a miss costs one copy, into the stored `Arc`, as before the cache shared).
+struct Served {
+    /// The bytes the cache holds for the side.
+    shared: Arc<[u8]>,
+    /// The same bytes, owned, when this read was the miss that stored them.
+    fresh: Option<Vec<u8>>,
+}
+
+impl Served {
+    /// The side as owned bytes: the miss's own bytes, or a copy of the stored ones on a hit.
+    /// O(1) on a miss, O(bytes) on a hit.
+    fn into_owned(self) -> Vec<u8> {
+        self.fresh.unwrap_or_else(|| self.shared.to_vec())
     }
 }
 
@@ -1130,19 +1155,19 @@ impl ContentSource for CachedSource<'_> {
     /// [`ReviewError::EgressSecret`] for a released side that was, or would be, held raw with a
     /// secret in it.
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
-        Ok(self.get(Face::New, path)?.map(|bytes| bytes.to_vec()))
+        Ok(self.get(Face::New, path)?.map(Served::into_owned))
     }
 
     fn read_old(&self, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
-        Ok(self.get(Face::Old, path)?.map(|bytes| bytes.to_vec()))
+        Ok(self.get(Face::Old, path)?.map(Served::into_owned))
     }
 
     fn read_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
-        self.get(Face::New, path)
+        Ok(self.get(Face::New, path)?.map(|served| served.shared))
     }
 
     fn read_old_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>, ReviewError> {
-        self.get(Face::Old, path)
+        Ok(self.get(Face::Old, path)?.map(|served| served.shared))
     }
 
     /// Removes side `face` of `path` and gives its bytes back to the total cap. A side held raw
