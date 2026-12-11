@@ -1056,7 +1056,7 @@ class ProductSpellingTests(unittest.TestCase):
                             ".magic/e", "src/.magi/f", "src/a.rs"})
         with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
             self.assertEqual((".MAGI/a.toml", ".Magi /c", ".magi./b", ".magi/d", "src/.magi/f"),
-                             runs.protected_candidates(pathlib.Path(".")))
+                             runs.protected_candidates(support.scratch_dir(self)))
 
     def test_protected_candidates_match_a_magi_directory_at_any_depth(self) -> None:
         # [MAGI §6 MS2 loop 18, F1a1-caspar] the product's is_never_reviewed tests every component, so a
@@ -1066,7 +1066,7 @@ class ProductSpellingTests(unittest.TestCase):
         listed = frozenset({"a/b/.MAGI./x.toml", "a\\.magi\\y", "a/.magic/z", "a/magi/w", "a/b.magi/v"})
         with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
             self.assertEqual(("a/b/.MAGI./x.toml", "a\\.magi\\y"),
-                             runs.protected_candidates(pathlib.Path(".")))
+                             runs.protected_candidates(support.scratch_dir(self)))
 
     def test_protected_candidates_are_sorted_whatever_order_git_lists_them_in(self) -> None:
         # [MAGI §6 MS2 loop 29, F1b1a-caspar] the tests above hand over a frozenset, whose order follows the
@@ -1075,13 +1075,13 @@ class ProductSpellingTests(unittest.TestCase):
         listed = (".magi/z", "src/.magi/y", ".MAGI/b", ".magi/a")
         with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
             self.assertEqual((".MAGI/b", ".magi/a", ".magi/z", "src/.magi/y"),
-                             runs.protected_candidates(pathlib.Path(".")))
+                             runs.protected_candidates(support.scratch_dir(self)))
 
     def test_protected_candidates_never_fold_a_non_ascii_letter(self) -> None:
         # The product folds ASCII only: a dotted or dotless I is not the "i" of ".magi".
         listed = frozenset({".magİ/a", ".MAGı/b"})
         with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
-            self.assertEqual((), runs.protected_candidates(pathlib.Path(".")))
+            self.assertEqual((), runs.protected_candidates(support.scratch_dir(self)))
 
     def test_the_copy_leaves_out_the_log_directory_whatever_its_spelling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

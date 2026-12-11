@@ -237,9 +237,10 @@ class RelayTests(unittest.TestCase):
             run_id="RX", argv=("code-review", runs.REVIEW_WORKSPACE_TOKEN) + runs.REVIEW_FLAGS, stdin=b"",
             needs_trio=True, payload_size=runs.PAYLOAD_SMALL, timeout_s=3 * 60 + runs.MIN_MEASURED_ALLOWANCE_S,
             setup=(step, step, step))
+        scratch = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))  # never the working directory
         with unittest.mock.patch.object(executor, "_invoke", invoke), \
                 unittest.mock.patch.object(runs.time, "monotonic", lambda: clock[0]):
-            executor._run_setup(definition, pathlib.Path("."))
+            executor._run_setup(definition, scratch)
         self.assertEqual([60, 30], seen)
         self.assertIsNotNone(executor._setup_expired)
 
@@ -661,8 +662,9 @@ class RelayScenarioTests(unittest.TestCase):
             needs_trio=True, payload_size=runs.PAYLOAD_SMALL, timeout_s=5 + runs.MIN_MEASURED_ALLOWANCE_S,
             records_requests=True, setup=(step,))
         seen = []
+        scratch = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))  # never the working directory
         with unittest.mock.patch.object(executor, "_invoke", lambda d, s: seen.append(d)):
-            executor._run_setup(definition, pathlib.Path("."))
+            executor._run_setup(definition, scratch)
         self.assertEqual([False], [d.records_requests for d in seen])
 
     def test_s57_serves_validated_history(self) -> None:
@@ -729,6 +731,9 @@ class LoopSeventeenClockTests(unittest.TestCase):
     def test_r21_and_r22_cannot_outrun_their_declared_clock(self) -> None:
         # R7b1: the worst case is every invocation, setup and measured, running to the timeout it
         # is granted. The declared `timeout_s` (three reviews) must bound it, not be its floor.
+        # A scratch workspace, never the working directory: the setup commits there, and only the
+        # patch on commit_files keeps that from reaching the repository the tests run in.
+        scratch = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         for run_id in ("R21", "R22"):
             definition = dataclasses.replace(runs.DEFINITIONS[run_id], records_requests=False,
                                              unreachable_embedder=False)
@@ -741,7 +746,7 @@ class LoopSeventeenClockTests(unittest.TestCase):
                 return ProductOutput(stdout=b"", stderr=b"", exit_code=0, command=())
 
             def prepare(d, _executor=executor):
-                _executor._run_setup(d, pathlib.Path("."))
+                _executor._run_setup(d, scratch)
 
             with unittest.mock.patch.object(runs.time, "monotonic", lambda _clock=clock: _clock[0]), \
                     unittest.mock.patch.object(runs.core, "commit_files"), \

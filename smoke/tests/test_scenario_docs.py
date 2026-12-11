@@ -330,7 +330,7 @@ class S13FragmentTests(unittest.TestCase):
         embedded = [(pathlib.Path("README.md"), n, b)
                     for n, b in enumerate(bodies, 1)]
         with mock.patch.object(docs, "_install_and_probe", record):
-            finding = docs._config_finding(embedded, pathlib.Path("."))
+            finding = docs._config_finding(embedded, support.scratch_dir(self))  # never the working directory
         self.assertEqual(finding.outcome, Outcome.PASS)
         return seen
 
