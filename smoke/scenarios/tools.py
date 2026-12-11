@@ -33,7 +33,7 @@ import os
 import pathlib
 
 from smoke import runs
-from smoke.errors import ProductOutputError
+from smoke.errors import HarnessError, ProductOutputError
 from smoke.outcome import Finding, Outcome
 from smoke.registry import scenario
 
@@ -130,9 +130,17 @@ def escape_target() -> str:
         str: The relative path, e.g. ``"../../Cargo.toml"``.
 
     Raises:
-        HarnessError: If :func:`smoke.runs.configure` has not run.
+        HarnessError: If :func:`smoke.runs.configure` has not run, or if the
+            target and the workspace are anchored on different drives (or
+            roots), where no relative path exists.
     """
-    relative = os.path.relpath(outside_path(), runs.workspace_root())
+    outside = outside_path()
+    root = runs.workspace_root()
+    if outside.anchor.lower() != root.anchor.lower():
+        raise HarnessError(
+            "the escape target %s and the workspace %s are on different drives"
+            % (outside, root))
+    relative = os.path.relpath(outside, root)
     return relative.replace(os.sep, "/")
 
 
