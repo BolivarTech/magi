@@ -97,6 +97,14 @@ const CAUSE_NOT_EVERY_CLAIM_JUDGED: &str = "not every claim judged";
 /// deleted and a live line: the finding does not say which side it meant, so a judgment made on
 /// the live side may be about other code, and it stays in the main list.
 const CAUSE_AMBIGUOUS_DIFF_SIDE: &str = "ambiguous diff side";
+/// Consecutive server failures (HTTP 5xx, transport, a call's own timeout) after which a gate
+/// model is not asked again in the review (REQ-G01b). A starting point from round 14 of
+/// AI-Tarot/Engine MS2 (~85 s per failure of `clef-flash`, so at most ~255 s lost per model and
+/// review), not a calibration.
+pub const SERVER_FAILURE_LIMIT: usize = 3;
+/// Cause of a finding left `unfiltered` because every model still in the chain was dropped for
+/// server failures (or dropped and rejected/refused) (REQ-G07).
+pub const CAUSE_SERVER_FAILURES: &str = "server failures";
 
 /// The most distinct (title, detail) pairs of one finding put to the chain: one per mage of the
 /// trio. Each pair is a walk of the chain, so a finding merged from many rewordings (several
@@ -493,6 +501,22 @@ fn last_cause(error: &DecisionError) -> Option<Cause> {
     }
 }
 
+/// A gate model dropped for the rest of the review after [`SERVER_FAILURE_LIMIT`] consecutive
+/// server failures (REQ-G03).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DroppedModel {
+    /// The model's name, as in the chain.
+    pub model: String,
+    /// The failures that dropped it, oldest first, as [`Cause::as_str`] names them
+    /// (`http_5xx`, `transport`, `timeout`).
+    pub causes: Vec<&'static str>,
+}
+
+/// Whether an attempt that ended in `cause` is a server failure (REQ-G01): the one definition.
+pub fn is_server_failure(_cause: Cause, _cut_by_clock: bool) -> bool {
+    false
+}
+
 /// Records `model` as skipped by a 400 once, in chain order. O(m) for m models.
 fn note_skip(skipped: &mut Vec<String>, model: &str) {
     if !skipped.iter().any(|s| s == model) {
@@ -632,6 +656,8 @@ pub struct Gate<'a> {
     /// `scan_memo_any_order`, only slower).
     // MAGI FIX (MS3 §6 loop12): it kept a copy of the file and compared it whole (R6b Balthasar).
     last_scan: Option<([u8; 32], KeyBlockScan)>,
+    /// Models dropped for server failures in this review, in the order they were dropped.
+    dropped: Vec<DroppedModel>,
     /// Whole-code scans done (tests count them: `scan_memo_is_keyed_by_digest`).
     #[cfg(test)]
     scans: usize,
@@ -665,9 +691,15 @@ impl<'a> Gate<'a> {
             per_model: BTreeMap::new(),
             questions: 0,
             last_scan: None,
+            dropped: Vec::new(),
             #[cfg(test)]
             scans: 0,
         }
+    }
+
+    /// The models dropped in this review, in the order they were dropped.
+    pub fn dropped(&self) -> &[DroppedModel] {
+        &self.dropped
     }
 
     /// The [`KeyBlockScan`] of `code`, from [`Self::last_scan`] when `code` is the code scanned
@@ -1585,6 +1617,441 @@ mod tests {
             provider_message: format!("{model}: requires a local model"),
             trace: Trace::default(),
         })
+    }
+
+    /// What the production client returns for a request pinned to `model` whose one attempt
+    /// failed with `cause` (T2.2: a pinned model ends as `ModelUnavailable`).
+    fn failed(model: &str, cause: Cause, status: Option<u16>) -> Result<Decision, DecisionError> {
+        Err(DecisionError::ModelUnavailable {
+            model: model.into(),
+            trace: Trace {
+                attempts: vec![Attempt {
+                    model: model.into(),
+                    outcome: AttemptOutcome::Failed {
+                        status,
+                        cause,
+                        detail: None,
+                    },
+                    usage: Default::default(),
+                }],
+                usage: Default::default(),
+            },
+        })
+    }
+
+    /// An HTTP 500 on `model`.
+    fn server_error(model: &str) -> Result<Decision, DecisionError> {
+        failed(model, Cause::Http5xx, Some(500))
+    }
+
+    /// A 200 whose answers lack the gate's question: the model answered, nothing usable.
+    fn no_gate_answer(model: &str) -> Result<Decision, DecisionError> {
+        Ok(Decision {
+            model: model.into(),
+            answers: BTreeMap::new(),
+            trace: Trace::default(),
+        })
+    }
+
+    /// A 413: the request is at fault, the chain ends for that finding only.
+    fn too_large() -> Result<Decision, DecisionError> {
+        Err(DecisionError::Rejected {
+            status: 413,
+            provider_message: String::new(),
+            trace: Trace::default(),
+        })
+    }
+
+    /// A client that answers through `script(model, n)`, `n` the 0-based count of earlier calls
+    /// to that model, and counts the calls each model received.
+    fn scripted(
+        calls: Arc<std::sync::Mutex<BTreeMap<String, usize>>>,
+        script: impl Fn(&str, usize) -> Result<Decision, DecisionError> + Send + 'static,
+    ) -> MockDecisionClient {
+        let mut c = MockDecisionClient::new();
+        c.expect_decide().returning(move |r| {
+            let model = r.model().unwrap_or("").to_string();
+            let nth = {
+                let mut calls = calls.lock().expect("calls");
+                let n = calls.entry(model.clone()).or_default();
+                *n += 1;
+                *n - 1
+            };
+            script(&model, nth)
+        });
+        c
+    }
+
+    /// Judges `n` findings on line 1 of a three-line file, with no review clock.
+    async fn judge_n(g: &mut Gate<'_>, n: usize) -> Vec<GateVerdict> {
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(
+                g.judge(
+                    &finding(Severity::Warning, Some(1)),
+                    Some("x\nx\nx\n"),
+                    None,
+                )
+                .await,
+            );
+        }
+        out
+    }
+
+    /// Calls `model` received so far.
+    fn calls_of(calls: &Arc<std::sync::Mutex<BTreeMap<String, usize>>>, model: &str) -> usize {
+        calls
+            .lock()
+            .expect("calls")
+            .get(model)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Every cause the client can record (the closed set of `Cause`).
+    const ALL_CAUSES: [Cause; 12] = [
+        Cause::Unauthorized,
+        Cause::Rejected,
+        Cause::BadRequest,
+        Cause::ModelNotFound,
+        Cause::AccountPolicy,
+        Cause::NotFound,
+        Cause::RateLimited,
+        Cause::Http5xx,
+        Cause::Redirected,
+        Cause::Transport,
+        Cause::Timeout,
+        Cause::InvalidResponse,
+    ];
+
+    /// [CP2-2-C3] `ALL_CAUSES` holds every variant of `Cause`, each once. The match has no
+    /// wildcard: a new variant stops compiling here until it joins `ALL_CAUSES` and its row of
+    /// the effect table is decided.
+    #[test]
+    fn all_causes_lists_every_variant_of_cause_once() {
+        let position = |cause: Cause| match cause {
+            Cause::Unauthorized => 0,
+            Cause::Rejected => 1,
+            Cause::BadRequest => 2,
+            Cause::ModelNotFound => 3,
+            Cause::AccountPolicy => 4,
+            Cause::NotFound => 5,
+            Cause::RateLimited => 6,
+            Cause::Http5xx => 7,
+            Cause::Redirected => 8,
+            Cause::Transport => 9,
+            Cause::Timeout => 10,
+            Cause::InvalidResponse => 11,
+        };
+        let seen: std::collections::BTreeSet<usize> =
+            ALL_CAUSES.iter().map(|&c| position(c)).collect();
+        assert_eq!(seen.len(), ALL_CAUSES.len(), "a cause is listed twice");
+        assert_eq!(seen.len(), 12, "a cause is missing from ALL_CAUSES");
+    }
+
+    /// REQ-G01: the one definition of a server failure.
+    #[test]
+    fn only_a_5xx_a_transport_failure_and_a_call_timeout_are_server_failures() {
+        for cause in ALL_CAUSES {
+            for cut_by_clock in [false, true] {
+                let want = match cause {
+                    Cause::Http5xx | Cause::Transport => true,
+                    Cause::Timeout => !cut_by_clock,
+                    _ => false,
+                };
+                assert_eq!(
+                    is_server_failure(cause, cut_by_clock),
+                    want,
+                    "{cause:?}, cut_by_clock = {cut_by_clock}"
+                );
+            }
+        }
+    }
+
+    /// G-S1, G-S3 (REQ-G01, G01b, G03; mutation-verified: without the memory `b` is called 10
+    /// times). `a` answers under its threshold, `b` fails on the server every time, `c` decides.
+    #[tokio::test]
+    async fn a_model_failing_on_the_server_three_times_in_a_row_is_not_asked_again() {
+        for (cause, status, token) in [
+            (Cause::Http5xx, Some(500), "http_5xx"),
+            (Cause::Timeout, None, "timeout"),
+            (Cause::Transport, None, "transport"),
+        ] {
+            let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+            let c = scripted(Arc::clone(&calls), move |model, _| match model {
+                "a" => answer(model, "real_defect", 0.10), // under its 0.40: the walk goes on
+                "b" => failed(model, cause, status),
+                _ => answer(model, "real_defect", 0.9),
+            });
+            let mut chain = specs(&["a", "b", "c"]);
+            if let Some(head) = chain.first_mut() {
+                head.min_confidence = Some(0.40);
+            }
+            let mut g = Gate::new(&c, chain, 61_000).with_call_timeout(Duration::from_secs(120));
+            for v in judge_n(&mut g, 10).await {
+                assert_eq!(
+                    (v.state, v.model.as_deref()),
+                    (GateState::Kept, Some("c")),
+                    "{token}"
+                );
+                assert!(
+                    v.skipped.is_empty(),
+                    "{token}: not a 400 skip: {:?}",
+                    v.skipped
+                );
+            }
+            assert_eq!(calls_of(&calls, "b"), SERVER_FAILURE_LIMIT, "{token}");
+            assert_eq!(calls_of(&calls, "a"), 10, "{token}");
+            assert_eq!(calls_of(&calls, "c"), 10, "{token}");
+            assert_eq!(
+                g.dropped(),
+                &[DroppedModel {
+                    model: "b".into(),
+                    causes: vec![token; SERVER_FAILURE_LIMIT],
+                }][..],
+                "{token}"
+            );
+            assert_eq!(g.stopped(), None, "{token}: a drop does not stop the gate");
+        }
+    }
+
+    /// G-S7 (REQ-G01b): the count adds every server cause together.
+    #[tokio::test]
+    async fn alternating_server_causes_add_up_to_one_count() {
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let c = scripted(Arc::clone(&calls), |model, nth| match (model, nth) {
+            ("b", 1) => failed(model, Cause::Timeout, None),
+            ("b", _) => server_error(model),
+            _ => answer(model, "real_defect", 0.9),
+        });
+        let mut g =
+            Gate::new(&c, specs(&["b", "c"]), 61_000).with_call_timeout(Duration::from_secs(120));
+        judge_n(&mut g, 5).await;
+        assert_eq!(calls_of(&calls, "b"), 3);
+        assert_eq!(
+            g.dropped(),
+            &[DroppedModel {
+                model: "b".into(),
+                causes: vec!["http_5xx", "timeout", "http_5xx"],
+            }][..]
+        );
+    }
+
+    /// G-S2, G-S7 (REQ-G02; green in Red by design, mutation-verified after Green: without the
+    /// reset `b` is dropped at its fourth call). `b` fails twice (5xx, then a call timeout) and
+    /// then answers, over and over: any answer of the model starts its count again.
+    #[tokio::test]
+    async fn any_answer_of_the_model_resets_its_count_of_server_failures() {
+        // [RD-1] alias: clippy `type_complexity` rejects the inline function type.
+        type Reply = fn(&str) -> Result<Decision, DecisionError>;
+        let answers: [(&str, Reply); 6] = [
+            ("valid", |m| answer(m, "real_defect", 0.9)),
+            ("under its threshold", |m| answer(m, "real_defect", 0.10)),
+            ("no gate answer", no_gate_answer),
+            ("invalid response", |m| {
+                failed(m, Cause::InvalidResponse, None)
+            }),
+            ("413", |_| too_large()),
+            ("422 seen as its cause", |m| {
+                failed(m, Cause::Rejected, Some(422))
+            }),
+        ];
+        for (name, reply) in answers {
+            let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+            let c = scripted(Arc::clone(&calls), move |model, nth| {
+                match (model, nth % 3) {
+                    ("b", 0) => server_error(model),
+                    ("b", 1) => failed(model, Cause::Timeout, None),
+                    ("b", _) => reply(model),
+                    _ => answer(model, "real_defect", 0.9),
+                }
+            });
+            let mut chain = specs(&["b", "c"]);
+            if let Some(head) = chain.first_mut() {
+                head.min_confidence = Some(0.40);
+            }
+            let mut g = Gate::new(&c, chain, 61_000).with_call_timeout(Duration::from_secs(120));
+            judge_n(&mut g, 9).await;
+            assert_eq!(calls_of(&calls, "b"), 9, "{name}: b stayed in the chain");
+            assert!(g.dropped().is_empty(), "{name}: {:?}", g.dropped());
+        }
+    }
+
+    /// G-S9 (REQ-G02, G05, DD4): a 429, a 404 or a redirect neither counts nor resets.
+    #[tokio::test]
+    async fn a_429_a_404_or_a_redirect_neither_counts_nor_resets() {
+        for (cause, status) in [
+            (Cause::RateLimited, Some(429)),
+            (Cause::ModelNotFound, Some(404)),
+            (Cause::NotFound, Some(404)),
+            (Cause::AccountPolicy, Some(404)),
+            (Cause::Redirected, Some(302)),
+        ] {
+            // Alone, never a drop.
+            let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+            let c = scripted(Arc::clone(&calls), move |model, _| match model {
+                "b" => failed(model, cause, status),
+                _ => answer(model, "real_defect", 0.9),
+            });
+            let mut g = Gate::new(&c, specs(&["b", "c"]), 61_000);
+            judge_n(&mut g, 5).await;
+            assert_eq!(calls_of(&calls, "b"), 5, "{cause:?}");
+            assert!(g.dropped().is_empty(), "{cause:?}: {:?}", g.dropped());
+
+            // Between server failures, no reset: 5xx, 5xx, <cause>, 5xx drops `b` at call four.
+            let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+            let c = scripted(Arc::clone(&calls), move |model, nth| match (model, nth) {
+                ("b", 2) => failed(model, cause, status),
+                ("b", _) => server_error(model),
+                _ => answer(model, "real_defect", 0.9),
+            });
+            let mut g = Gate::new(&c, specs(&["b", "c"]), 61_000);
+            judge_n(&mut g, 6).await;
+            assert_eq!(calls_of(&calls, "b"), 4, "{cause:?}");
+            assert_eq!(
+                g.dropped(),
+                &[DroppedModel {
+                    model: "b".into(),
+                    causes: vec!["http_5xx"; SERVER_FAILURE_LIMIT],
+                }][..],
+                "{cause:?}"
+            );
+        }
+    }
+
+    /// G-S8 [PM-C3] (green in Red by design; mutation-verified after Green: counting the failure
+    /// before the clock check drops `b`). Two 5xx, then a timeout the review clock cut: it does
+    /// not count, and the gate stops with `timeout` as before.
+    #[tokio::test]
+    async fn a_call_cut_by_the_review_clock_is_never_a_server_failure() {
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let c = scripted(Arc::clone(&calls), |model, nth| match (model, nth) {
+            ("b", 0 | 1) => server_error(model),
+            ("b", _) => timed_out(model),
+            _ => answer(model, "real_defect", 0.9),
+        });
+        let mut g =
+            Gate::new(&c, specs(&["b", "c"]), 61_000).with_call_timeout(Duration::from_secs(120));
+        judge_n(&mut g, 2).await;
+        let v = g
+            .judge(
+                &finding(Severity::Warning, Some(1)),
+                Some("x\nx\nx\n"),
+                Some(Duration::from_secs(5)),
+            )
+            .await;
+        assert_eq!((v.state, v.cause), (GateState::Unfiltered, Some("timeout")));
+        assert_eq!(g.stopped(), Some("timeout"));
+        assert!(g.dropped().is_empty(), "{:?}", g.dropped());
+    }
+
+    /// G-S4 (REQ-G04): the memory lives in one review's gate; the next review asks `b` again.
+    #[tokio::test]
+    async fn the_next_review_asks_a_dropped_model_again() {
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let c = scripted(Arc::clone(&calls), |model, _| match model {
+            "b" => server_error(model),
+            _ => answer(model, "real_defect", 0.9),
+        });
+        for review in 1..=2 {
+            let mut g = Gate::new(&c, specs(&["b", "c"]), 61_000);
+            judge_n(&mut g, 5).await;
+            assert_eq!(g.dropped().len(), 1, "review {review}");
+            assert_eq!(calls_of(&calls, "b"), review * SERVER_FAILURE_LIMIT);
+        }
+    }
+
+    /// REQ-G03: one WARN entry per drop, with the model and the causes, never one per finding.
+    #[tokio::test]
+    async fn dropping_a_model_logs_one_warn_naming_it_and_its_causes() {
+        use tracing_subscriber::layer::SubscriberExt;
+        #[derive(Clone, Default)]
+        struct Drops(Arc<std::sync::Mutex<Vec<(String, String)>>>);
+        #[derive(Default)]
+        struct Fields {
+            model: Option<String>,
+            causes: Option<String>,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                match field.name() {
+                    "model" => self.model = Some(value.to_string()),
+                    "causes" => self.causes = Some(value.to_string()),
+                    _ => {}
+                }
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Drops {
+            fn on_event(
+                &self,
+                e: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if e.metadata().target() != GATE_LOG_TARGET
+                    || *e.metadata().level() != tracing::Level::WARN
+                {
+                    return;
+                }
+                let mut f = Fields::default();
+                e.record(&mut f);
+                if let (Some(causes), Ok(mut seen)) = (f.causes, self.0.lock()) {
+                    seen.push((f.model.unwrap_or_default(), causes));
+                }
+            }
+        }
+        let drops = Drops::default();
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(drops.clone()));
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let c = scripted(calls, |model, _| match model {
+            "b" => server_error(model),
+            _ => answer(model, "real_defect", 0.9),
+        });
+        let mut g = Gate::new(&c, specs(&["b", "c"]), 61_000);
+        judge_n(&mut g, 10).await;
+        assert_eq!(
+            *drops.0.lock().expect("drops"),
+            vec![("b".to_string(), "http_5xx, http_5xx, http_5xx".to_string())]
+        );
+    }
+
+    /// G-S1 end to end over the production client (REQ-G01, G06): a 500 head is asked exactly
+    /// three times in a four-finding review, then the fallback judges alone.
+    #[tokio::test]
+    async fn a_5xx_head_over_the_production_client_is_dropped_after_three_failures() {
+        let mut server = mockito::Server::new_async().await;
+        let head = served(
+            &mut server,
+            "clef:cloud",
+            500,
+            "{}".into(),
+            SERVER_FAILURE_LIMIT,
+        )
+        .await;
+        let body = json!({"model": "clef-flash", "answers": {GATE_QUESTION_NAME: {
+            "type": "choice", "choice": "real_defect",
+            "probabilities": {"real_defect": 0.95, "false_positive": 0.05}}}})
+        .to_string();
+        let fallback = served(&mut server, "clef-flash", 200, body, 4).await;
+        let client = served_gate_client(&server.url());
+        let mut g = Gate::new(&client, chain(), 61_000);
+        for v in judge_n(&mut g, 4).await {
+            assert_eq!(
+                (v.state, v.model.as_deref()),
+                (GateState::Kept, Some("clef-flash"))
+            );
+            assert!(v.skipped.is_empty(), "{:?}", v.skipped);
+        }
+        head.assert_async().await;
+        fallback.assert_async().await;
+        assert_eq!(
+            g.dropped(),
+            &[DroppedModel {
+                model: "clef:cloud".into(),
+                causes: vec!["http_5xx"; SERVER_FAILURE_LIMIT],
+            }][..]
+        );
     }
 
     #[tokio::test]
@@ -3173,7 +3640,8 @@ mod tests {
         // [MAGI S6 loop 8, C1-c1] refutation, end to end over the production client: for a
         // pinned model a 404 or a 5xx ends as `ModelUnavailable`, never as `Rejected`, so the
         // gate rotates past it and the per-review 400 memory stays empty (the head is asked
-        // again for the next finding).
+        // again for the next finding). U1 (v0.28.0): a 5xx is a server failure, and only
+        // SERVER_FAILURE_LIMIT of them in a row drop the head; two findings stay under it.
         for status in [404, 500] {
             let mut server = mockito::Server::new_async().await;
             let head = served(&mut server, "clef:cloud", status, "{}".into(), 2).await;
@@ -3201,6 +3669,7 @@ mod tests {
             }
             head.assert_async().await;
             fallback.assert_async().await;
+            assert!(g.dropped().is_empty(), "HTTP {status}: {:?}", g.dropped());
         }
     }
 
