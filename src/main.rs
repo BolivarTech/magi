@@ -5048,7 +5048,8 @@ fn review_error_exit(e: &magi_rs::review::error::ReviewError) -> i32 {
         | E::EgressSecret { .. }
         | E::PlanChanged { .. }
         | E::ContentChanged
-        | E::StaleDiff => 1,
+        | E::StaleDiff
+        | E::RulesFile { .. } => 1,
     }
 }
 
@@ -23362,6 +23363,18 @@ mod code_review_surface_tests {
             assert_eq!(review_error_exit(&e), 1, "{e}");
         }
         assert_eq!(review_error_exit(&ReviewError::Protected("a".into())), 2); // [S1b1 loop 16]
+    }
+
+    #[test]
+    fn a_rules_file_error_is_a_refused_configuration_with_its_own_log_name() {
+        use magi_rs::review::error::ReviewError;
+        let e = ReviewError::RulesFile {
+            key: "suppress_file",
+            path: "rules/s.toml".into(),
+            cause: "entry 2: key `reason` is missing or empty".into(),
+        };
+        assert_eq!(review_error_exit(&e), 2);
+        assert_eq!(review_error_cause_name(&e), "rules_file");
     }
 
     #[test]

@@ -183,6 +183,17 @@ pub enum ReviewError {
         /// The file path.
         path: String,
     },
+    /// A review-rules file (context or suppressions) that cannot be used; raised before any spend.
+    #[error("{key} {}: {}", display_path(.path), outward_text(.cause))]
+    RulesFile {
+        /// The key or option that named it: "context_file", "suppress_file", "--context",
+        /// "--suppress", "context".
+        key: &'static str,
+        /// The path as shown (workspace-relative, `/`).
+        path: String,
+        /// Why, built by the product; never toml's own message (it echoes the raw line).
+        cause: String,
+    },
 }
 
 /// How many omissions a [`ReviewError::NothingToReview`] message names before it counts the rest;

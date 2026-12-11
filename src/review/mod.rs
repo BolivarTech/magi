@@ -45,6 +45,7 @@ pub mod languages;
 pub mod pipeline;
 pub mod rag;
 pub mod report;
+pub mod rules;
 pub mod secrets;
 pub mod source;
 pub mod test_assoc;
