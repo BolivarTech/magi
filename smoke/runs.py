@@ -893,6 +893,14 @@ PRODUCT_OPERATOR_GIT_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 #: ``test_rust_sync.py``.
 PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES = 64
 
+#: The largest value the product's ``usize`` count parse accepts (64-bit
+#: target); a larger count reads as 0 there, so it does here.
+_USIZE_MAX = 2**64 - 1
+
+#: The digits of :data:`_USIZE_MAX`; a longer count is skipped before ``int()``,
+#: which refuses very long digit strings.
+_USIZE_MAX_DIGITS = len(str(_USIZE_MAX))
+
 #: The count variable whose value bounds the forwarded pairs.
 _GIT_CONFIG_COUNT_VARIABLE = "GIT_CONFIG_COUNT"
 
@@ -934,7 +942,11 @@ def git_env() -> dict[str, str]:
         the count. ``XDG_CONFIG_HOME`` is not a ``GIT_*`` name and always stays.
     """
     count_text = os.environ.get(_GIT_CONFIG_COUNT_VARIABLE, "")
-    count = int(count_text) if count_text.isascii() and count_text.isdigit() else 0
+    count = 0
+    if count_text.isascii() and count_text.isdigit() and len(count_text) <= _USIZE_MAX_DIGITS:
+        count = int(count_text)
+        if count > _USIZE_MAX:
+            count = 0  # the product's usize parse fails and reads 0
     forwarded = set(PRODUCT_OPERATOR_GIT_VARIABLES)
     for n in range(min(count, PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES)):
         forwarded.update(prefix + str(n) for prefix in PRODUCT_OPERATOR_GIT_PREFIXES)
