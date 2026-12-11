@@ -12,6 +12,7 @@ never import it; they reach these names through the :mod:`smoke.runs` facade.
 import contextlib
 import os
 import pathlib
+import re
 import stat
 import tempfile
 import time
@@ -494,6 +495,257 @@ def changes_besides_endpoints(original: str, config_path) -> tuple[str, ...]:
                                       was.get(path, "<absent>"))
                  for path in sorted(was.keys() | now.keys())
                  if was.get(path, _ABSENT) != now.get(path, _ABSENT))
+
+
+#: The gate's table header, as :func:`~smoke.env.table_header` spells it.
+_CODE_REVIEW_TABLE = "[code_review]"
+
+#: The gate's fallback array-of-tables header, spelled the same way.
+_CODE_REVIEW_FALLBACK_TABLE = "[[code_review.fallback]]"
+
+#: The gate's table as a parsed key.
+_CODE_REVIEW_KEY = "code_review"
+
+#: The ``[code_review]`` keys only the chain writes (:func:`rewrite_code_review`); a script's extra
+#: keys may not name them, or the written file would hold one twice or with a type the product refuses.
+_CHAIN_KEYS = ("model", "min_confidence", "fallback")
+
+#: A bare TOML key: the only spelling a script's extra key may take, so it can never open a table.
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+
+#: The code point TOML refuses raw in a basic string besides U+0000-U+001F (tab excepted).
+_DELETE_CODE_POINT = 0x7F
+
+#: The first code point that is not a control character.
+_FIRST_PRINTABLE_CODE_POINT = 0x20
+
+
+def _toml_string(value: str) -> str:
+    """*value* as a TOML basic string that can only ever be read back as *value*.
+
+    ``"`` and ``\\`` are escaped, and so is every control character TOML refuses
+    raw (U+0000-U+001F except the tab, and U+007F), as ``\\uXXXX``: nothing in
+    the value can close the string, start a key or open a table.
+
+    Args:
+        value: The text to quote.
+
+    Returns:
+        str: The quoted string, ready to follow ``key = ``.
+
+    Example:
+        >>> _toml_string('a"b\\n')
+        '"a\\\\"b\\\\u000A"'
+    """
+    out = []
+    for char in value:
+        point = ord(char)
+        if char in '"\\':
+            out.append("\\" + char)
+        elif (point < _FIRST_PRINTABLE_CODE_POINT and char != "\t") or point == _DELETE_CODE_POINT:
+            out.append("\\u%04X" % point)
+        else:
+            out.append(char)
+    return '"%s"' % "".join(out)
+
+
+def _line_key(line: str) -> str:
+    """The key a ``key = value`` line sets, unquoted; ``""`` for any other line.
+
+    Args:
+        line: One line of a ``magi.toml``.
+
+    Returns:
+        str: The key, or ``""`` for a comment, a blank or a line without ``=``.
+    """
+    stripped = line.strip()
+    if stripped.startswith("#") or "=" not in stripped:
+        return ""
+    return stripped.split("=", 1)[0].strip().strip("\"'")
+
+
+def _chain_entry(model) -> dict:
+    """What one gate model reads back as from the written file.
+
+    Args:
+        model: A gate model (``name`` and ``min_confidence``, as :class:`~smoke.runs.scripted.GateModel`).
+
+    Returns:
+        dict: ``{"model": name}``, plus ``min_confidence`` when it is not ``None``.
+    """
+    entry = {"model": model.name}
+    if model.min_confidence is not None:
+        entry["min_confidence"] = float(model.min_confidence)
+    return entry
+
+
+def _code_review_replacements(chain, keys) -> dict:
+    """The ``[code_review]`` lines :func:`rewrite_code_review` writes, by key.
+
+    Args:
+        chain: The gate models, in chain order; empty keeps the configured chain.
+        keys: ``(key, value)`` string pairs.
+
+    Returns:
+        dict: Key to its new line, or to ``None`` where the key must disappear
+        (a head without a threshold, the inline ``fallback`` the tables replace).
+
+    Raises:
+        HarnessError: When a key is not a bare TOML key, names a chain key, is
+            repeated, or a key, value or model name is not a string.
+    """
+    replacements = {}
+    for key, value in keys:
+        if not isinstance(key, str) or not _BARE_KEY.fullmatch(key):
+            raise HarnessError("the script's [code_review] key %r is not a bare TOML key" % (key,))
+        if key in _CHAIN_KEYS:
+            raise HarnessError("the script names the chain key %r in its [code_review] keys; only the "
+                               "gate chain writes %s" % (key, ", ".join(_CHAIN_KEYS)))
+        if key in replacements:
+            raise HarnessError("the script sets the [code_review] key %r twice" % key)
+        if not isinstance(value, str):
+            raise HarnessError("the script's [code_review] value for %r is %r, not a string" % (key, value))
+        replacements[key] = "%s = %s" % (key, _toml_string(value))
+    for model in chain:
+        if not isinstance(model.name, str):
+            raise HarnessError("the gate model name %r is not a string" % (model.name,))
+    if chain:
+        head = chain[0]
+        replacements["model"] = "model = %s" % _toml_string(head.name)
+        replacements["min_confidence"] = (None if head.min_confidence is None
+                                          else "min_confidence = %r" % float(head.min_confidence))
+        replacements["fallback"] = None
+    return replacements
+
+
+def _without_code_review_keys(document: dict, removed) -> dict:
+    """A parsed configuration without the named ``[code_review]`` keys.
+
+    Args:
+        document: The parsed ``magi.toml``; it is not modified.
+        removed: The keys to leave out of ``[code_review]``.
+
+    Returns:
+        dict: A copy to compare two configurations everywhere but those keys.
+    """
+    table = {key: value for key, value in document.get(_CODE_REVIEW_KEY, {}).items() if key not in removed}
+    return dict(document, **{_CODE_REVIEW_KEY: table})
+
+
+def rewrite_code_review(config_path, chain, keys) -> None:
+    """Rewrite the ``[code_review]`` of the ``magi.toml`` at *config_path* for a scripted run.
+
+    With a non-empty *chain*, ``model`` becomes ``chain[0].name``, its
+    ``min_confidence`` becomes the head's (removed when it is ``None``), and
+    every ``[[code_review.fallback]]`` table is replaced by one per remaining
+    model, in order. An empty *chain* leaves the configured chain alone. Each
+    ``(key, value)`` of *keys* is set as a string, replacing the key where the
+    table already has it (it appears once). Every value is written as an
+    escaped TOML basic string (:func:`_toml_string`), so a value is data and
+    never TOML. Everything else is kept line for line.
+
+    Line-based like :func:`point_embedding_at`, and checked the same way: the
+    result is parsed back and must read exactly as asked, and equal to the
+    original everywhere else, or the file is left as it was. The write is
+    atomic (:func:`_replace_bytes`).
+
+    Complexity: ``O(file bytes + len(chain) + len(keys))``.
+
+    Args:
+        config_path: The configuration to rewrite in place.
+        chain: The gate models (``name``, ``min_confidence``), in chain order.
+        keys: ``(key, value)`` string pairs to set in ``[code_review]``.
+
+    Raises:
+        HarnessError: When the file cannot be read, parsed or written, has no
+            ``[code_review]`` table header, a key is not a bare TOML key
+            (``[A-Za-z0-9_-]+``), names a chain key (``model``,
+            ``min_confidence``, ``fallback``) or is repeated, or the rewrite
+            would read back other than asked.
+
+    Example:
+        >>> import tempfile
+        >>> with tempfile.TemporaryDirectory() as tmp:
+        ...     path = pathlib.Path(tmp) / "magi.toml"
+        ...     _ = path.write_text('[code_review]\\nmodel = "a"\\n')
+        ...     rewrite_code_review(path, (), (("context_file", "c.md"),))
+        ...     path.read_text().splitlines()
+        ['[code_review]', 'context_file = "c.md"', 'model = "a"']
+    """
+    replacements = _code_review_replacements(chain, keys)
+    try:
+        text = pathlib.Path(config_path).read_text(encoding="utf-8")
+        before = tomllib.loads(text)
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raise HarnessError("could not read %s to rewrite its [code_review]: %s" % (config_path, exc)) from exc
+    pending = dict(replacements)
+    lines, current, header_at = [], None, None
+    for original in text.splitlines():
+        header = table_header(original)
+        if header is not None:
+            current = header
+            if chain and header == _CODE_REVIEW_FALLBACK_TABLE:
+                continue
+            lines.append(original)
+            if header == _CODE_REVIEW_TABLE:
+                header_at = len(lines)
+            continue
+        if chain and current == _CODE_REVIEW_FALLBACK_TABLE:
+            # The old fallback table's body goes with its header, up to the next header.
+            continue
+        key = _line_key(original) if current == _CODE_REVIEW_TABLE else ""
+        if key in pending:
+            replacement = pending.pop(key)
+            if replacement is not None:
+                lines.append(replacement)
+            continue
+        lines.append(original)
+    if header_at is None or not isinstance(before.get(_CODE_REVIEW_KEY), dict):
+        raise HarnessError("%s has no [code_review] table for the scripted gate chain" % config_path)
+    lines[header_at:header_at] = [line for line in pending.values() if line is not None]
+    for model in chain[1:]:
+        lines.append(_CODE_REVIEW_FALLBACK_TABLE)
+        lines.extend("%s = %s" % (name, _toml_string(value) if isinstance(value, str) else repr(value))
+                     for name, value in _chain_entry(model).items())
+    rewritten = "\n".join(lines) + "\n"
+    try:
+        after = tomllib.loads(rewritten)
+    except tomllib.TOMLDecodeError as exc:
+        raise HarnessError("rewriting %s's [code_review] gave a file that is not TOML (%s); it is left "
+                           "as it was" % (config_path, exc)) from exc
+    section = after.get(_CODE_REVIEW_KEY, {})
+    expected = {key: value for key, value in keys}
+    if chain:
+        head = _chain_entry(chain[0])
+        expected.update(model=head["model"], fallback=[_chain_entry(model) for model in chain[1:]])
+    read_back = {key: section.get(key, [] if key == "fallback" else None) for key in expected}
+    head_threshold = section.get("min_confidence") if chain else None
+    if (read_back != expected
+            or (chain and head_threshold != _chain_entry(chain[0]).get("min_confidence"))
+            or _without_code_review_keys(before, replacements) != _without_code_review_keys(after, replacements)):
+        raise HarnessError("rewriting %s's [code_review] would not read back as the script asked; it is "
+                           "left as it was" % config_path)
+    _replace_bytes(config_path, rewritten.encode("utf-8"), "rewrite %s's [code_review]" % config_path)
+
+
+def embedding_dim(config_path) -> int:
+    """The ``[embedding].dim`` of the ``magi.toml`` at *config_path*.
+
+    Args:
+        config_path: The configuration to read.
+
+    Returns:
+        int: The embedder's vector dimension, at least 1.
+
+    Raises:
+        HarnessError: When the file cannot be read or parsed, or ``dim`` is
+            absent or not a positive integer.
+    """
+    table = _parsed_config(config_path).get("embedding")
+    dim = table.get("dim") if isinstance(table, dict) else None
+    if isinstance(dim, bool) or not isinstance(dim, int) or dim < 1:
+        raise HarnessError("%s has no positive integer [embedding].dim, only %r" % (config_path, dim))
+    return dim
 
 
 

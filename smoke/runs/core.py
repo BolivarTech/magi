@@ -40,8 +40,9 @@ from smoke.runs.loopback import (BACKEND_USER, ERROR_BACKEND_TOKEN, PASSWORD_PLA
                                  _PROXY_VARIABLES, error_backend, model_counter, recording_relay,
                                  requests_past_the_probe)
 from smoke.runs.config_surgery import (_restore, _staging_problems, changes_besides_endpoints, embedder_pointed_away,
-                                       endpoints_off_the_counter, point_config_at, relay_staging_problems,
-                                       relay_upstream)
+                                       embedding_dim, endpoints_off_the_counter, point_config_at,
+                                       relay_staging_problems, relay_upstream, rewrite_code_review)
+from smoke.runs.scripted import Script, ScriptedBackend, ScriptedRequest
 
 
 #: How the passphrase reaches the product. Never ``-p``: that is a global flag,
@@ -469,6 +470,13 @@ class RunDefinition:
         setup: :class:`Commit` and :class:`Invocation` steps run in order in
             the review workspace before :attr:`files` are written and the run
             starts; their outputs ride on the result.
+        scripted: The :class:`~smoke.runs.scripted.Script` a
+            :class:`~smoke.runs.scripted.ScriptedBackend` answers the whole run
+            from, or ``None`` for a run against the environment's backend. The
+            executor points every endpoint of the review workspace at it and
+            rewrites ``[code_review]`` for its gate chain and keys
+            (:meth:`RunExecutor._scripted`). It needs the review workspace, no
+            trio, and none of the other backend arrangements above.
     """
 
     run_id: str
@@ -485,6 +493,7 @@ class RunDefinition:
     unreachable_embedder: bool = False
     records_requests: bool = False
     setup: tuple["Commit | Invocation", ...] = ()
+    scripted: Script | None = None
 
     def __post_init__(self) -> None:
         """Refuse files, or a model-call ban, on a run without a review workspace.
@@ -535,6 +544,7 @@ class RunDefinition:
         if self.setup and (self.forbids_model_calls or self.rotates):
             raise HarnessError("run %s has setup steps and also counts model calls or rotates a "
                                "credential; the setup would run outside those guards" % self.run_id)
+        self._refuse_scripted_combinations()
         # MAGI FIX (MS3 §6 loop17, R7a1): last, so the refusals above keep their own cause.
         invoked = [step.timeout_s for step in self.setup if isinstance(step, Invocation)]
         left = self.timeout_s - sum(invoked)
@@ -542,6 +552,34 @@ class RunDefinition:
             raise HarnessError("run %s leaves its measured invocation %d s after its setup invocations' "
                                "timeouts, under MIN_MEASURED_ALLOWANCE_S (%d s)"
                                % (self.run_id, left, MIN_MEASURED_ALLOWANCE_S))
+
+    def _refuse_scripted_combinations(self) -> None:
+        """Refuse a scripted run that lacks the review workspace or mixes backends.
+
+        The scripted backend answers every model the run reaches, so the run
+        reaches no real trio, and the counter, the relay and the error backend
+        each rewrite the same endpoints it needs.
+
+        Raises:
+            HarnessError: When :attr:`scripted` is set and ``argv`` lacks
+                :data:`REVIEW_WORKSPACE_TOKEN`, ``needs_trio`` is set, or so is
+                ``records_requests``, ``forbids_model_calls`` or
+                ``unreachable_embedder``; the message names the combination.
+        """
+        if self.scripted is None:
+            return
+        if REVIEW_WORKSPACE_TOKEN not in self.argv:
+            raise HarnessError("run %s is scripted but has no %s whose configuration could point at "
+                               "the scripted backend" % (self.run_id, REVIEW_WORKSPACE_TOKEN))
+        if self.needs_trio:
+            raise HarnessError("run %s is scripted and also needs the trio; the scripted backend "
+                               "answers every seat" % self.run_id)
+        mixed = [name for name, value in (("records_requests", self.records_requests),
+                                          ("forbids_model_calls", self.forbids_model_calls),
+                                          ("unreachable_embedder", self.unreachable_embedder)) if value]
+        if mixed:
+            raise HarnessError("run %s is scripted and also sets %s; each rewrites the endpoints the "
+                               "scripted backend needs" % (self.run_id, ", ".join(mixed)))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -621,6 +659,9 @@ class RunResult:
     #: Why the environment could not stage the run (it never started); ``""`` for a run that did.
     #: The runner reports every scenario reading it as ``CANNOT_TEST`` with this cause.
     not_runnable: str = ""
+    #: Every request a scripted run's backend received, in arrival order; ``None`` for a run
+    #: without a script (:attr:`RunDefinition.scripted`).
+    scripted_requests: tuple[ScriptedRequest, ...] | None = None
 
     def __post_init__(self) -> None:
         """Refuse a result without its capture (MAGI FIX, MS3 §6 loop17, R7a1 Melchior).
@@ -1440,10 +1481,12 @@ class RunExecutor:
         baseline = None
         contacted: list[str] = []
         recorded: list[RequestBodies] = []
+        scripted: list[tuple[ScriptedRequest, ...]] = []
         self._reached = []
         with self._embedder_away(definition, workspace), \
                 self._counted_endpoints(definition, workspace, contacted) as counted, \
-                self._recorded_requests(counted, workspace, recorded) as runnable:
+                self._scripted(counted, workspace, scripted) as staged, \
+                self._recorded_requests(staged, workspace, recorded) as runnable:
             if runnable is None:
                 return RunResult(
                     run_id=definition.run_id,
@@ -1494,6 +1537,7 @@ class RunExecutor:
             request_bodies=snapshot[0] if snapshot and snapshot[2] else None,
             request_headers=snapshot[1] if snapshot and snapshot[2] else None,
             setup_outputs=tuple(self._setup_outputs),
+            scripted_requests=scripted[0] if scripted else None,
         )
 
     @contextlib.contextmanager
@@ -1562,6 +1606,61 @@ class RunExecutor:
             finally:
                 _restore(config, original)
         recorded.append(bodies)
+
+    @contextlib.contextmanager
+    def _scripted(self, definition: RunDefinition, workspace, scripted):
+        """Answer a scripted run from a :class:`ScriptedBackend` for the whole block.
+
+        The backend is built from the run's script with the review workspace's
+        ``[embedding].dim`` (:func:`embedding_dim`); every ``base_url`` of the
+        workspace's ``magi.toml`` points at it (:func:`point_config_at`, checked
+        by :func:`endpoints_off_the_counter`), and ``[code_review]`` carries the
+        script's gate chain and keys (:func:`rewrite_code_review`). The
+        environment is overlaid like :meth:`_recorded_requests` does. The file
+        is put back when the block ends.
+
+        Args:
+            definition: The run about to execute.
+            workspace: Its review workspace, or ``None``.
+            scripted: A list that receives, once the block ends, every request
+                the backend received, in arrival order.
+
+        Yields:
+            RunDefinition: *definition* itself for a run without a script;
+            otherwise a copy whose ``env`` reaches the backend.
+
+        Raises:
+            HarnessError: When there is no workspace, its configuration cannot
+                be read or rewritten, or the rewritten one could still reach
+                past the backend.
+        """
+        if definition.scripted is None:
+            yield definition
+            return
+        if workspace is None:
+            raise HarnessError("run %s is scripted but has no review workspace" % definition.run_id)
+        config = workspace.joinpath(*CONFIG_PATH_PARTS)
+        try:
+            original = config.read_bytes()
+        except OSError as exc:
+            raise HarnessError("could not read %s to script its backend: %s" % (config, exc)) from exc
+        backend = ScriptedBackend(definition.scripted, embedding_dim(config))
+        with backend:
+            try:
+                point_config_at(config, backend.url)
+                rewrite_code_review(config, definition.scripted.gate_chain, definition.scripted.toml_keys)
+                off = endpoints_off_the_counter(config, backend.url)
+                if off:
+                    raise HarnessError("run %s is scripted, but its configuration could still reach past "
+                                       "the scripted backend: %s" % (definition.run_id, "; ".join(off)))
+                yield dataclasses.replace(
+                    definition, env=definition.env + ((_BACKEND_URL_VARIABLE, backend.url),
+                                                      (_PROVIDER_VARIABLE, ""))
+                    + tuple((name, None) for name in _PROXY_VARIABLES)
+                    + ((_NO_PROXY_VARIABLE, _LOOPBACK_HOSTS),))
+            finally:
+                _restore(config, original)
+        scripted.append(backend.requests())
 
     def _run_setup(self, definition: RunDefinition, workspace: pathlib.Path) -> None:
         """Run *definition*'s setup steps in order in *workspace* (MAGI §6 MS3 loop9).

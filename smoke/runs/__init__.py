@@ -75,8 +75,9 @@ from smoke.runs.scripted import (GateModel, MageReply, SCRIPTED_GATE_FAIL, SCRIP
                                  SCRIPTED_VERDICTS, SCRIPTED_WINDOW_TOKENS, SEATS, SEAT_MARKER, Script,
                                  ScriptedBackend, ScriptedRequest, ToolCall, model_calls)
 from smoke.runs.config_surgery import (RESTORE_RETRY_DELAY_S, changes_besides_endpoints, embedder_pointed_away,
-                                       endpoints_off_the_counter, point_config_at, point_embedding_at,
-                                       relay_staging_problems, relay_upstream)
+                                       embedding_dim, endpoints_off_the_counter, point_config_at,
+                                       point_embedding_at, relay_staging_problems, relay_upstream,
+                                       rewrite_code_review)
 from smoke.runs.core import (Attempt, BATCH_WINDOW_FRACTION, BYTES_PER_TOKEN, COMMON_FLAGS, CONFIG_PATH_PARTS,
                              DEFINITIONS, EMBED_DOCUMENT_PREFIX, ENVELOPE_FLAGS, Invocation, LARGE_CONSULT_CEILING_S,
                              LARGE_CONSULT_TIMEOUT_S, MEASURED_WALL_CLOCK_MARGIN, MIN_MEASURED_ALLOWANCE_S,
@@ -130,13 +131,13 @@ __all__ = [
     "TOY_KEY_PREFIX", "TRIMMED_TRAILING", "TRIO_PATH_SUFFIXES", "TRIO_RUNS_MEASURED_S", "ToolCall",
     "UNMEASURED_WINDOW_TOKENS", "UNPARSED_REQUEST", "USER_PLACEHOLDER", "VAULT_TIMEOUT_S", "WORKSPACE_TOKEN",
     "archive_root", "attempt", "changes_besides_endpoints", "commit_files", "configure", "embedder_pointed_away",
-    "embedding_bodies", "endpoints_off_the_counter", "error_backend", "gate_bodies", "git_command", "git_env",
+    "embedding_bodies", "embedding_dim", "endpoints_off_the_counter", "error_backend", "gate_bodies", "git_command", "git_env",
     "invoke", "measured_allowance", "model_calls", "model_counter", "needed_runs", "passphrase", "payload_floor",
     "payload_target", "point_config_at", "point_embedding_at", "protected_candidates", "read_log_files",
     "recording_relay", "relay_staging_problems", "relay_upstream", "relayed_headers", "repo_root",
     "requests_past_the_probe", "reset_for_test", "review_context_files", "review_gen_line_counts",
     "review_input_files", "review_keyblock_files", "review_masked_files", "review_skipped_files",
-    "same_product_name", "scratch_root", "trio_bodies", "verify_visible", "visible_paths", "workspace_root",
+    "rewrite_code_review", "same_product_name", "scratch_root", "trio_bodies", "verify_visible", "visible_paths", "workspace_root",
 ]
 
 #: Where a private name is read from, lowest layer first: a higher submodule imports a lower
