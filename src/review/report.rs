@@ -619,6 +619,10 @@ fn write_finding(out: &mut String, f: &ConsolidatedFinding, v: &GateVerdict) -> 
 
 /// Writes the `## Review` lines of the review's rules files (REQ-C14, C17, C19) and of its
 /// suppressions (REQ-C07, C16), each only when it has data.
+///
+/// Mages are written in the map's order, lowercase as in the rest of the report. An index of
+/// [`VerdictOnSuppressed::entries`] past the end of `suppressed` is skipped, never indexed.
+/// O(unused + mages + their entries).
 fn write_rules_notices(out: &mut String, s: &ReviewSummary) -> std::fmt::Result {
     if let Some(path) = &s.context_file {
         writeln!(out, "context file: {}", listed(path))?;
@@ -664,13 +668,10 @@ fn write_rules_notices(out: &mut String, s: &ReviewSummary) -> std::fmt::Result 
             name(&on.verdict)
         )?;
         for sf in on.entries.iter().filter_map(|&i| s.suppressed.get(i)) {
-            let f = &sf.finding;
             writeln!(
                 out,
-                "  - [{}] {} {}; suppressed: {}",
-                name(&f.reported_severity),
-                location(f.file.as_deref().map(listed).as_deref(), f.line),
-                listed(&f.titles.join(TITLE_JOINER)),
+                "  - {}; suppressed: {}",
+                suppressed_head(&sf.finding),
                 listed(&sf.reason)
             )?;
         }
@@ -680,7 +681,7 @@ fn write_rules_notices(out: &mut String, s: &ReviewSummary) -> std::fmt::Result 
 
 /// Writes `## Suppressed` (REQ-C06), nothing when no finding was suppressed: each finding at its
 /// reported severity (the gate never saw it), with the entry and file that suppressed it, the
-/// entry's reason and the mages that reported it.
+/// entry's reason and the mages that reported it. O(suppressed).
 fn write_suppressed(out: &mut String, list: &[SuppressedFinding]) -> std::fmt::Result {
     if list.is_empty() {
         return Ok(());
@@ -692,10 +693,8 @@ fn write_suppressed(out: &mut String, list: &[SuppressedFinding]) -> std::fmt::R
         let sources: Vec<String> = f.sources.iter().map(name).collect();
         writeln!(
             out,
-            "- [{}] {} {} [{}]; suppressed by entry {} of {}: {} (reported by {})",
-            name(&f.reported_severity),
-            location(f.file.as_deref().map(listed).as_deref(), f.line),
-            listed(&f.titles.join(TITLE_JOINER)),
+            "- {} [{}]; suppressed by entry {} of {}: {} (reported by {})",
+            suppressed_head(f),
             joined(&categories),
             sf.entry,
             listed(&sf.suppress_file),
@@ -704,6 +703,22 @@ fn write_suppressed(out: &mut String, list: &[SuppressedFinding]) -> std::fmt::R
         )?;
     }
     Ok(())
+}
+
+/// `[severity] location titles` of a suppressed finding, as both [`write_suppressed`] and the
+/// verdict notice of [`write_rules_notices`] write it.
+///
+/// The severity is the reported one: a suppressed finding never reached the gate, so the
+/// agreement weight never applied to it (the same severity its JSON form carries). The file and
+/// the titles go through [`listed`]. Unlike [`write_finding`], which writes the weighted severity
+/// of a gated finding. O(length of the titles).
+fn suppressed_head(f: &ConsolidatedFinding) -> String {
+    format!(
+        "[{}] {} {}",
+        name(&f.reported_severity),
+        location(f.file.as_deref().map(listed).as_deref(), f.line),
+        listed(&f.titles.join(TITLE_JOINER))
+    )
 }
 
 /// `paths`, each [`listed`], joined by `, `. O(total length).
