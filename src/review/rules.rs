@@ -915,7 +915,9 @@ const CAUSE_NEVER_SENT: &str = "is a path the review never sends";
 /// Cause of a path `.gitignore` excludes (REQ-C11 [U-CP2-2]).
 const CAUSE_IGNORED: &str = "is excluded by .gitignore";
 
-pub const CAUSE_HARD_LINK: &str = "has more than one hard link";
+/// Cause of a rules file with more than one hard link: its inode may be any file on the
+/// filesystem, so the review's own rule refuses it (REQ-C11 [U-CP2-2]).
+const CAUSE_HARD_LINK: &str = "has more than one hard link";
 
 /// Cause of any other failure to read or check a rules file (fail closed).
 const CAUSE_UNREADABLE: &str = "cannot be read";
@@ -954,7 +956,8 @@ const CAUSE_UNREADABLE: &str = "cannot be read";
 /// [`ReviewError::RulesFile`] naming the key (`context_file`, `suppress_file`) or option
 /// (`--context`, `--suppress`) the path came from, with one of these causes: `names no file`
 /// (blank path), `is outside the workspace` (the guard refuses it, or its answer is not under
-/// `workspace`), `does not exist`, `is not a regular file`, `is a path the review never sends`,
+/// `workspace`), `does not exist`, `is not a regular file`, `has more than one hard link` (the
+/// review's own rule for a named file), `is a path the review never sends`,
 /// `is excluded by .gitignore`, `cannot be read` (any other guard error, an unreadable path, a
 /// non-UTF-8 component, or an error of `is_ignored`; fail closed, never propagated raw), or any
 /// error of the loaders with its key rewritten to the one actually used. Nothing here calls a
@@ -1066,6 +1069,17 @@ impl RulesLocator<'_> {
                 return Err(fail(&shown, CAUSE_MISSING))
             }
             Err(_) => return Err(fail(&shown, CAUSE_UNREADABLE)),
+        }
+        // The review's hard-link rule (`WorktreeSource`), checked on an open handle without
+        // reading: a link inside the workspace may alias any file on the filesystem.
+        let links = super::source::open_for_review(&guarded)
+            .and_then(|file| {
+                let meta = file.metadata()?;
+                super::source::link_count(&file, &meta)
+            })
+            .map_err(|_| fail(&shown, CAUSE_UNREADABLE))?;
+        if links > 1 {
+            return Err(fail(&shown, CAUSE_HARD_LINK));
         }
         if super::source::is_never_reviewed(&shown) {
             return Err(fail(&shown, CAUSE_NEVER_SENT));

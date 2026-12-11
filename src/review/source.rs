@@ -585,13 +585,13 @@ impl WorktreeSource<'_> {
 /// # Errors
 /// On Windows, any error of the handle query.
 #[cfg(unix)]
-fn link_count(_file: &std::fs::File, meta: &std::fs::Metadata) -> std::io::Result<u64> {
+pub(crate) fn link_count(_file: &std::fs::File, meta: &std::fs::Metadata) -> std::io::Result<u64> {
     Ok(std::os::unix::fs::MetadataExt::nlink(meta))
 }
 
 /// See the Unix [`link_count`].
 #[cfg(windows)]
-fn link_count(file: &std::fs::File, _meta: &std::fs::Metadata) -> std::io::Result<u64> {
+pub(crate) fn link_count(file: &std::fs::File, _meta: &std::fs::Metadata) -> std::io::Result<u64> {
     Ok(winapi_util::file::information(file)?.number_of_links())
 }
 
