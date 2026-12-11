@@ -5039,7 +5039,8 @@ fn review_error_exit(e: &magi_rs::review::error::ReviewError) -> i32 {
         | E::TooLarge { .. }
         | E::InputTooLarge { .. }
         | E::Protected(_)
-        | E::NotRegularFile(_) => EXIT_CONFIG_REFUSED,
+        | E::NotRegularFile(_)
+        | E::RulesFile { .. } => EXIT_CONFIG_REFUSED,
         E::Git(_)
         | E::GitOutputTooLarge { .. }
         | E::Io(_)
@@ -5048,8 +5049,7 @@ fn review_error_exit(e: &magi_rs::review::error::ReviewError) -> i32 {
         | E::EgressSecret { .. }
         | E::PlanChanged { .. }
         | E::ContentChanged
-        | E::StaleDiff
-        | E::RulesFile { .. } => 1,
+        | E::StaleDiff => 1,
     }
 }
 

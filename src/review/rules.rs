@@ -4,11 +4,21 @@
 
 //! Review rules: the round's context file and the suppressions file (REQ-C01–C08, C13).
 
+use std::io::Read;
 use std::path::Path;
 
 use magi_core::schema::Category;
 
 use super::error::ReviewError;
+use super::secrets::{holds_key_block, mask_secrets};
+
+/// The largest suppressions file a review reads, in bytes: 100 entries of about 650 bytes each.
+/// A starting point, not a measurement.
+const MAX_SUPPRESSION_FILE_BYTES: usize = 65_536;
+
+/// The longest `title` pattern, in characters; keeps glob evaluation linear in the title
+/// (REQ-C13).
+const MAX_TITLE_PATTERN_CHARS: usize = 256;
 
 /// The largest context file a review accepts, in bytes (DD3). A starting point, not a
 /// measurement (about 2 000 tokens); PM-S-2 watches its cost per batch.
@@ -106,19 +116,212 @@ pub struct ReviewOptions {
 ///
 /// # Errors
 /// [`ReviewError::RulesFile`] with key `context_file`.
-pub fn load_context(_path: &Path, _shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
-    Ok(None)
+pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
+    let fail = |cause: String| rules_error(CONTEXT_KEY, shown, cause);
+    let text = read_text(
+        path,
+        MAX_CONTEXT_FILE_BYTES,
+        "is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)",
+    )
+    .map_err(fail)?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    if holds_key_block(&text) {
+        return Err(fail("holds a private-key block".into()));
+    }
+    Ok(Some(ReviewContext {
+        path: shown.into(),
+        text: mask_secrets(&text),
+    }))
 }
 
 /// Loads the suppressions file.
 ///
 /// # Errors
 /// [`ReviewError::RulesFile`] with key `suppress_file`.
-pub fn load_suppressions(_path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
+pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
+    let fail = |cause: String| rules_error(SUPPRESS_KEY, shown, cause);
+    let text = read_text(
+        path,
+        MAX_SUPPRESSION_FILE_BYTES,
+        "is larger than the 65536-byte limit",
+    )
+    .map_err(fail)?;
+    let table = toml::from_str::<toml::Table>(&text).map_err(|e| {
+        fail(match e.span().and_then(|s| text.get(..s.start)) {
+            Some(before) => format!(
+                "invalid TOML at line {}",
+                before.matches('\n').count().saturating_add(1)
+            ),
+            None => "invalid TOML".into(),
+        })
+    })?;
+    if let Some(key) = table.keys().find(|k| k.as_str() != "suppress") {
+        return Err(fail(format!("unknown top-level key `{key}`")));
+    }
+    let items = match table.get("suppress") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .map(toml::Value::as_table)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| fail("key `suppress` must be an array of tables".into()))?,
+        Some(_) => return Err(fail("key `suppress` must be an array of tables".into())),
+    };
+    if items.len() > MAX_SUPPRESSION_ENTRIES {
+        return Err(fail(format!(
+            "more than 100 entries (MAX_SUPPRESSION_ENTRIES): entry {}",
+            MAX_SUPPRESSION_ENTRIES.saturating_add(1)
+        )));
+    }
+    let entries = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            parse_entry(entry)
+                .map_err(|cause| fail(format!("entry {}: {cause}", i.saturating_add(1))))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(SuppressionSet {
         path: shown.into(),
-        entries: Vec::new(),
+        entries,
     })
+}
+
+/// The key a context-file error carries until the resolver names its real origin.
+const CONTEXT_KEY: &str = "context_file";
+
+/// The key a suppressions-file error carries until the resolver names its real origin.
+const SUPPRESS_KEY: &str = "suppress_file";
+
+/// Every key a `[[suppress]]` entry may hold.
+const ENTRY_KEYS: [&str; 6] = ["file", "line", "lines", "category", "title", "reason"];
+
+/// A [`ReviewError::RulesFile`] for `shown`.
+fn rules_error(key: &'static str, shown: &str, cause: String) -> ReviewError {
+    ReviewError::RulesFile {
+        key,
+        path: shown.into(),
+        cause,
+    }
+}
+
+/// Reads `path` as UTF-8 text of at most `limit` bytes, drops a leading BOM and turns every CRLF
+/// into LF. The cap applies to the bytes as read.
+fn read_text(path: &Path, limit: usize, over: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|_| "cannot be read".to_string())?;
+    if !meta.is_file() {
+        return Err("is not a regular file".into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| "cannot be read".to_string())?;
+    let mut bytes = Vec::new();
+    file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot be read".to_string())?;
+    if bytes.len() > limit {
+        return Err(over.into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "is not UTF-8".to_string())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    Ok(text.replace("\r\n", "\n"))
+}
+
+/// Validates one `[[suppress]]` entry; the error is the cause without its `entry {n}: ` prefix.
+fn parse_entry(entry: &toml::Table) -> Result<Suppression, String> {
+    if let Some(key) = entry.keys().find(|k| !ENTRY_KEYS.contains(&k.as_str())) {
+        return Err(format!("unknown key `{key}`"));
+    }
+    if entry
+        .values()
+        .any(|v| v.as_str().is_some_and(holds_key_block))
+    {
+        return Err("holds a private-key block".into());
+    }
+    let file =
+        non_empty_str(entry, "file").ok_or_else(|| "key `file` is missing or empty".to_string())?;
+    let reason = non_empty_str(entry, "reason")
+        .ok_or_else(|| "key `reason` is missing or empty".to_string())?;
+    if entry.contains_key("line") && entry.contains_key("lines") {
+        return Err("keys `line` and `lines` exclude each other".into());
+    }
+    let line = match entry.get("line") {
+        None => None,
+        Some(v) => Some(
+            line_number(v)
+                .ok_or_else(|| "key `line` must be an integer of at least 1".to_string())?,
+        ),
+    };
+    let lines = match entry.get("lines") {
+        None => None,
+        Some(v) => Some(
+            line_range(v)
+                .ok_or_else(|| "key `lines` must be [a, b] with 1 <= a <= b".to_string())?,
+        ),
+    };
+    let category = match entry.get("category") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(|label| {
+                    CATEGORY_LABELS
+                        .iter()
+                        .find(|(known, _)| *known == label)
+                        .map(|(_, c)| *c)
+                })
+                .ok_or_else(|| "key `category` is not a known category".to_string())?,
+        ),
+    };
+    let title = match entry.get("title") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|t| !t.is_empty() && t.chars().count() <= MAX_TITLE_PATTERN_CHARS)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    "key `title` must be a non-empty pattern of at most 256 characters".to_string()
+                })?,
+        ),
+    };
+    if line.is_none() && lines.is_none() && category.is_none() && title.is_none() {
+        return Err("too broad: declare `line`, `lines`, `category` or `title`".into());
+    }
+    Ok(Suppression {
+        file,
+        line,
+        lines,
+        category,
+        title,
+        reason,
+    })
+}
+
+/// The string value of `key`, if it is a string that is not blank.
+fn non_empty_str(entry: &toml::Table, key: &str) -> Option<String> {
+    entry
+        .get(key)
+        .and_then(toml::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// A line number: an integer from 1 to `u32::MAX`.
+fn line_number(value: &toml::Value) -> Option<u32> {
+    value
+        .as_integer()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n >= 1)
+}
+
+/// A line range `[a, b]` with `1 <= a <= b <= u32::MAX`.
+fn line_range(value: &toml::Value) -> Option<(u32, u32)> {
+    match value.as_array().map(Vec::as_slice) {
+        Some([a, b]) => {
+            let (a, b) = (line_number(a)?, line_number(b)?);
+            (a <= b).then_some((a, b))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
