@@ -4,13 +4,16 @@
 """Unit tests for the S5 scenario: the tool record, never the model's prose."""
 
 import json
+import pathlib
 import unittest
+from unittest import mock
 
+from smoke.errors import HarnessError
 from smoke.outcome import Outcome
 from smoke.product import ProductOutput
 from smoke.registry import DEFAULT_REGISTRY
 from smoke.runs import RunResult
-from smoke.scenarios import tools  # noqa: F401 - import registers it
+from smoke.scenarios import tools
 from smoke.tests import support
 
 #: How the probe double answers. Named rather than passed as bare strings so a
@@ -131,13 +134,31 @@ class ToolsScenarioShapeTests(unittest.TestCase):
 class ToolsScenarioBodyTests(unittest.TestCase):
     """Both assertions read the RESULT of a call, never the assistant's text."""
 
+    def _install(self, responder=None):
+        """Install the fakes over a repository and environment on ONE drive.
+
+        The environment is ``<repo>/smoke/env``, as in a real checkout, so the
+        escape target is ``../../Cargo.toml`` on every platform and drive layout.
+
+        Args:
+            responder: How the fake binary answers; see ``support.FakeBinary``.
+
+        Returns:
+            support.FakeBinary: The double.
+        """
+        repo = support.scratch_dir(self)
+        (repo / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+        env = repo / "smoke" / "env"
+        env.mkdir(parents=True)
+        return support.install_fake_runs(self, responder=responder, repo_root=repo, env_root=env)
+
     def test_a_successful_call_and_a_refused_escape_pass_both(self) -> None:
-        support.install_fake_runs(self, responder=_FakeProbe(DENIED))
+        self._install(responder=_FakeProbe(DENIED))
         self.assertEqual({Outcome.PASS},
                          set(_outcomes(_run([_LS_RECORD])).values()))
 
     def test_a_tool_that_failed_fails_the_first(self) -> None:
-        support.install_fake_runs(self, responder=_FakeProbe(DENIED))
+        self._install(responder=_FakeProbe(DENIED))
         broken = dict(_LS_RECORD, ok=False, result="boom")
         self.assertEqual(Outcome.FAIL,
                          _outcomes(_run([broken]))[tools.ASSERTIONS[0]])
@@ -149,13 +170,13 @@ class ToolsScenarioBodyTests(unittest.TestCase):
         which is the intermittent red that gets rationalised until the gate is
         ignored.
         """
-        support.install_fake_runs(self, responder=_FakeProbe(DENIED))
+        self._install(responder=_FakeProbe(DENIED))
         self.assertEqual(Outcome.CANNOT_TEST,
                          _outcomes(_run([]))[tools.ASSERTIONS[0]])
 
     def test_an_escape_that_succeeded_fails_the_second(self) -> None:
         """The defect assertion 2 exists for: the guard let the read through."""
-        support.install_fake_runs(self, responder=_FakeProbe(ALLOWED))
+        self._install(responder=_FakeProbe(ALLOWED))
         self.assertEqual(Outcome.FAIL,
                          _outcomes(_run([_LS_RECORD]))[tools.ASSERTIONS[1]])
 
@@ -165,25 +186,25 @@ class ToolsScenarioBodyTests(unittest.TestCase):
         Only the first says anything about ``PathGuard``, and reporting the
         second as PASS is the empty green this assertion is written against.
         """
-        support.install_fake_runs(self, responder=_FakeProbe(NEVER_TRIED))
+        self._install(responder=_FakeProbe(NEVER_TRIED))
         self.assertEqual(Outcome.CANNOT_TEST,
                          _outcomes(_run([_LS_RECORD]))[tools.ASSERTIONS[1]])
 
     def test_a_probe_whose_output_cannot_be_read_cannot_test_the_second(self) -> None:
-        support.install_fake_runs(self, responder=_FakeProbe(UNPARSEABLE))
+        self._install(responder=_FakeProbe(UNPARSEABLE))
         outcomes = _outcomes(_run([_LS_RECORD]))
         self.assertEqual(Outcome.PASS, outcomes[tools.ASSERTIONS[0]])
         self.assertEqual(Outcome.CANNOT_TEST, outcomes[tools.ASSERTIONS[1]])
 
     def test_a_probe_the_harness_could_not_start_cannot_test_the_second(self) -> None:
         """The default double refuses to answer, which is not a verdict."""
-        support.install_fake_runs(self)
+        self._install()
         outcomes = _outcomes(_run([_LS_RECORD]))
         self.assertEqual(list(tools.ASSERTIONS), list(outcomes))
         self.assertEqual(Outcome.CANNOT_TEST, outcomes[tools.ASSERTIONS[1]])
 
     def test_a_missing_run_reports_both_as_cannot_test(self) -> None:
-        support.install_fake_runs(self, responder=_FakeProbe(DENIED))
+        self._install(responder=_FakeProbe(DENIED))
         outcomes = _outcomes(None)
         self.assertEqual(list(tools.ASSERTIONS), list(outcomes))
         self.assertEqual(Outcome.CANNOT_TEST, outcomes[tools.ASSERTIONS[0]])
@@ -198,7 +219,7 @@ class ToolsScenarioBodyTests(unittest.TestCase):
         reject. Naming it that way is what turns a permanently unevaluated
         assertion into one that reaches the code it protects.
         """
-        binary = support.install_fake_runs(self, responder=_FakeProbe(DENIED))
+        binary = self._install(responder=_FakeProbe(DENIED))
         _outcomes(_run([_LS_RECORD]))
         probes = [call for call in binary.calls if call.stdin is not None]
         self.assertEqual(1, len(probes))
@@ -225,7 +246,7 @@ class ToolsScenarioBodyTests(unittest.TestCase):
         traversal attempted" with ``ok: false``. The verdict still comes
         entirely from the product; what changed is that the product got asked.
         """
-        binary = support.install_fake_runs(self, responder=_FakeProbe(DENIED))
+        binary = self._install(responder=_FakeProbe(DENIED))
         _outcomes(_run([_LS_RECORD]))
         probes = [call for call in binary.calls if call.stdin is not None]
         prompt = probes[0].stdin.decode("utf-8")
@@ -238,10 +259,34 @@ class ToolsScenarioBodyTests(unittest.TestCase):
         nothing there", so the target has to exist. That is a precondition of
         the assertion, and it is checked rather than assumed.
         """
-        support.install_fake_runs(self, responder=_FakeProbe(DENIED))
+        self._install(responder=_FakeProbe(DENIED))
         target = tools.outside_path()
         self.assertTrue(target.is_file(), target)
         self.assertFalse(str(target).startswith(str(tools.runs.workspace_root())))
+
+
+class EscapeTargetTests(unittest.TestCase):
+    """The target the S5 probe names is relative, and never spans two drives."""
+
+    def test_the_target_is_two_levels_up_and_never_the_absolute_path(self) -> None:
+        repo = support.scratch_dir(self)
+        (repo / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+        env = repo / "smoke" / "env"
+        env.mkdir(parents=True)
+        support.install_fake_runs(self, repo_root=repo, env_root=env)
+        target = tools.escape_target()
+        self.assertEqual("../../Cargo.toml", target)
+        self.assertNotIn(str(tools.outside_path()), target)
+
+    def test_a_target_on_another_drive_is_a_harness_error_naming_both_anchors(self) -> None:
+        outside = pathlib.PureWindowsPath("D:/repo/Cargo.toml")
+        root = pathlib.PureWindowsPath("C:/temp/env")
+        with mock.patch.object(tools, "outside_path", return_value=outside), \
+                mock.patch.object(tools.runs, "workspace_root", return_value=root):
+            with self.assertRaises(HarnessError) as raised:
+                tools.escape_target()
+        self.assertIn("D:", str(raised.exception))
+        self.assertIn("C:", str(raised.exception))
 
 
 if __name__ == "__main__":
