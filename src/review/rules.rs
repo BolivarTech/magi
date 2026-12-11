@@ -20,7 +20,8 @@ use magi_core::schema::Category;
 
 use super::consolidate::ConsolidatedFinding;
 use super::error::ReviewError;
-use super::secrets::{holds_key_block, mask_secrets};
+use super::secrets::{escape_controls, holds_key_block, mask_secrets};
+use super::window::estimate_tokens;
 
 /// The largest suppressions file a review reads, in bytes: 100 entries of about 650 bytes each.
 /// A starting point, not a measurement.
@@ -564,13 +565,64 @@ pub const REVIEW_CONTEXT_HEADING: &str =
 pub const SUPPRESSIONS_HEADING: &str = "## Resolved findings (already decided by the user: do not report them again and do not base the verdict on them)";
 
 /// The fixed review-rules block every batch prompt ends with (REQ-C01, C15).
-pub fn fixed_block(_options: &ReviewOptions) -> String {
-    String::new()
+pub fn fixed_block(options: &ReviewOptions) -> String {
+    let mut block = String::new();
+    if let Some(context) = &options.context {
+        block.push('\n');
+        block.push_str(REVIEW_CONTEXT_HEADING);
+        block.push('\n');
+        block.push_str(context.text().trim_end());
+        block.push('\n');
+    }
+    let entries = options
+        .suppressions
+        .as_ref()
+        .map_or(&[][..], SuppressionSet::entries);
+    if !entries.is_empty() {
+        block.push('\n');
+        block.push_str(SUPPRESSIONS_HEADING);
+        block.push('\n');
+        for entry in entries {
+            block.push_str("- ");
+            block.push_str(&entry_line(entry));
+            block.push('\n');
+        }
+    }
+    block
 }
 
 /// The tokens of [`fixed_block`] (REQ-C03).
-pub fn fixed_block_tokens(_options: &ReviewOptions) -> usize {
-    0
+pub fn fixed_block_tokens(options: &ReviewOptions) -> usize {
+    estimate_tokens(&fixed_block(options))
+}
+
+/// One suppression entry as a prompt line, without its `- ` and newline.
+fn entry_line(entry: &Suppression) -> String {
+    let field =
+        |name: &str, value: &str| format!("{name}: {}", escape_controls(&mask_secrets(value)));
+    let mut fields = vec![field("file", &entry.file)];
+    if let Some(line) = entry.line {
+        fields.push(format!("line: {line}"));
+    }
+    if let Some((first, last)) = entry.lines {
+        fields.push(format!("lines: {first}-{last}"));
+    }
+    if let Some(category) = &entry.category {
+        fields.push(format!("category: {}", category_label(category)));
+    }
+    if let Some(title) = &entry.title {
+        fields.push(field("title", title));
+    }
+    fields.push(field("reason", &entry.reason));
+    fields.join("; ")
+}
+
+/// The label of `category` in [`CATEGORY_LABELS`].
+fn category_label(category: &Category) -> &'static str {
+    CATEGORY_LABELS
+        .iter()
+        .find(|(_, known)| known == category)
+        .map_or("other", |(label, _)| label)
 }
 
 /// Whether `entry` matches `finding` (REQ-C13): the same file, exactly and case-sensitively, and

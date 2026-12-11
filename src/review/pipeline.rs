@@ -41,7 +41,7 @@ use super::languages::{
 };
 use super::rag::{dedup_key, item_cost, Assembled, ContextItem, ContextKind, DedupKey};
 use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
-use super::rules::ReviewOptions;
+use super::rules::{fixed_block, fixed_block_tokens, ReviewOptions};
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
@@ -808,6 +808,8 @@ pub async fn run_review(
     let source = CachedSource::new(inner.as_ref());
     let explicit = matches!(req.input, ReviewInput::File(_));
     let by_diff = by_diff(&req.input);
+    let rules = fixed_block(&req.options);
+    let fixed = fixed_block_tokens(&req.options);
     let Planned {
         filtered,
         window,
@@ -816,25 +818,34 @@ pub async fn run_review(
         tests,
         labels,
         notes: notes_on,
-    } = with_not_utf8(
-        filter_and_plan_with(
-            resolved.files,
-            &source,
-            explicit,
-            by_diff,
-            deps.registry,
-            deps.is_ignored,
-            &|paths: &[String]| ignored_candidates(&req.input, paths, req.workspace, deps.git),
-            deps.pool,
-            deps.rag,
+    } = beside_rules(
+        with_not_utf8(
+            filter_and_plan_with(
+                resolved.files,
+                &source,
+                explicit,
+                by_diff,
+                deps.registry,
+                deps.is_ignored,
+                &|paths: &[String]| ignored_candidates(&req.input, paths, req.workspace, deps.git),
+                deps.pool,
+                deps.rag,
+                fixed,
+            ),
+            &resolved.not_utf8,
         ),
-        &resolved.not_utf8,
+        &req.options,
+        fixed,
+        deps.pool,
     )?;
     if let Some(head) = &worktree_head {
         let kept: Vec<&str> = filtered.kept.iter().map(|f| f.path.as_str()).collect();
         ensure_diff_current(deps.git, head, &captured, &kept)?;
     }
+    // REQ-C03: the whole prompt is measured against `limit`; the code, notes and retrieved
+    // context of a batch keep `code_limit`, the room the review rules leave, as the planner did.
     let limit = prompt_limit_tokens(&window);
+    let code_limit = limit.saturating_sub(fixed);
     summary.skipped = filtered.skipped;
     summary
         .skipped
@@ -888,14 +899,14 @@ pub async fn run_review(
                 rag,
                 &index,
                 &tests,
-                plan_limit(limit, notes_on, true),
+                plan_limit(code_limit, notes_on, true),
                 &source,
             );
             let given = rag;
             let rag = bound.as_deref().unwrap_or(rag);
             ensure_bound_reserve(given, rag, planned)?;
             // REQ-T08b: a batch that carries notes keeps their room, as the planner did.
-            let room = |batch: &ReviewBatch| context_room(batch, notes_on, limit);
+            let room = |batch: &ReviewBatch| context_room(batch, notes_on, code_limit);
             prepare_contexts_tracked(rag, given, &source, &batches, &room, &mut summary).await?
         }
         None => (
@@ -910,14 +921,14 @@ pub async fn run_review(
         .zip(&fates)
         .map(|((batch, sent), fates)| {
             let delivered = DeliveredTests::new(&tests, batch, fates, sent);
-            let carries = by_diff && carries_notes(batch, notes_on, limit);
+            let carries = by_diff && carries_notes(batch, notes_on, code_limit);
             batch_notes(batch, &placement, &tests, &delivered, carries)
         })
         .collect();
     // MAGI FIX (MS3 §6 loop6): every prompt is rendered now, before a caller's deadline is read
     // again and before the clock starts, so no batch's wall clock is computed before work the
     // total never counted (R4 Caspar).
-    let prompts = render_prompts_noted(&batches, &contexts, &notes, limit)?;
+    let prompts = render_prompts_noted(&batches, &contexts, &notes, &rules, limit)?;
     // Read again: the total is what is left of a caller's deadline. A preparation that overran
     // its reserve already made its calls, so a refusal now would come after the egress (§5.0
     // stage 4): a source that declared a reserve (`sent_out`) runs on what is left.
@@ -1148,25 +1159,32 @@ pub fn plan_review(
     registry: &LanguageRegistry,
     pool: &[(String, Option<usize>)],
     rag: Option<&dyn RagSource>,
-    _options: &ReviewOptions,
+    options: &ReviewOptions,
 ) -> Result<PlanFingerprint, ReviewError> {
     let resolved = resolve_input(input, workspace, git, guard)?;
     let inner = content_source(resolved.source_kind, workspace, git);
     let source = CachedSource::new(inner.as_ref());
     let explicit = matches!(input, ReviewInput::File(_));
-    let planned = with_not_utf8(
-        filter_and_plan_with(
-            resolved.files,
-            &source,
-            explicit,
-            by_diff(input),
-            registry,
-            is_ignored,
-            &|paths: &[String]| ignored_candidates(input, paths, workspace, git),
-            pool,
-            rag,
+    let fixed = fixed_block_tokens(options);
+    let planned = beside_rules(
+        with_not_utf8(
+            filter_and_plan_with(
+                resolved.files,
+                &source,
+                explicit,
+                by_diff(input),
+                registry,
+                is_ignored,
+                &|paths: &[String]| ignored_candidates(input, paths, workspace, git),
+                pool,
+                rag,
+                fixed,
+            ),
+            &resolved.not_utf8,
         ),
-        &resolved.not_utf8,
+        options,
+        fixed,
+        pool,
     )?;
     Ok(PlanFingerprint {
         batches: planned.batches.len(),
@@ -1245,6 +1263,41 @@ fn with_not_utf8<T>(
     })
 }
 
+/// `planned`, with a planner's [`ReviewError::TooLargeForBatch`] restated beside the review rules
+/// when they cost `fixed` > 0 tokens per batch (REQ-C03): the item is named with the rules files
+/// and their tokens, its size counts them, and the limit is the pool's whole prompt limit. Any
+/// other result is unchanged. O(1).
+fn beside_rules<T>(
+    planned: Result<T, ReviewError>,
+    options: &ReviewOptions,
+    fixed: usize,
+    pool: &[(String, Option<usize>)],
+) -> Result<T, ReviewError> {
+    if fixed == 0 {
+        return planned;
+    }
+    planned.map_err(|e| match e {
+        ReviewError::TooLargeForBatch { what, tokens, .. } => {
+            let files: Vec<&str> = [
+                options.context.as_ref().map(|c| c.path()),
+                options.suppressions.as_ref().map(|s| s.path()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            ReviewError::TooLargeForBatch {
+                what: format!(
+                    "{what} beside the review rules ({}, {fixed} tokens)",
+                    files.join(", ")
+                ),
+                tokens: tokens.saturating_add(fixed),
+                limit: prompt_limit_tokens(&pool_window(pool)),
+            }
+        }
+        other => other,
+    })
+}
+
 /// Whether `input` is reviewed by its diff (a commit, a range, two branches, uncommitted changes)
 /// rather than as whole files (a file, a directory): only then can a batch carry fixed notes (D7).
 fn by_diff(input: &ReviewInput) -> bool {
@@ -1268,11 +1321,13 @@ fn filter_and_plan_with(
     ignored_candidates: &CandidateIgnore<'_>,
     pool: &[(String, Option<usize>)],
     rag: Option<&dyn RagSource>,
+    fixed: usize,
 ) -> Result<Planned, ReviewError> {
     let filtered = filter_files(files, source, registry, explicit, is_ignored)?;
     let window = pool_window(pool);
     // MAGI FIX (T3.7): the legend every prompt opens with is charged once, off the top.
-    let limit = prompt_limit_tokens(&window);
+    // REQ-C03: so are the review rules every prompt ends with (`fixed` tokens).
+    let limit = prompt_limit_tokens(&window).saturating_sub(fixed);
     // The index takes `filtered.kept` only (R3-3): skipped files may hold key-block sides raw.
     // With RAG the lexical index is built first: binding the context source to the review needs
     // it, and planning charges each item's containing unit (`companion`) against the limit less
@@ -1553,6 +1608,7 @@ fn filter_and_plan(
         &|_| Ok(HashSet::new()),
         pool,
         None,
+        0,
     )
     .map(|p| (p.filtered, p.window, p.batches))
 }
@@ -1820,9 +1876,10 @@ fn render_prompts_noted(
     batches: &[ReviewBatch],
     contexts: &[Vec<ContextItem>],
     notes: &[Vec<String>],
+    rules: &str,
     limit: usize,
 ) -> Result<Vec<String>, ReviewError> {
-    render_noted_with(batches, contexts, notes, limit, &mask_secrets)
+    render_noted_with(batches, contexts, notes, rules, limit, &mask_secrets)
 }
 
 /// [`render_prompts_noted`] without notes, as the tests of the rendering call it.
@@ -1832,7 +1889,7 @@ fn render_prompts(
     contexts: &[Vec<ContextItem>],
     limit: usize,
 ) -> Result<Vec<String>, ReviewError> {
-    render_prompts_noted(batches, contexts, &[], limit)
+    render_prompts_noted(batches, contexts, &[], "", limit)
 }
 
 /// [`render_noted_with`] without notes, as the tests of the re-scan call it.
@@ -1843,7 +1900,7 @@ fn render_prompts_with(
     limit: usize,
     mask: &dyn Fn(&str) -> String,
 ) -> Result<Vec<String>, ReviewError> {
-    render_noted_with(batches, contexts, &[], limit, mask)
+    render_noted_with(batches, contexts, &[], "", limit, mask)
 }
 
 /// [`render_prompts_noted`] with the code's mask as a parameter: the seam that lets a test hand the
@@ -1854,6 +1911,7 @@ fn render_noted_with(
     batches: &[ReviewBatch],
     contexts: &[Vec<ContextItem>],
     notes: &[Vec<String>],
+    rules: &str,
     limit: usize,
     mask: &dyn Fn(&str) -> String,
 ) -> Result<Vec<String>, ReviewError> {
@@ -1877,6 +1935,8 @@ fn render_noted_with(
             if let Some(items) = contexts.get(i) {
                 write_context(&mut prompt, items);
             }
+            // REQ-C01, C15: the review rules close every prompt, already masked and escaped.
+            prompt.push_str(rules);
             // MAGI FIX (S6 loop 17, R4): the fail-closed re-scan `context_egress` performs, on
             // the finished prompt: a secret the masks left (a backstop, as the key-block check
             // is) fails the review before any send.
@@ -3952,6 +4012,7 @@ mod tests {
             &|_| Ok(HashSet::new()),
             &pool,
             None,
+            0,
         )
         .expect("planned, not refused");
         assert!(planned.batches.len() >= 2, "{}", planned.batches.len());
@@ -3993,6 +4054,7 @@ mod tests {
                 &|_| Ok(HashSet::new()),
                 &pool,
                 Some(&fake as &dyn RagSource),
+                0,
             )
             .expect("plans");
             (
@@ -4049,6 +4111,7 @@ mod tests {
                 &check,
                 &pool,
                 Some(&fake as &dyn RagSource),
+                0,
             )
             .expect("plans");
             (
@@ -11175,6 +11238,7 @@ mod tests {
                     &|_| Ok(HashSet::new()),
                     &pool,
                     rag,
+                    0,
                 )
                 .map(|p| {
                     p.batches
