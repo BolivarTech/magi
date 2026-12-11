@@ -42,7 +42,8 @@ use super::languages::{
 use super::rag::{dedup_key, item_cost, Assembled, ContextItem, ContextKind, DedupKey};
 use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
 use super::rules::{
-    fixed_block, fixed_block_tokens, mage_warnings, ReviewOptions, UnusedSuppression,
+    fixed_block, fixed_block_tokens, mage_warnings, rules_files_in, rules_files_uncommitted,
+    ReviewOptions, UnusedSuppression,
 };
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
@@ -803,6 +804,15 @@ pub async fn run_review(
         ..ReviewSummary::default()
     };
     let resolved = resolve_input(&req.input, req.workspace, deps.git, deps.guard)?;
+    // REQ-C14, C17: declared before the files are consumed and before any spend; neither blocks.
+    summary.rules_files_in_change = rules_files_in(&req.options, &resolved.files)
+        .iter()
+        .map(|path| display_path(path))
+        .collect();
+    summary.rules_files_uncommitted = rules_files_uncommitted(&req.options, deps.git)
+        .iter()
+        .map(|path| display_path(path))
+        .collect();
     // MAGI FIX (MS3 §6 loop11): a working-tree diff is checked again once its sides are read.
     let worktree_head = match &resolved.source_kind {
         SourceKind::Worktree {

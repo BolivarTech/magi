@@ -26,6 +26,9 @@ use super::secrets::{display_path, escape_controls, holds_key_block, mask_secret
 use super::source::GitCommand;
 use super::window::estimate_tokens;
 
+/// The run-log target of the review.
+const LOG_TARGET: &str = "magi_rs::review";
+
 /// The largest suppressions file a review reads, in bytes: 100 entries of about 650 bytes each.
 /// A starting point, not a measurement.
 const MAX_SUPPRESSION_FILE_BYTES: usize = 65_536;
@@ -791,17 +794,97 @@ fn matches(entry: &Suppression, finding: &ConsolidatedFinding) -> bool {
         })
 }
 
-/// The shown paths of the context and suppressions files (context first, deduplicated) that
-/// are in `changed` (REQ-C14).
-pub fn rules_files_in(options: &ReviewOptions, changed: &[ReviewFile]) -> Vec<String> {
-    let _ = (options, changed);
-    Vec::new()
+/// The shown paths of the rules files in `options`: the context first, then the suppressions,
+/// a path named once.
+fn rules_paths(options: &ReviewOptions) -> Vec<&str> {
+    let mut paths: Vec<&str> = Vec::new();
+    let named = [
+        options.context.as_ref().map(ReviewContext::path),
+        options.suppressions.as_ref().map(SuppressionSet::path),
+    ];
+    for path in named.into_iter().flatten() {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
-/// The rules files with uncommitted changes or untracked (REQ-C17).
-pub fn rules_files_uncommitted(options: &ReviewOptions, git: &dyn GitCommand) -> Vec<String> {
-    let _ = (options, git);
-    Vec::new()
+/// The shown paths of the context and suppressions files (context first, deduplicated) that
+/// are in `changed` (REQ-C14).
+///
+/// # Arguments
+///
+/// * `options` - The review's rules files.
+/// * `changed` - The files of the reviewed change (`ResolvedInput.files`: workspace-relative,
+///   `/`).
+///
+/// # Returns
+///
+/// The shown paths found in `changed`, empty without rules files. O(f) for f changed files.
+pub(crate) fn rules_files_in(options: &ReviewOptions, changed: &[ReviewFile]) -> Vec<String> {
+    rules_paths(options)
+        .into_iter()
+        .filter(|path| changed.iter().any(|file| file.path == *path))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The git status query run for one rules file, before its `:(literal)` pathspec: no
+/// `index.lock` written, every untracked and ignored file listed (REQ-C17).
+const RULES_STATUS_ARGS: [&str; 7] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--ignored=matching",
+    "--",
+];
+
+/// The rules files with uncommitted changes or untracked, ignored ones included (REQ-C17).
+///
+/// One git call per file (`status --porcelain=v1 -z` on a `:(literal)` pathspec); a non-empty
+/// answer lists the file. A git error does not fail the review: the file is listed (the warning
+/// errs toward caution) and one WARN goes to the run log, without git's text. No call without
+/// rules files.
+///
+/// A snapshot at run time: what the review applies is the approved, digest-checked content
+/// (REQ-C18), so an edit after this call changes neither the applied rules nor this list.
+///
+/// # Arguments
+///
+/// * `options` - The review's rules files.
+/// * `git` - Git, bound to the workspace.
+///
+/// # Returns
+///
+/// The shown paths to declare, context first. O(r) git calls for r ≤ 2 rules files.
+pub(crate) fn rules_files_uncommitted(
+    options: &ReviewOptions,
+    git: &dyn GitCommand,
+) -> Vec<String> {
+    rules_paths(options)
+        .into_iter()
+        .filter(|path| {
+            let pathspec = format!(":(literal){path}");
+            let mut args: Vec<&str> = RULES_STATUS_ARGS.to_vec();
+            args.push(&pathspec);
+            match git.run_bytes(&args) {
+                Ok(out) => !out.is_empty(),
+                Err(_) => {
+                    tracing::event!(
+                        target: LOG_TARGET,
+                        tracing::Level::WARN,
+                        path = %display_path(path),
+                        "git status failed on a review rules file: it is declared uncommitted"
+                    );
+                    true
+                }
+            }
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg(test)]
