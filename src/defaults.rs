@@ -178,6 +178,8 @@ pub fn default_code_review_section() -> magi_rs::review::config::CodeReviewSecti
         max_state_bytes: Some(DEFAULT_CODE_REVIEW_MAX_STATE_BYTES),
         auto_approve: Some(DEFAULT_CODE_REVIEW_AUTO_APPROVE),
         min_confidence: Some(DEFAULT_CODE_REVIEW_MIN_CONFIDENCE),
+        context_file: None,
+        suppress_file: None,
         fallback: DEFAULT_CODE_REVIEW_FALLBACKS
             .iter()
             .map(|(model, min)| magi_rs::review::config::CodeReviewFallback {
@@ -1269,6 +1271,95 @@ pub fn no_config_startup_notice() -> magi_rs::notices::Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red stub: the Green step moves these to the module and renders them.
+    const SCAFFOLD_CODE_REVIEW_CONTEXT_FILE: &str = "docs/review-context.md";
+    const SCAFFOLD_CODE_REVIEW_SUPPRESS_FILE: &str = "docs/review-suppressions.toml";
+
+    /// The `[code_review]` table of `text`, from its header line to the first fallback entry.
+    fn code_review_block(text: &str) -> &str {
+        text.split("\n[code_review]\n")
+            .nth(1)
+            .expect("an active [code_review] header")
+            .split("[[code_review.fallback]]")
+            .next()
+            .expect("the table before its fallbacks")
+    }
+
+    #[test]
+    fn the_scaffold_shows_the_rules_file_keys_commented_in_the_code_review_table() {
+        let text = render_default_magi_toml().replace('\r', "");
+        let parsed: toml::Table = toml::from_str(&text).expect("scaffold parses");
+        let section = parsed["code_review"].as_table().expect("[code_review]");
+        assert!(
+            section.get("context_file").is_none(),
+            "context_file must be commented"
+        );
+        assert!(
+            section.get("suppress_file").is_none(),
+            "suppress_file must be commented"
+        );
+        let block = code_review_block(&text);
+        for line in [
+            format!("# context_file  = \"{SCAFFOLD_CODE_REVIEW_CONTEXT_FILE}\""),
+            format!("# suppress_file = \"{SCAFFOLD_CODE_REVIEW_SUPPRESS_FILE}\""),
+        ] {
+            assert!(
+                block.lines().any(|l| l == line),
+                "missing `{line}` in:\n{block}"
+            );
+        }
+        for flag in ["--context", "--suppress"] {
+            assert!(
+                block.contains(flag),
+                "the comment names the {flag} override:\n{block}"
+            );
+        }
+    }
+
+    #[test]
+    fn uncommenting_the_rules_file_keys_loads_them_into_the_effective_section() {
+        let uncommented: String = render_default_magi_toml()
+            .lines()
+            .map(|l| {
+                for key in ["# context_file", "# suppress_file"] {
+                    if let Some(rest) = l.strip_prefix(key) {
+                        return format!("{}{rest}", key.trim_start_matches("# "));
+                    }
+                }
+                l.to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cfg = crate::config::MagiConfig::from_toml_str(&uncommented)
+            .expect("the uncommented scaffold must load");
+        let section = cfg.effective_code_review();
+        assert_eq!(
+            section.context_file.as_deref(),
+            Some(SCAFFOLD_CODE_REVIEW_CONTEXT_FILE)
+        );
+        assert_eq!(
+            section.suppress_file.as_deref(),
+            Some(SCAFFOLD_CODE_REVIEW_SUPPRESS_FILE)
+        );
+    }
+
+    #[test]
+    fn the_example_shows_the_rules_file_keys_commented_in_its_code_review_table() {
+        let example = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/docs/magi.toml.example"
+        ))
+        .expect("docs/magi.toml.example must be readable")
+        .replace('\r', "");
+        let block = code_review_block(&example);
+        for key in ["# context_file", "# suppress_file"] {
+            assert!(
+                block.lines().any(|l| l.starts_with(key) && l.contains('=')),
+                "docs/magi.toml.example does not show `{key}` commented in [code_review]:\n{block}"
+            );
+        }
+    }
 
     #[test]
     fn the_scaffold_writes_the_default_chain_and_the_private_alternative_commented() {

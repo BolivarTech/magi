@@ -54,6 +54,13 @@ pub struct CodeReviewSection {
     /// Confidence threshold of the primary model, required ([`CodeReviewSection::validate`]
     /// rejects a section without it): the gate's thresholds were calibrated per model.
     pub min_confidence: Option<f64>,
+    /// Round context file, relative to the workspace root; `--context` replaces it for one run.
+    #[serde(skip)]
+    pub context_file: Option<String>,
+    /// Suppression file (TOML, `[[suppress]]`), relative to the workspace root; `--suppress`
+    /// replaces it for one run.
+    #[serde(skip)]
+    pub suppress_file: Option<String>,
     /// Ordered fallbacks, on the same endpoint.
     #[serde(default)]
     pub fallback: Vec<CodeReviewFallback>,
@@ -213,11 +220,42 @@ mod tests {
             max_state_bytes: None,
             auto_approve: None,
             min_confidence: Some(0.4),
+            context_file: None,
+            suppress_file: None,
             fallback: vec![CodeReviewFallback {
                 model: fallback.into(),
                 min_confidence: Some(0.3),
             }],
         }
+    }
+
+    #[test]
+    fn the_rules_file_keys_are_optional_and_load_as_written() {
+        let bare: CodeReviewSection =
+            toml::from_str("model = \"clef:cloud\"\nmin_confidence = 0.40\n")
+                .expect("parses without the keys");
+        assert_eq!(
+            (bare.context_file.as_deref(), bare.suppress_file.as_deref()),
+            (None, None)
+        );
+        let declared: CodeReviewSection = toml::from_str(concat!(
+            "model = \"clef:cloud\"\n",
+            "min_confidence = 0.40\n",
+            "context_file = \"docs/review-context.md\"\n",
+            "suppress_file = \"docs/review-suppressions.toml\"\n",
+        ))
+        .expect("parses with the keys");
+        assert_eq!(
+            declared.context_file.as_deref(),
+            Some("docs/review-context.md")
+        );
+        assert_eq!(
+            declared.suppress_file.as_deref(),
+            Some("docs/review-suppressions.toml")
+        );
+        declared
+            .validate()
+            .expect("the paths are checked when a review resolves them, not at load");
     }
 
     /// Mutation-verified: a gate model name shaped like a secret is a load error whose message
