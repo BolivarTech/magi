@@ -1,8 +1,16 @@
 # The smoke harness
 
-This is not part of `cargo test`. It builds the release binary, points it at a real
+This is not part of `cargo test`. It takes the release binary, points it at a real
 backend and a real database, and asks whether the product a user installs does what the
-documentation says it does.
+documentation says it does. Only the run that certifies rebuilds that binary; `--smoke-1`
+runs whatever is already in `target/release`, so build first, or a stale binary will fail
+assertions that have nothing to do with your change.
+
+The autotests of the harness itself are a separate thing and run on their own:
+
+```bash
+python -m unittest discover -s smoke/tests -t .
+```
 
 The unit suite answers a different question, and answers it well: does each piece honour
 its own contract? What it cannot see is the defect where no piece violates anything and
@@ -101,6 +109,56 @@ regression reaches the release under a verdict that no longer covers it.
 
 Only the third form emits a certificate: `--smoke-2`, no `--profile`, nothing failed and
 nothing left untested. A cheap-profile run never certifies, however green it comes out.
+
+### The certificate
+
+A certifying run writes `docs/test/smoke-certificate.md`. The name is fixed and each new
+certificate replaces the last, so the history is the file's history in git
+(`git show v<X.Y.Z>:docs/test/smoke-certificate.md`). The release version is written inside,
+along with how many rounds it took to get a green run and which part of the contract it
+covers. Read that last part: a green certificate with a short scope is not full coverage.
+
+It is valid for one artifact only. Touch the code after the run and the certificate no
+longer describes what ships, so the certifying run has to be repeated. It does not travel
+in the package: `smoke/` and `docs/test/` are excluded in `Cargo.toml`, and the exclusion is
+checked with `cargo package --list`, never by reading the pattern. Apart from the
+certificate, everything the harness generates is ignored by git and cleaned up, so a run
+cannot dirty the working tree.
+
+## Operational traps
+
+- **The environment has a working window.** R6 has a 60 s budget and fails auth fast; once
+  the environment holds more than about 170 active memories it times out. S9 needs
+  accumulated history and fails right after a reset. If both fail at once, suspect drift in
+  the environment, not a regression.
+- **Park the repository's own `.magi/` first.** A `.magi/` at the repository root turns
+  every `magi init` the scenarios run under `smoke/scratch/` into a refused nested
+  workspace, and about twenty scenarios cascade into `FAIL` or `CANNOT_TEST` (S2, S11, S13,
+  S14, S15, S25 among them). Move it aside for the run (`mv .magi ../magi-gate-parked-magi`)
+  and put it back before anything else uses it.
+- **Keep the harness's secrets toy-sized.** Every key the scenarios plant is a made-up value
+  that is worth nothing, and the source lines that hold one carry `# allow-secret-scan` so
+  the repository's own secret scan leaves them alone. Do not paste a real credential into a
+  scenario or a fixture.
+- **`env/` and `scratch/` protect themselves.** Each carries a `.gitignore` of `*` plus
+  `!.gitignore`, so the directory exists in a fresh clone, nothing inside it can be
+  committed, and the rule cannot be ignored away. A `.gitkeep` would make the directory
+  exist without stopping anyone from committing the database that grows inside it.
+
+## Antipatterns
+
+Each of these has been done here once.
+
+- **Certifying only small inputs.** If the typical user scenario involves a large input,
+  the harness needs one; a smoke test that feeds only small payloads certifies what never
+  fails.
+- **Reading a scenario that could not run as a pass.** `CANNOT_TEST` blocks the gate and
+  is reported as not run. Nothing downstream may turn it into green.
+- **Writing into the working tree.** Anything the harness generates stays ignored and is
+  cleaned up. The one exception is the certificate.
+- **Catching a scenario's own exception and calling it `FAIL`.** An exception raised by
+  the scenario is a defect of the harness and ends in exit 3. Only a failure in
+  interpreting the product's output is a `FAIL`.
 
 ## The cheap profile
 
@@ -612,9 +670,17 @@ def the_thing_that_must_hold(run):
 Import the module in `smoke/scenarios/__init__.py`, because the decorator registers at
 import time and a scenario nobody imports is a scenario nobody runs. Then raise
 `DECLARED_SCENARIO_COUNT` in `smoke/registry.py`, which is the number the certificate
-publishes.
+publishes, and `DECLARED_ASSERTION_COUNT` beside it, the total of assertions. Both are
+needed: a per-scenario check can be fooled by deleting an assertion together with the
+`yield` that reported it, and only the total notices. Today they stand at 58 and 174.
 
-Three rules every scenario obeys:
+**The harness grows with every feature.** Anything new that a user can observe from the
+outside gets its smoke scenarios in the same plan, ahead of the closing task and with
+both counts raised. If a feature ships without them, the plan says why and the certificate
+declares that part uncovered. Saying nothing is not allowed, because a release cycle with
+no scenarios leaves the gate with nothing to check about that feature.
+
+Four rules every scenario obeys:
 
 - **Yield at least one finding.** A scenario that cannot evaluate yields `CANNOT_TEST`
   with the cause. Silence is a harness failure.
