@@ -13,6 +13,7 @@
 //! Memory (DD8): everything here lives for one review in plain std collections (`Vec`,
 //! addressed by index); the load is tens to hundreds of objects per review, too few for an arena.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -535,6 +536,21 @@ pub struct VerdictOnSuppressed {
     pub verdict: Verdict,
     /// 0-based positions in the review's `suppressed` list of the findings it reported.
     pub entries: Vec<usize>,
+}
+
+/// Per mage (by `finding.sources`), how many suppressed findings it reported; and, for each such mage
+/// whose WORST verdict among its outputs in `agents` (one per batch; spec REQ-C16) is not Approve, that
+/// verdict and the 0-based positions in `suppressed` [PM-P-C1].
+/// Both ordered by AgentName's order. Never touches verdicts or consensus. O(s · m).
+/// [CP2-6-C8] The verdict signal is review-level, not per-finding causal: a worst verdict from a batch
+/// that did not hold the suppressed finding still raises the warning (REQ-C16 errs toward warning).
+// [RD-7] `pub` in Red (no production caller: dead_code); back to `pub(crate)` when the pipeline consumes it (Green).
+pub fn mage_warnings(
+    suppressed: &[SuppressedFinding],
+    agents: &[magi_core::schema::AgentOutput],
+) -> (BTreeMap<AgentName, usize>, Vec<VerdictOnSuppressed>) {
+    let _ = (suppressed, agents);
+    (BTreeMap::new(), Vec::new())
 }
 
 /// The result of applying a suppressions file to the consolidated findings.
@@ -1518,5 +1534,125 @@ mod tests {
             !block.lines().any(|l| l.starts_with("## Approve")),
             "{block}"
         );
+    }
+
+    #[test]
+    fn a_mage_that_reported_a_suppressed_finding_is_counted_and_flagged_unless_it_approved() {
+        use magi_core::schema::Verdict;
+
+        use crate::review::test_support::out;
+        let sup = |sources: Vec<AgentName>| SuppressedFinding {
+            finding: ConsolidatedFinding {
+                sources,
+                ..finding(Some("config.py"), Some(135), &["A"], &[Category::Other])
+            },
+            entry: 1,
+            reason: "r".into(),
+            suppress_file: "rules/suppress.toml".into(),
+        };
+        let suppressed = vec![
+            sup(vec![AgentName::Melchior]),
+            sup(vec![AgentName::Melchior, AgentName::Balthasar]),
+            sup(vec![AgentName::Caspar]),
+        ];
+        let agents = vec![
+            out("melchior", "reject", 0.9, serde_json::json!([])),
+            out("balthasar", "approve", 0.9, serde_json::json!([])),
+            out("caspar", "conditional", 0.9, serde_json::json!([])),
+        ];
+        let (by, rest) = mage_warnings(&suppressed, &agents);
+        assert_eq!(
+            by,
+            BTreeMap::from([
+                (AgentName::Melchior, 2),
+                (AgentName::Balthasar, 1),
+                (AgentName::Caspar, 1)
+            ])
+        );
+        assert_eq!(
+            rest,
+            vec![
+                VerdictOnSuppressed {
+                    mage: AgentName::Caspar,
+                    verdict: Verdict::Conditional,
+                    entries: vec![2]
+                },
+                VerdictOnSuppressed {
+                    mage: AgentName::Melchior,
+                    verdict: Verdict::Reject,
+                    entries: vec![0, 1]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn without_suppressed_findings_no_mage_is_named() {
+        use crate::review::test_support::out;
+        let agents = vec![out("melchior", "reject", 0.9, serde_json::json!([]))];
+        let (by, rest) = mage_warnings(&[], &agents);
+        assert!(by.is_empty() && rest.is_empty());
+    }
+
+    #[test]
+    fn a_mage_whose_worst_verdict_approves_is_counted_but_not_warned() {
+        // [PM-P-C1] Review Focus 5: `agents` holds one output per mage and batch; the verdict
+        // judged is the worst among them (spec REQ-C16).
+        use magi_core::schema::Verdict;
+
+        use crate::review::test_support::out;
+        let suppressed = vec![SuppressedFinding {
+            finding: ConsolidatedFinding {
+                sources: vec![AgentName::Melchior],
+                ..finding(Some("config.py"), Some(135), &["A"], &[Category::Other])
+            },
+            entry: 1,
+            reason: "r".into(),
+            suppress_file: "rules/suppress.toml".into(),
+        }];
+        let approving = vec![
+            out("melchior", "approve", 0.9, serde_json::json!([])),
+            out("melchior", "approve", 0.9, serde_json::json!([])),
+        ];
+        let (by, rest) = mage_warnings(&suppressed, &approving);
+        assert_eq!(by, BTreeMap::from([(AgentName::Melchior, 1)]));
+        assert!(
+            rest.is_empty(),
+            "approve in every batch: no verdict warning"
+        );
+        let mixed = vec![
+            out("melchior", "approve", 0.9, serde_json::json!([])),
+            out("melchior", "reject", 0.9, serde_json::json!([])),
+        ];
+        let (_, rest) = mage_warnings(&suppressed, &mixed);
+        assert_eq!(
+            rest,
+            vec![VerdictOnSuppressed {
+                mage: AgentName::Melchior,
+                verdict: Verdict::Reject,
+                entries: vec![0]
+            }]
+        );
+        // [CP2-16-C5] «Worst» is reject > conditional > approve, whatever the batch order.
+        for (verdicts, worst) in [
+            (["conditional", "reject"], Verdict::Reject),
+            (["reject", "conditional"], Verdict::Reject),
+            (["approve", "conditional"], Verdict::Conditional),
+        ] {
+            let outputs: Vec<_> = verdicts
+                .iter()
+                .map(|v| out("melchior", v, 0.9, serde_json::json!([])))
+                .collect();
+            let (_, rest) = mage_warnings(&suppressed, &outputs);
+            assert_eq!(
+                rest,
+                vec![VerdictOnSuppressed {
+                    mage: AgentName::Melchior,
+                    verdict: worst,
+                    entries: vec![0]
+                }],
+                "{verdicts:?}" // [RD16-1] rustfmt layout
+            );
+        }
     }
 }

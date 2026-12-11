@@ -12086,4 +12086,73 @@ mod tests {
             (Some("docs/review-context.md"), Some("rules/suppress.toml"))
         );
     }
+
+    #[tokio::test]
+    async fn a_mage_that_reports_a_suppressed_finding_is_named_and_its_reject_flagged() {
+        // C-S16
+        use crate::review::rules::VerdictOnSuppressed;
+        use crate::review::test_support::real_report_with;
+        use magi_core::schema::{AgentName, Verdict};
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let options = with_suppressions(
+            &rules,
+            "[[suppress]]\nfile = \"f0.rs\"\nline = 3\nreason = \"Ratified\"\n",
+        );
+        let f = serde_json::json!([{"severity":"warning","title":"Config change","detail":"d","file":"f0.rs","line":3}]);
+        let consult = FakeConsult::new(vec![Ok(real_report_with(
+            ["reject", "approve", "approve"],
+            [f, serde_json::json!([]), serde_json::json!([])],
+        )
+        .await)]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        let s = &out.summary;
+        assert_eq!(s.suppressed.len(), 1, "fixture: suppressed");
+        assert_eq!(
+            s.suppressed_reported_by,
+            BTreeMap::from([(AgentName::Melchior, 1)])
+        );
+        assert_eq!(
+            s.verdict_may_rest_on_suppressed,
+            vec![VerdictOnSuppressed {
+                mage: AgentName::Melchior,
+                verdict: Verdict::Reject,
+                entries: vec![0]
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn when_no_mage_reports_a_suppressed_finding_neither_warning_has_entries() {
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let options = with_suppressions(
+            &rules,
+            "[[suppress]]\nfile = \"f0.rs\"\nline = 3\nreason = \"Ratified\"\n",
+        );
+        let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert!(out.summary.suppressed_reported_by.is_empty());
+        assert!(out.summary.verdict_may_rest_on_suppressed.is_empty());
+    }
 }

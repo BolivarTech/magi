@@ -224,3 +224,27 @@ pub(crate) async fn real_report(
         .await
         .expect("a canned report")
 }
+
+/// A REAL `MagiReport` whose mages give `verdicts` (melchior, balthasar, caspar).
+pub(crate) async fn real_report_with(
+    verdicts: [&str; 3],
+    findings: [serde_json::Value; 3],
+) -> magi_core::reporting::MagiReport {
+    use magi_core::schema::AgentName;
+    let [m, b, c] = findings;
+    let [vm, vb, vc] = verdicts;
+    let provider = magi_core::test_support::RoutingMockProvider::new()
+        .with_agent_responses(
+            AgentName::Melchior,
+            vec![Ok(verdict("melchior", vm, 0.9, m))],
+        )
+        .with_agent_responses(
+            AgentName::Balthasar,
+            vec![Ok(verdict("balthasar", vb, 0.9, b))],
+        )
+        .with_agent_responses(AgentName::Caspar, vec![Ok(verdict("caspar", vc, 0.9, c))]);
+    magi_core::orchestrator::Magi::new(std::sync::Arc::new(provider))
+        .analyze(&magi_core::schema::Mode::CodeReview, "review")
+        .await
+        .expect("a canned report")
+}
