@@ -892,26 +892,107 @@ pub(crate) fn rules_files_uncommitted(
 /// (binary crate) renames it to its own field.
 pub const CONTEXT_OPTION: &str = "--context";
 
-pub const CONTEXT_FILE_KEY: &str = "context_file";
-pub const SUPPRESS_FILE_KEY: &str = "suppress_file";
-pub const SUPPRESS_OPTION: &str = "--suppress";
-pub const CAUSE_BLANK: &str = "names no file";
-pub const CAUSE_OUTSIDE: &str = "is outside the workspace";
-pub const CAUSE_MISSING: &str = "does not exist";
-pub const CAUSE_NOT_REGULAR: &str = "is not a regular file";
-pub const CAUSE_NEVER_SENT: &str = "is a path the review never sends";
-pub const CAUSE_IGNORED: &str = "is excluded by .gitignore";
+const CONTEXT_FILE_KEY: &str = "context_file";
+const SUPPRESS_FILE_KEY: &str = "suppress_file";
+const SUPPRESS_OPTION: &str = "--suppress";
+const CAUSE_BLANK: &str = "names no file";
+const CAUSE_OUTSIDE: &str = "is outside the workspace";
+const CAUSE_MISSING: &str = "does not exist";
+const CAUSE_NOT_REGULAR: &str = "is not a regular file";
+const CAUSE_NEVER_SENT: &str = "is a path the review never sends";
+const CAUSE_IGNORED: &str = "is excluded by .gitignore";
+const CAUSE_UNREADABLE: &str = "cannot be read";
 
-/// The round context and the suppressions one review runs with (REQ-C11). Red stub.
+/// The round context and the suppressions one review runs with (REQ-C11).
 pub fn resolve_review_options(
-    _cli_context: Option<&Path>,
-    _cli_suppress: Option<&Path>,
-    _section: &CodeReviewSection,
-    _workspace: &Path,
-    _guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
-    _is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
+    cli_context: Option<&Path>,
+    cli_suppress: Option<&Path>,
+    section: &CodeReviewSection,
+    workspace: &Path,
+    guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
+    is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
 ) -> Result<ReviewOptions, ReviewError> {
-    Ok(ReviewOptions::default())
+    let context = match cli_context.map(|p| (p, CONTEXT_OPTION)).or_else(|| {
+        section
+            .context_file
+            .as_deref()
+            .map(|s| (Path::new(s), CONTEXT_FILE_KEY))
+    }) {
+        None => None,
+        Some((path, key)) => {
+            let (opened, shown) = locate_rules_file(path, key, workspace, guard, is_ignored)?;
+            load_context(&opened, &shown).map_err(|e| rekey(e, key))?
+        }
+    };
+    let suppressions = match cli_suppress.map(|p| (p, SUPPRESS_OPTION)).or_else(|| {
+        section
+            .suppress_file
+            .as_deref()
+            .map(|s| (Path::new(s), SUPPRESS_FILE_KEY))
+    }) {
+        None => None,
+        Some((path, key)) => {
+            let (opened, shown) = locate_rules_file(path, key, workspace, guard, is_ignored)?;
+            Some(load_suppressions(&opened, &shown).map_err(|e| rekey(e, key))?)
+        }
+    };
+    Ok(ReviewOptions {
+        context,
+        suppressions,
+    })
+}
+
+/// Rewrites the key of a loader's rules-file error to `key`.
+fn rekey(error: ReviewError, key: &'static str) -> ReviewError {
+    match error {
+        ReviewError::RulesFile { path, cause, .. } => ReviewError::RulesFile { key, path, cause },
+        other => other,
+    }
+}
+
+/// Validates a declared rules path and returns the path to open and the shown path.
+fn locate_rules_file(
+    path: &Path,
+    key: &'static str,
+    workspace: &Path,
+    guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
+    is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
+) -> Result<(PathBuf, String), ReviewError> {
+    let written = path.to_string_lossy();
+    let fail = |shown: &str, cause: &str| rules_error(key, shown, cause.into());
+    if written.trim().is_empty() {
+        return Err(fail(&written, CAUSE_BLANK));
+    }
+    let guarded = match guard(&workspace.join(path)) {
+        Ok(guarded) => guarded,
+        Err(ReviewError::OutsideWorkspace(_)) => return Err(fail(&written, CAUSE_OUTSIDE)),
+        Err(_) => return Err(fail(&written, CAUSE_UNREADABLE)),
+    };
+    let relative = guarded
+        .strip_prefix(workspace)
+        .map_err(|_| fail(&written, CAUSE_OUTSIDE))?;
+    let shown = relative
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| fail(&written, CAUSE_UNREADABLE))?
+        .join("/");
+    match std::fs::metadata(&guarded) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(fail(&shown, CAUSE_NOT_REGULAR)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(fail(&shown, CAUSE_MISSING))
+        }
+        Err(_) => return Err(fail(&shown, CAUSE_UNREADABLE)),
+    }
+    if super::source::is_never_reviewed(&shown) {
+        return Err(fail(&shown, CAUSE_NEVER_SENT));
+    }
+    match is_ignored(&shown) {
+        Ok(false) => Ok((guarded, shown)),
+        Ok(true) => Err(fail(&shown, CAUSE_IGNORED)),
+        Err(_) => Err(fail(&shown, CAUSE_UNREADABLE)),
+    }
 }
 
 #[cfg(test)]
