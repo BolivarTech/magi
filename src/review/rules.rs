@@ -148,7 +148,7 @@ pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, R
     let text = read_text(
         path,
         MAX_CONTEXT_FILE_BYTES,
-        "is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)",
+        &format!("is larger than the {MAX_CONTEXT_FILE_BYTES}-byte limit (MAX_CONTEXT_FILE_BYTES)"),
     )
     .map_err(fail)?;
     if text.trim().is_empty() {
@@ -212,7 +212,7 @@ pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, Rev
     let text = read_text(
         path,
         MAX_SUPPRESSION_FILE_BYTES,
-        "is larger than the 65536-byte limit",
+        &format!("is larger than the {MAX_SUPPRESSION_FILE_BYTES}-byte limit"),
     )
     .map_err(fail)?;
     let table = toml::from_str::<toml::Table>(&text).map_err(|e| {
@@ -238,7 +238,7 @@ pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, Rev
     };
     if items.len() > MAX_SUPPRESSION_ENTRIES {
         return Err(fail(format!(
-            "more than 100 entries (MAX_SUPPRESSION_ENTRIES): entry {}",
+            "more than {MAX_SUPPRESSION_ENTRIES} entries (MAX_SUPPRESSION_ENTRIES): entry {}",
             MAX_SUPPRESSION_ENTRIES.saturating_add(1)
         )));
     }
@@ -334,7 +334,9 @@ fn parse_entry(entry: &toml::Table) -> Result<Suppression, String> {
         entry,
         "title",
         title_pattern,
-        "key `title` must be a non-empty pattern of at most 256 characters",
+        &format!(
+            "key `title` must be a non-empty pattern of at most {MAX_TITLE_PATTERN_CHARS} characters"
+        ),
     )?;
     if line.is_none() && lines.is_none() && category.is_none() && title.is_none() {
         return Err("too broad: declare `line`, `lines`, `category` or `title`".into());
