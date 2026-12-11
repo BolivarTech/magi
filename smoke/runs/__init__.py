@@ -26,6 +26,7 @@ The module is a package split by responsibility, and this facade is still the
 only door. :mod:`smoke.runs.workspace` holds links, copies without links, tree
 removal and git; :mod:`smoke.runs.capture` the bounded log reads;
 :mod:`smoke.runs.loopback` the loopback servers and the recording relay;
+:mod:`smoke.runs.scripted` the loopback backend that answers from a script;
 :mod:`smoke.runs.config_surgery` the ``magi.toml`` rewrites; and
 :mod:`smoke.runs.core` the run definitions, the executor and the module state.
 A scenario imports ``smoke.runs`` and nothing below it (``test_dependency_rule``
@@ -48,7 +49,7 @@ import time  # noqa: F401 - re-exported as runs.time
 from smoke.config import PLACEHOLDER_ENTRIES, ROTATION_MARKER  # noqa: F401
 from smoke.payload import PayloadBuilder  # noqa: F401
 from smoke.product import ProductOutput  # noqa: F401
-from smoke.runs import capture, config_surgery, core, loopback, workspace
+from smoke.runs import capture, config_surgery, core, loopback, scripted, workspace
 from smoke.runs.workspace import (CHANGED_AFTER_LISTING, Commit, GIT_ENV_PREFIX, GIT_TIMEOUT_S, GIT_VISIBLE_QUERY,
                                   HARD_LINKED, HARNESS_GIT_CONFIG, JUNCTION_REPARSE_TAG, LINK_NOT_FOLLOWED,
                                   LOG_DIR_PARTS, MAX_COPIED_MAGI_ENTRIES, MAX_REVIEW_LOG_ENTRIES, NOT_A_REGULAR_FILE,
@@ -70,6 +71,9 @@ from smoke.runs.loopback import (BACKEND_USER, BoundedThreadsMixIn, CREDENTIAL_P
                                  RequestLog, TRIO_PATH_SUFFIXES, UNPARSED_REQUEST, USER_PLACEHOLDER, embedding_bodies,
                                  error_backend, gate_bodies, model_counter, recording_relay, relayed_headers,
                                  requests_past_the_probe, trio_bodies)
+from smoke.runs.scripted import (GateModel, MageReply, SCRIPTED_GATE_FAIL, SCRIPTED_GATE_KEEP, SCRIPTED_GATE_LEAN,
+                                 SCRIPTED_VERDICTS, SCRIPTED_WINDOW_TOKENS, SEATS, SEAT_MARKER, Script,
+                                 ScriptedBackend, ScriptedRequest, ToolCall, model_calls)
 from smoke.runs.config_surgery import (RESTORE_RETRY_DELAY_S, changes_besides_endpoints, embedder_pointed_away,
                                        endpoints_off_the_counter, point_config_at, point_embedding_at,
                                        relay_staging_problems, relay_upstream)
@@ -122,7 +126,9 @@ __all__ = [
     "ROTATION_SENTINEL", "RelayUnavailable", "RequestBodies", "RequestLog", "RunDefinition", "RunExecutor",
     "RunResult", "SYSTEM_CAP_DEFAULT_BYTES", "TOY_KEY_PREFIX", "TRIMMED_TRAILING", "TRIO_PATH_SUFFIXES",
     "TRIO_RUNS_MEASURED_S", "UNMEASURED_WINDOW_TOKENS", "UNPARSED_REQUEST", "USER_PLACEHOLDER", "VAULT_TIMEOUT_S",
-    "WORKSPACE_TOKEN", "archive_root", "attempt", "changes_besides_endpoints", "commit_files", "configure",
+    "WORKSPACE_TOKEN", "GateModel", "MageReply", "SCRIPTED_GATE_FAIL", "SCRIPTED_GATE_KEEP", "SCRIPTED_GATE_LEAN",
+    "SCRIPTED_VERDICTS", "SCRIPTED_WINDOW_TOKENS", "SEATS", "SEAT_MARKER", "Script", "ScriptedBackend",
+    "ScriptedRequest", "ToolCall", "model_calls", "archive_root", "attempt", "changes_besides_endpoints", "commit_files", "configure",
     "embedder_pointed_away", "embedding_bodies", "endpoints_off_the_counter", "error_backend", "gate_bodies",
     "git_command", "git_env", "invoke", "measured_allowance", "model_counter", "needed_runs", "passphrase",
     "payload_floor", "payload_target", "point_config_at", "point_embedding_at", "protected_candidates",
@@ -134,7 +140,7 @@ __all__ = [
 
 #: Where a private name is read from, lowest layer first: a higher submodule imports a lower
 #: one's name, so the first hit is the module that defines it.
-_HOMES = (workspace, capture, loopback, config_surgery, core)
+_HOMES = (workspace, capture, loopback, scripted, config_surgery, core)
 
 
 def __getattr__(name: str):
