@@ -3041,12 +3041,36 @@ mod tests {
             // Both refusal causes, verbatim (error strings, never humanized).
             "is a path the review never sends",
             "is excluded by .gitignore",
+            "has more than one hard link",
         ] {
             assert!(
                 doc.contains(needle),
                 "docs/code-review.md does not document `{needle}`"
             );
         }
+    }
+
+    #[test]
+    fn the_documented_suppression_example_loads_through_the_real_loader() {
+        let doc =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/code-review.md"))
+                .expect("docs/code-review.md must be readable")
+                .replace('\r', "");
+        let section = doc
+            .split("### Round context and suppressions")
+            .nth(1)
+            .expect("the section must exist");
+        let example = section
+            .split("```toml\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("the section must carry a fenced toml example");
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = dir.path().join("suppressions.toml");
+        std::fs::write(&path, example).expect("write");
+        let set = magi_rs::review::rules::load_suppressions(&path, "suppressions.toml")
+            .expect("the documented example must load");
+        assert_eq!(set.entries().len(), 1);
     }
 
     #[test]
