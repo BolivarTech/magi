@@ -2487,6 +2487,10 @@ async fn run(secrets: ConsumedSecrets) -> anyhow::Result<ExitCode> {
             decision_build_error: tui_build_error,
             magi_own_key: section_keys.post_login_own_key().map(str::to_string),
             code_review: tui_code_review,
+            code_review_rules: crate::tools::code_review::ReviewRulesConfig::new(
+                workspace_root.clone(),
+                magi_config.effective_code_review(),
+            ),
         },
         // The chat loop's SELF-ROUTED consults (REQ-A20/A07d) — a different surface from the
         // explicit `/consult` above, which is what `TuiMagiRuntimeConfig` serves.
@@ -5259,6 +5263,18 @@ async fn run_code_review_subcommand(
         emit_review_error(&e);
         return review_error_exit(&e);
     }
+    // REQ-C11: the rules files (CLI > toml > absent) are refused before the probe spends.
+    let rules = crate::tools::code_review::ReviewRulesConfig::new(
+        workdir.clone(),
+        magi_config.effective_code_review(),
+    );
+    let options = match rules.resolve(args.context.as_deref(), args.suppress.as_deref()) {
+        Ok(options) => options,
+        Err(e) => {
+            emit_review_error(&e);
+            return review_error_exit(&e);
+        }
+    };
 
     let env_overrides = MagiEnvModelOverrides::from_env();
     let mut trio_notices: Vec<Notice> = Vec::new();
@@ -5335,7 +5351,7 @@ async fn run_code_review_subcommand(
     // default signal handler. `--timeout` is the review's total (RV06), which delivers what
     // finished instead of cancelling.
     let cancel = tokio_util::sync::CancellationToken::new();
-    let plan = match runner.plan(&input, magi_rs::review::rules::ReviewOptions::default()) {
+    let plan = match runner.plan(&input, options) {
         Ok(plan) => plan,
         Err(e) => {
             emit_review_error(&e);

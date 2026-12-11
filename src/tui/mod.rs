@@ -1445,12 +1445,25 @@ fn runner_for_command(
     }
 }
 
-/// The runner a command runs on and its plan with the resolved options (stub).
-#[cfg(test)]
+/// The runner a command runs on ([`runner_for_command`]) and its plan with the options the
+/// command's flags and the session's `[code_review]` resolve to; nothing is planned when they
+/// fail (REQ-C09, C11: refused before spending).
+///
+/// # Arguments
+/// * `cmd` - The parsed `/code-review` command.
+/// * `runner` - The session's review runner.
+/// * `rules` - The session's rules configuration (workspace and `[code_review]`).
+///
+/// # Returns
+/// The runner the review runs on and its plan.
+///
+/// # Errors
+/// A rules-file error of [`crate::tools::code_review::ReviewRulesConfig::resolve`], the
+/// stateless runner's build error, or the plan's error.
 fn plan_tui_code_review(
-    _cmd: &TuiCodeReviewCommand,
-    _runner: Arc<dyn crate::tools::code_review::CodeReviewRunner>,
-    _rules: &crate::tools::code_review::ReviewRulesConfig,
+    cmd: &TuiCodeReviewCommand,
+    runner: Arc<dyn crate::tools::code_review::CodeReviewRunner>,
+    rules: &crate::tools::code_review::ReviewRulesConfig,
 ) -> Result<
     (
         Arc<dyn crate::tools::code_review::CodeReviewRunner>,
@@ -1458,7 +1471,10 @@ fn plan_tui_code_review(
     ),
     magi_rs::review::error::ReviewError,
 > {
-    todo!()
+    let options = rules.resolve(cmd.context.as_deref(), cmd.suppress.as_deref())?;
+    let runner = runner_for_command(cmd, runner)?;
+    let plan = runner.plan(&cmd.input, options)?;
+    Ok((runner, plan))
 }
 
 #[cfg(test)]
@@ -1532,11 +1548,12 @@ const TUI_HELP_NOTE: &str = "In the TUI, -w/--workdir is refused (/code-review r
      session's workspace), and the output, log and tier flags parse but are not applied: the \
      report goes to the transcript.";
 /// The clap ids of the `magi code-review` arguments the TUI applies: the review input
-/// ([`crate::review_input_of`]), the total and `--no-memory` ([`runner_for_command`]). Every
+/// ([`crate::review_input_of`]), the total, `--no-memory` ([`runner_for_command`]) and the
+/// rules files `--context`/`--suppress` ([`plan_tui_code_review`]). Every
 /// other argument but `-w` parses and is named as not applied ([`tui_inert_flags`]).
 // MAGI FIX (MS3 §6 loop6): `--no-memory` was parsed and named as not applied; the other
 // surfaces apply it.
-const TUI_APPLIED_ARGS: [&str; 9] = [
+const TUI_APPLIED_ARGS: [&str; 11] = [
     "path",
     "commit",
     "from",
@@ -1546,6 +1563,8 @@ const TUI_APPLIED_ARGS: [&str; 9] = [
     "uncommitted",
     "timeout",
     "no_memory",
+    "context",
+    "suppress",
 ];
 
 /// The arguments of `command` the TUI parses but does not apply, as `(clap id, spelling)` in
@@ -1644,8 +1663,8 @@ pub(crate) fn parse_tui_code_review(
         timeout: args.timeout,
         ignored_flags,
         no_memory: args.no_memory,
-        context: None,
-        suppress: None,
+        context: args.context,
+        suppress: args.suppress,
     })
 }
 
@@ -2443,6 +2462,8 @@ pub struct App {
     pub stream_raw: String,
     /// The review runner of this session, if one could be built.
     pub code_review_runner: Option<std::sync::Arc<dyn crate::tools::code_review::CodeReviewRunner>>,
+    /// What `/code-review` resolves its rules files against; set together with the runner.
+    pub code_review_rules: Option<crate::tools::code_review::ReviewRulesConfig>,
     /// Why there is no review runner, redacted, when its build said.
     pub code_review_unavailable: Option<String>,
     /// A `/code-review` waiting for `y` (run) or `c`/`Esc` (cancel).
@@ -2506,6 +2527,7 @@ impl App {
             status_row: StatusRow::new(),
             stream_raw: String::new(),
             code_review_runner: None,
+            code_review_rules: None,
             code_review_unavailable: None,
             pending_code_review: None,
         }
@@ -3026,6 +3048,8 @@ pub struct TuiMagiRuntimeConfig {
     pub magi_own_key: Option<String>,
     /// The session's review runner for `/code-review`, or why it could not be built (redacted).
     pub code_review: Result<Arc<dyn crate::tools::code_review::CodeReviewRunner>, String>,
+    /// The workspace and `[code_review]` section `/code-review` resolves its rules files against.
+    pub(crate) code_review_rules: crate::tools::code_review::ReviewRulesConfig,
 }
 
 /// The MAGI `consult` tool's wiring for the TUI's whole run: whether a live
@@ -3287,6 +3311,7 @@ pub async fn run_tui_ext(
         decision_build_error,
         magi_own_key,
         code_review,
+        code_review_rules,
     } = magi_runtime;
 
     let original_hook = std::panic::take_hook();
@@ -3803,7 +3828,10 @@ pub async fn run_tui_ext(
     let mut app = App::new(event_tx, response_rx, approval_rx);
     app.status_row = status_row;
     match code_review {
-        Ok(runner) => app.code_review_runner = Some(runner),
+        Ok(runner) => {
+            app.code_review_runner = Some(runner);
+            app.code_review_rules = Some(code_review_rules);
+        }
         Err(reason) => app.code_review_unavailable = Some(reason),
     }
     let res = run_app(&mut terminal, app).await;
@@ -4583,17 +4611,13 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Re
                                     match parse_tui_code_review(trimmed) {
                                         Ok(cmd) => {
                                             app.push_message(format!("User: {trimmed}"));
-                                            match app.code_review_runner.clone() {
-                                                Some(runner) => {
-                                                    match runner_for_command(&cmd, runner).and_then(
-                                                        |r| {
-                                                            r.plan(
-                                                                &cmd.input,
-                                                                magi_rs::review::rules::ReviewOptions::default(),
-                                                            )
-                                                            .map(|p| (r, p))
-                                                        },
-                                                    ) {
+                                            match (
+                                                app.code_review_runner.clone(),
+                                                app.code_review_rules.clone(),
+                                            ) {
+                                                (Some(runner), Some(rules)) => {
+                                                    match plan_tui_code_review(&cmd, runner, &rules)
+                                                    {
                                                         Ok((runner, plan)) => app
                                                             .begin_code_review_confirmation(
                                                                 cmd, runner, plan,
@@ -4606,7 +4630,7 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Re
                                                         ),
                                                     }
                                                 }
-                                                None => {
+                                                _ => {
                                                     let text = code_review_unavailable_message(
                                                         app.code_review_unavailable.as_deref(),
                                                     );

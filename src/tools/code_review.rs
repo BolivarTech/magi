@@ -42,8 +42,8 @@ use magi_rs::review::report::{
     distinct_key, failed_batch_lines, render_batch_reports, render_text, summary_json,
 };
 use magi_rs::review::rules::{
-    context_bytes, fixed_block, load_context, load_suppressions, suppressions_bytes, ReviewContext,
-    ReviewOptions, SuppressionSet,
+    context_bytes, fixed_block, load_context, load_suppressions, resolve_review_options,
+    suppressions_bytes, ReviewContext, ReviewOptions, SuppressionSet,
 };
 use magi_rs::review::secrets::{
     is_hidden_format_char, mask_secrets, mask_secrets_in_views, views_hold_key_block,
@@ -997,7 +997,6 @@ pub(crate) fn check_review_input(workspace: &Path, input: &ReviewInput) -> Resul
 
 /// What a surface resolves a review's rules files against: the workspace root and its
 /// `[code_review]` section (REQ-C09, C11). One per session (TUI, tool) or run (subcommand).
-#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct ReviewRulesConfig {
     /// The workspace root.
@@ -1006,9 +1005,12 @@ pub(crate) struct ReviewRulesConfig {
     section: magi_rs::review::config::CodeReviewSection,
 }
 
-#[cfg(test)]
 impl ReviewRulesConfig {
     /// A rules configuration over `workspace` and `section`.
+    ///
+    /// # Arguments
+    /// * `workspace` - The workspace root the review runs in.
+    /// * `section` - The effective `[code_review]` section (`context_file`, `suppress_file`).
     pub(crate) fn new(
         workspace: PathBuf,
         section: magi_rs::review::config::CodeReviewSection,
@@ -1016,14 +1018,47 @@ impl ReviewRulesConfig {
         Self { workspace, section }
     }
 
-    /// Resolves the rules files of one review (stub).
+    /// [`resolve_review_options`] through the workspace's `PathGuard` (`review_path_guard`),
+    /// its workspace argument the guard's canonical root. Its `is_ignored` is the review's own
+    /// named-file rule: `ignored_paths(&ReviewInput::File(shown), shown, workspace,
+    /// &ScrubbedGit::new(workspace))` contains `shown` (REQ-C11 [U-CP2-2]); outside a work tree
+    /// that set is empty, as for a review. An `Err` of `ignored_paths` is the predicate's `Err`
+    /// (fail closed, the resolver's `cannot be read`), never an empty set. The subcommand, the
+    /// TUI and the tool all resolve here, so the rule holds on the three surfaces.
+    ///
+    /// # Arguments
+    /// * `context` - The `--context` path, if given (replaces `context_file`).
+    /// * `suppress` - The `--suppress` path, if given (replaces `suppress_file`).
+    ///
+    /// # Returns
+    /// The options the review plans with; the default when nothing is declared.
+    ///
+    /// # Errors
+    /// As `resolve_review_options`; [`ReviewError::Io`] when the workspace cannot be guarded.
+    ///
+    /// Complexity: O(size of the two files) plus at most two `git ls-files` calls.
     pub(crate) fn resolve(
         &self,
-        _context: Option<&Path>,
-        _suppress: Option<&Path>,
+        context: Option<&Path>,
+        suppress: Option<&Path>,
     ) -> Result<ReviewOptions, ReviewError> {
-        let _ = (&self.workspace, &self.section);
-        todo!()
+        let guard = PathGuard::new(self.workspace.clone())
+            .map_err(|e| ReviewError::Io(egress_text(&e.to_string())))?;
+        let root = guard.workspace_root().to_path_buf();
+        let git = ScrubbedGit::new(root.clone());
+        let guarded = |p: &Path| review_path_guard(&guard, p);
+        let is_ignored = |shown: &str| -> Result<bool, ReviewError> {
+            ignored_paths(&ReviewInput::File(PathBuf::from(shown)), shown, &root, &git)
+                .map(|ignored| ignored.contains(shown))
+        };
+        resolve_review_options(
+            context,
+            suppress,
+            &self.section,
+            &root,
+            &guarded,
+            &is_ignored,
+        )
     }
 }
 
