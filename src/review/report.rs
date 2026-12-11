@@ -276,7 +276,8 @@ pub struct BatchMetrics {
 /// magi-core's report over the consolidated outputs, its `Key Findings` limited to the findings
 /// the gate did not filter and at their severity after the agreement weight; then the review's
 /// own sections: batches and their failures, the gate's counts (and, once, what stopped it),
-/// the models skipped after an HTTP 400, the findings of the main list with their gate verdict
+/// the models skipped after an HTTP 400, the models dropped after repeated server failures, the
+/// findings of the main list with their gate verdict
 /// (every cause and the HTTP status of a 413/422 that ended its chain, the deciding model, its
 /// lean and confidence, the models it skipped), the filtered ones listed apart, the
 /// discarded and symbol-unverified findings, the skipped files and the other declarations of
@@ -358,6 +359,15 @@ fn write_review_section(out: &mut String, s: &ReviewSummary, unshown: usize) -> 
     let skips = rejected_skips(s);
     if !skips.is_empty() {
         writeln!(out, "rejected skips: {}", counts(&skips))?;
+    }
+    for dropped in &s.gate_dropped {
+        writeln!(
+            out,
+            "gate dropped: {} ({} server failures: {})",
+            escape_controls(&dropped.model),
+            dropped.causes.len(),
+            dropped.causes.join(", ")
+        )?;
     }
     writeln!(out, "gate questions: {}", s.gate_questions)?;
     // MAGI FIX (S6 loop 12, C2-m4 / C2-b2): truncated, never rounded: `{:.0}` printed 299 of

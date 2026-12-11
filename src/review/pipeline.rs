@@ -1089,6 +1089,7 @@ pub async fn run_review(
     summary.per_model = deps.gate.per_model().clone();
     summary.gate_questions = deps.gate.questions();
     summary.gate_stopped = deps.gate.stopped().map(str::to_string);
+    summary.gate_dropped = deps.gate.dropped().to_vec();
 
     // The verdicts pair with the findings by position: `apply_agreement` takes a slice, so it
     // cannot add or remove a finding, and it changes fields in place without reordering
