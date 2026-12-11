@@ -9,8 +9,9 @@
 //! entry in the run log. A `filtered` finding is listed apart and never deleted, and a finding
 //! the trio reported as `critical` is never filtered.
 //!
-//! The memory of a model that answered HTTP 400 lives in [`Gate`], one per review: the next
-//! review asks that model again.
+//! The memory of a model that answered HTTP 400, and of one that failed on the server
+//! [`SERVER_FAILURE_LIMIT`] times in a row (HTTP 5xx, transport, a call's own timeout), lives in
+//! [`Gate`], one per review: the next review asks that model again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -513,8 +514,93 @@ pub struct DroppedModel {
 }
 
 /// Whether an attempt that ended in `cause` is a server failure (REQ-G01): the one definition.
-pub fn is_server_failure(_cause: Cause, _cut_by_clock: bool) -> bool {
-    false
+///
+/// An HTTP 5xx, a transport failure (connection refused, DNS, TLS) and a timeout of the call
+/// itself are; a timeout the review clock set (`cut_by_clock`) is not, nor is any answer of the
+/// endpoint (4xx, 3xx, an invalid response). The match is exhaustive over [`Cause`] with no
+/// wildcard: a new cause does not compile until its row is decided here and in
+/// [`StreakEffect::of`]. A new variant of [`DecisionError`] is not caught by the compiler: whoever
+/// adds one decides its row in [`StreakEffect::of`], where leaving it as "neither" means a
+/// persistent failure of that kind never drops the model.
+///
+/// # Arguments
+/// * `cause` - the cause of the attempt's failure.
+/// * `cut_by_clock` - whether the review clock, not the call timeout, capped the call.
+///
+/// # Returns
+/// `true` when the failure counts toward [`SERVER_FAILURE_LIMIT`].
+fn is_server_failure(cause: Cause, cut_by_clock: bool) -> bool {
+    match cause {
+        Cause::Http5xx | Cause::Transport => true,
+        Cause::Timeout => !cut_by_clock,
+        Cause::Unauthorized
+        | Cause::Rejected
+        | Cause::BadRequest
+        | Cause::ModelNotFound
+        | Cause::AccountPolicy
+        | Cause::NotFound
+        | Cause::RateLimited
+        | Cause::Redirected
+        | Cause::InvalidResponse => false,
+    }
+}
+
+/// What one attempt does to its model's run of consecutive server failures (REQ-G01, G02, G05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreakEffect {
+    /// A server failure: its cause token joins the run.
+    Count(&'static str),
+    /// The model answered: its run starts again at zero.
+    Reset,
+    /// No evidence either way (429, 404, 3xx, a call the review clock cut, no trace).
+    Neither,
+}
+
+impl StreakEffect {
+    /// The effect of one attempt's `result` on the model it was pinned to.
+    ///
+    /// Classifies in two dimensions. First the variant of [`DecisionError`]: `Rejected` (400,
+    /// 413, 422) and `Unauthorized` (401, 403) reset even without a trace, since the endpoint
+    /// answered. Then the last cause the trace recorded, matched exhaustively over [`Cause`] with
+    /// no wildcard. An error with no trace is "neither". Whoever adds a variant to
+    /// [`DecisionError`] decides its row here (the compiler does not force it): left as
+    /// "neither", a persistent failure of that kind never drops the model.
+    ///
+    /// # Arguments
+    /// * `result` - what the client returned for the attempt.
+    /// * `cut_by_clock` - whether the review clock capped the call (see [`call_cap`]).
+    ///
+    /// # Returns
+    /// The effect to apply with [`Gate::note_attempt`].
+    fn of(result: &Result<Decision, DecisionError>, cut_by_clock: bool) -> Self {
+        let error = match result {
+            Ok(_) => return Self::Reset,
+            Err(DecisionError::Rejected { .. } | DecisionError::Unauthorized { .. }) => {
+                return Self::Reset
+            }
+            Err(error) => error,
+        };
+        let Some(cause) = last_cause(error) else {
+            return Self::Neither;
+        };
+        match cause {
+            Cause::Http5xx | Cause::Transport | Cause::Timeout => {
+                if is_server_failure(cause, cut_by_clock) {
+                    Self::Count(cause.as_str())
+                } else {
+                    Self::Neither
+                }
+            }
+            Cause::Unauthorized | Cause::Rejected | Cause::BadRequest | Cause::InvalidResponse => {
+                Self::Reset
+            }
+            Cause::ModelNotFound
+            | Cause::AccountPolicy
+            | Cause::NotFound
+            | Cause::RateLimited
+            | Cause::Redirected => Self::Neither,
+        }
+    }
 }
 
 /// Records `model` as skipped by a 400 once, in chain order. O(m) for m models.
@@ -608,7 +694,10 @@ impl Outcome {
 /// Build one per review: it remembers, for the rest of that review, the models that answered
 /// HTTP 400, the `:cloud` models that refused the credentials (HTTP 401 or 403) while a later
 /// model was still eligible, and the cause that stopped it (`unauthorized`, or `timeout` when
-/// the review clock ran out). Neither kind of remembered model is asked again in that review. The thresholds are applied here, so the client must be built with no `min_confidence`
+/// the review clock ran out), and the models that failed on the server [`SERVER_FAILURE_LIMIT`]
+/// times in a row ([`Gate::dropped`]; any answer of the model resets its count, a 429, a 404, a
+/// redirect or a call the review clock cut neither counts nor resets). No remembered model is
+/// asked again in that review. The thresholds are applied here, so the client must be built with no `min_confidence`
 /// in its chain; a model without one decides with any confidence, as in `[decision]`.
 ///
 /// That rule is not prose only: the one production client, `gate_client` in
@@ -656,6 +745,9 @@ pub struct Gate<'a> {
     /// `scan_memo_any_order`, only slower).
     // MAGI FIX (MS3 §6 loop12): it kept a copy of the file and compared it whole (R6b Balthasar).
     last_scan: Option<([u8; 32], KeyBlockScan)>,
+    /// Each model's current run of consecutive server failures, as cause tokens, oldest first.
+    /// A model is absent while its run is empty. At most one entry per chain model (<= 4).
+    streaks: BTreeMap<String, Vec<&'static str>>,
     /// Models dropped for server failures in this review, in the order they were dropped.
     dropped: Vec<DroppedModel>,
     /// Whole-code scans done (tests count them: `scan_memo_is_keyed_by_digest`).
@@ -691,6 +783,7 @@ impl<'a> Gate<'a> {
             per_model: BTreeMap::new(),
             questions: 0,
             last_scan: None,
+            streaks: BTreeMap::new(),
             dropped: Vec::new(),
             #[cfg(test)]
             scans: 0,
@@ -698,8 +791,56 @@ impl<'a> Gate<'a> {
     }
 
     /// The models dropped in this review, in the order they were dropped.
+    ///
+    /// A model is dropped after [`SERVER_FAILURE_LIMIT`] consecutive server failures
+    /// (REQ-G01) and is not asked again by this gate; the next review's gate asks it again.
+    ///
+    /// # Returns
+    /// One [`DroppedModel`] per dropped model, with the causes that dropped it.
     pub fn dropped(&self) -> &[DroppedModel] {
         &self.dropped
+    }
+
+    /// Whether `model` was dropped for server failures in this review. O(d), d <= chain length.
+    fn is_dropped(&self, model: &str) -> bool {
+        self.dropped.iter().any(|d| d.model == model)
+    }
+
+    /// Applies one attempt's `effect` to `model`'s run of server failures: the one place that
+    /// applies the effect table. At [`SERVER_FAILURE_LIMIT`] the model is dropped for the rest of
+    /// the review, with one WARN entry. O(log m) per attempt for m <= 4 chain models; a counted
+    /// failure allocates the model's key once per run.
+    ///
+    /// # Arguments
+    /// * `model` - the model the attempt was pinned to.
+    /// * `effect` - what the attempt does to the run ([`StreakEffect::of`]).
+    fn note_attempt(&mut self, model: &str, effect: StreakEffect) {
+        let cause = match effect {
+            StreakEffect::Neither => return,
+            StreakEffect::Reset => {
+                self.streaks.remove(model);
+                return;
+            }
+            StreakEffect::Count(cause) => cause,
+        };
+        let run = self.streaks.entry(model.to_owned()).or_default();
+        run.push(cause);
+        if run.len() < SERVER_FAILURE_LIMIT {
+            return;
+        }
+        let causes = self.streaks.remove(model).unwrap_or_default();
+        let joined = causes.join(", ");
+        tracing::event!(
+            target: GATE_LOG_TARGET,
+            tracing::Level::WARN,
+            model = model,
+            causes = joined.as_str(),
+            "a gate model failed on the server repeatedly; it is not asked again in this review"
+        );
+        self.dropped.push(DroppedModel {
+            model: model.to_owned(),
+            causes,
+        });
     }
 
     /// The [`KeyBlockScan`] of `code`, from [`Self::last_scan`] when `code` is the code scanned
@@ -750,7 +891,9 @@ impl<'a> Gate<'a> {
     /// (a `critical` stays `low_confidence` instead), a confident `real_defect` keeps it, an
     /// answer under the threshold passes to the next model, a 400 rotates and is remembered, a
     /// 413/422 ends the chain, a 401/403 stops the gate, and a call cut by the review clock stops
-    /// it as `timeout`. A merged finding is `filtered` only when every pair was asked and judged a
+    /// it as `timeout`. A 5xx, transport failure or call timeout rotates too, and the
+    /// [`SERVER_FAILURE_LIMIT`]th in a row on one model drops it for the rest of the review: the
+    /// walk passes it by, as one that refused the credentials. A merged finding is `filtered` only when every pair was asked and judged a
     /// false positive; with pairs past the cap unasked it is `low_confidence` (`not every claim
     /// judged`). A walk that ends early (a pair kept, under every threshold, a critical, a stop)
     /// leaves the later pairs unasked: once the chain was asked about the finding, any unasked
@@ -1064,7 +1207,7 @@ impl<'a> Gate<'a> {
                 note_skip(skipped, &spec.model);
                 continue;
             }
-            if self.refused.contains(&spec.model) {
+            if self.refused.contains(&spec.model) || self.is_dropped(&spec.model) {
                 continue;
             }
             let left = match deadline {
@@ -1093,7 +1236,11 @@ impl<'a> Gate<'a> {
             };
             let request = request.with_model(spec.model.clone()).with_timeout(cap);
             called = true;
-            match self.client.decide(&request).await {
+            let result = self.client.decide(&request).await;
+            // U1: every attempt updates the model's run of server failures before its outcome is
+            // read; a call the review clock cut is "neither", so the stop below never counts.
+            self.note_attempt(&spec.model, StreakEffect::of(&result, cut_by_clock));
+            match result {
                 Ok(decision) => {
                     all_transport = false;
                     let Some((choice, confidence)) = gate_answer(&decision) else {
@@ -1148,6 +1295,9 @@ impl<'a> Gate<'a> {
                     // client ends a 404 or a 5xx as `ModelUnavailable`, which the last arm rotates
                     // past without the 400 memory. Pinned end to end over the production client by
                     // `a_404_or_5xx_head_rotates_to_the_fallback_and_is_never_remembered_as_a_400`.
+                    // U1 (v0.28.0): a 5xx still rotates without the 400 memory, but
+                    // SERVER_FAILURE_LIMIT consecutive server failures drop the model for the
+                    // review (`Gate::dropped`).
                     return Outcome {
                         status: Some(status),
                         ..Outcome::unfiltered(CAUSE_CHAIN_EXHAUSTED)
