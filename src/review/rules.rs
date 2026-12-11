@@ -15,10 +15,11 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use magi_core::schema::{AgentName, Category, Verdict};
 
+use super::config::CodeReviewSection;
 use super::consolidate::{rank, ConsolidatedFinding};
 use super::error::ReviewError;
 use super::input::ReviewFile;
@@ -885,6 +886,32 @@ pub(crate) fn rules_files_uncommitted(
         })
         .map(str::to_string)
         .collect()
+}
+
+/// The `--context` option's name, as a rules-file error names it. Public: the agent tool
+/// (binary crate) renames it to its own field.
+pub const CONTEXT_OPTION: &str = "--context";
+
+pub const CONTEXT_FILE_KEY: &str = "context_file";
+pub const SUPPRESS_FILE_KEY: &str = "suppress_file";
+pub const SUPPRESS_OPTION: &str = "--suppress";
+pub const CAUSE_BLANK: &str = "names no file";
+pub const CAUSE_OUTSIDE: &str = "is outside the workspace";
+pub const CAUSE_MISSING: &str = "does not exist";
+pub const CAUSE_NOT_REGULAR: &str = "is not a regular file";
+pub const CAUSE_NEVER_SENT: &str = "is a path the review never sends";
+pub const CAUSE_IGNORED: &str = "is excluded by .gitignore";
+
+/// The round context and the suppressions one review runs with (REQ-C11). Red stub.
+pub fn resolve_review_options(
+    _cli_context: Option<&Path>,
+    _cli_suppress: Option<&Path>,
+    _section: &CodeReviewSection,
+    _workspace: &Path,
+    _guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
+    _is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
+) -> Result<ReviewOptions, ReviewError> {
+    Ok(ReviewOptions::default())
 }
 
 #[cfg(test)]
@@ -1821,5 +1848,360 @@ mod tests {
         );
         assert!(rules_files_in(&o, &[file("src/a.rs")]).is_empty());
         assert!(rules_files_in(&ReviewOptions::default(), &[file("docs/ctx.md")]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+    use crate::review::config::CodeReviewSection;
+    use std::path::{Component, Path, PathBuf};
+
+    const SUPPRESSIONS: &str =
+        "[[suppress]]\nfile = \"src/a.rs\"\nline = 1\nreason = \"ratified in round 12\"\n";
+    const CLI_SUPPRESSIONS: &str =
+        "[[suppress]]\nfile = \"src/b.rs\"\ntitle = \"B*\"\nreason = \"accepted\"\n";
+
+    fn section(context: Option<&str>, suppress: Option<&str>) -> CodeReviewSection {
+        let mut s: CodeReviewSection =
+            toml::from_str("model = \"clef:cloud\"\nmin_confidence = 0.40\n").expect("section");
+        s.context_file = context.map(str::to_string);
+        s.suppress_file = suppress.map(str::to_string);
+        s
+    }
+
+    /// `<tmp>/ws` (canonical) with an empty `docs/`, beside a valid `<tmp>/outside.toml`.
+    fn workspace() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let base = dunce::canonicalize(tmp.path()).expect("canonical");
+        let ws = base.join("ws");
+        std::fs::create_dir_all(ws.join("docs")).expect("docs");
+        std::fs::write(base.join("outside.toml"), SUPPRESSIONS).expect("outside");
+        (tmp, ws)
+    }
+
+    fn write(ws: &Path, rel: &str, text: &str) {
+        std::fs::write(ws.join(rel), text).expect("write");
+    }
+
+    /// The binary's PathGuard reduced for these tests: the lexically normalized path when it
+    /// stays under `root`, else `OutsideWorkspace`.
+    fn guard_of(root: PathBuf) -> impl Fn(&Path) -> Result<PathBuf, ReviewError> + Sync {
+        move |p: &Path| {
+            let normal = p.components().fold(PathBuf::new(), |mut acc, c| {
+                match c {
+                    Component::ParentDir => {
+                        acc.pop();
+                    }
+                    other => acc.push(other),
+                }
+                acc
+            });
+            if normal.starts_with(&root) {
+                Ok(normal)
+            } else {
+                Err(ReviewError::OutsideWorkspace(p.display().to_string()))
+            }
+        }
+    }
+
+    /// [CP2-13-C4] The surfaces' named-file ignore query reduced for these tests: a shown path
+    /// is ignored when it is a whole line of `ws/.gitignore` (no file, nothing ignored).
+    fn gitignore_of(ws: PathBuf) -> impl Fn(&str) -> Result<bool, ReviewError> + Sync {
+        move |shown: &str| match std::fs::read_to_string(ws.join(".gitignore")) {
+            Ok(rules) => Ok(rules.lines().any(|line| line == shown)),
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn resolve(
+        ws: &Path,
+        cli: (Option<&str>, Option<&str>),
+        toml: (Option<&str>, Option<&str>),
+    ) -> Result<ReviewOptions, ReviewError> {
+        let guard = guard_of(ws.to_path_buf());
+        let ignored = gitignore_of(ws.to_path_buf());
+        resolve_review_options(
+            cli.0.map(Path::new),
+            cli.1.map(Path::new),
+            &section(toml.0, toml.1),
+            ws,
+            &guard,
+            &ignored,
+        )
+    }
+
+    fn key_and_cause(r: Result<ReviewOptions, ReviewError>) -> (&'static str, String) {
+        match r {
+            Err(ReviewError::RulesFile { key, cause, .. }) => (key, cause),
+            Err(other) => panic!("expected a rules-file error, got: {other}"),
+            Ok(_) => panic!("expected a rules-file error, got options"),
+        }
+    }
+
+    #[test]
+    fn with_neither_a_flag_nor_a_key_the_review_runs_without_rules() {
+        let (_tmp, ws) = workspace();
+        assert_eq!(
+            resolve(&ws, (None, None), (None, None)).expect("ok"),
+            ReviewOptions::default()
+        );
+    }
+
+    #[test]
+    fn without_a_flag_the_toml_suppress_file_applies() {
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/s.toml", SUPPRESSIONS);
+        let options = resolve(&ws, (None, None), (None, Some("docs/s.toml"))).expect("ok");
+        let set = options.suppressions.expect("the toml file was loaded");
+        assert_eq!(set.path(), "docs/s.toml");
+        assert_eq!(set.entries().len(), 1);
+        assert!(options.context.is_none());
+    }
+
+    #[test]
+    fn the_suppress_flag_replaces_the_toml_file_which_is_never_read() {
+        // C-S9: the toml names a broken file; only the flag's file is loaded, so it loads.
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/broken.toml", "this is not [ toml");
+        write(&ws, "docs/cli.toml", CLI_SUPPRESSIONS);
+        let options = resolve(
+            &ws,
+            (None, Some("docs/cli.toml")),
+            (None, Some("docs/broken.toml")),
+        )
+        .expect("ok");
+        assert_eq!(
+            options.suppressions.expect("loaded").path(),
+            "docs/cli.toml"
+        );
+    }
+
+    #[test]
+    fn the_context_flag_replaces_the_toml_context() {
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/toml.md", "TOML RULES\n");
+        write(&ws, "docs/cli.md", "CLI RULES\n");
+        let options = resolve(
+            &ws,
+            (Some("docs/cli.md"), None),
+            (Some("docs/toml.md"), None),
+        )
+        .expect("ok");
+        let context = options.context.expect("loaded");
+        assert_eq!(context.path(), "docs/cli.md");
+        assert!(context.text().contains("CLI RULES"), "{}", context.text());
+        assert!(!context.text().contains("TOML RULES"), "{}", context.text());
+    }
+
+    #[test]
+    fn a_missing_rules_file_is_a_load_error_naming_where_its_path_came_from() {
+        let (_tmp, ws) = workspace();
+        // [RD-12] alias: clippy `type_complexity` rejects the inline tuple type.
+        type Sides<'a> = (Option<&'a str>, Option<&'a str>);
+        let cases: [(Sides, Sides, &str); 4] = [
+            ((Some("docs/none.md"), None), (None, None), "--context"),
+            ((None, Some("docs/none.toml")), (None, None), "--suppress"),
+            ((None, None), (Some("docs/none.md"), None), "context_file"),
+            (
+                (None, None),
+                (None, Some("docs/none.toml")),
+                "suppress_file",
+            ),
+        ];
+        for (cli, toml, want) in cases {
+            assert_eq!(
+                key_and_cause(resolve(&ws, cli, toml)),
+                (want, CAUSE_MISSING.to_string()),
+                "{cli:?} {toml:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rules_path_outside_the_workspace_is_refused_before_it_is_read() {
+        // The file outside is valid: only the guard can refuse it.
+        let (_tmp, ws) = workspace();
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, Some("../outside.toml")), (None, None))),
+            ("--suppress", CAUSE_OUTSIDE.to_string())
+        );
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, None), (None, Some("../outside.toml")))),
+            ("suppress_file", CAUSE_OUTSIDE.to_string())
+        );
+    }
+
+    #[test]
+    fn a_directory_named_as_a_rules_file_is_not_a_regular_file() {
+        let (_tmp, ws) = workspace();
+        assert_eq!(
+            key_and_cause(resolve(&ws, (Some("docs"), None), (None, None))),
+            ("--context", CAUSE_NOT_REGULAR.to_string())
+        );
+    }
+
+    #[test]
+    fn a_blank_rules_path_is_a_load_error() {
+        let (_tmp, ws) = workspace();
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, None), (Some("  "), None))),
+            ("context_file", CAUSE_BLANK.to_string())
+        );
+    }
+
+    #[test]
+    fn a_loader_error_names_the_key_or_option_the_path_came_from() {
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/broken.toml", "this is not [ toml");
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, None), (None, Some("docs/broken.toml")))).0,
+            "suppress_file"
+        );
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, Some("docs/broken.toml")), (None, None))).0,
+            "--suppress"
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_inside_the_workspace_is_shown_relative_with_forward_slashes() {
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/s.toml", SUPPRESSIONS);
+        let absolute = ws.join("docs").join("s.toml");
+        let options = resolve(
+            &ws,
+            (None, Some(absolute.to_str().expect("utf-8"))),
+            (None, None),
+        )
+        .expect("ok");
+        assert_eq!(options.suppressions.expect("loaded").path(), "docs/s.toml");
+    }
+
+    #[test]
+    fn a_dot_slash_or_dot_dot_rules_path_is_shown_from_the_guarded_path_not_as_written() {
+        // [CP2-3-C6] REQ-C14/C17 compare and query the shown path: it must be the normal form.
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/s.toml", SUPPRESSIONS);
+        for written in ["./docs/s.toml", "docs/../docs/s.toml"] {
+            let options = resolve(&ws, (None, None), (None, Some(written))).expect("ok");
+            assert_eq!(
+                options.suppressions.expect("loaded").path(),
+                "docs/s.toml",
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_suppressions_file_is_carried_as_an_empty_set_not_as_no_file() {
+        // [CP2-3-C6] REQ-C05/C18: an empty file is a valid file in use; C3 re-checks it only
+        // because the options differ from the default.
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/s.toml", "");
+        let options = resolve(&ws, (None, None), (None, Some("docs/s.toml"))).expect("ok");
+        assert_ne!(options, ReviewOptions::default());
+        let set = options
+            .suppressions
+            .expect("an empty file is still the file in use");
+        assert_eq!((set.path(), set.entries().len()), ("docs/s.toml", 0));
+    }
+
+    #[test]
+    fn the_context_is_resolved_before_the_suppressions() {
+        let (_tmp, ws) = workspace();
+        let r = resolve(
+            &ws,
+            (None, None),
+            (Some("docs/none.md"), Some("docs/none.toml")),
+        );
+        assert_eq!(key_and_cause(r).0, "context_file");
+    }
+
+    #[test]
+    fn a_rules_path_the_review_never_sends_is_refused_naming_its_key() {
+        // [CP2-13-C4] C-S20 / REQ-C11 [U-CP2-2]: each file is valid for its loader, so only the
+        // never-sent rule (`is_never_reviewed`) can refuse it, whatever the key or option.
+        let (_tmp, ws) = workspace();
+        for dir in [".magi", ".git"] {
+            std::fs::create_dir_all(ws.join(dir)).expect("dir");
+        }
+        write(&ws, ".magi/notes.md", "ratified\n");
+        write(&ws, ".git/s.toml", SUPPRESSIONS);
+        write(&ws, ".magi-rs-memory.db-wal", "ratified\n");
+        type Sides<'a> = (Option<&'a str>, Option<&'a str>);
+        let cases: [(Sides, Sides, &str); 3] = [
+            ((Some(".magi/notes.md"), None), (None, None), "--context"),
+            ((None, None), (None, Some(".git/s.toml")), "suppress_file"),
+            (
+                (None, None),
+                (Some(".magi-rs-memory.db-wal"), None),
+                "context_file",
+            ), // [RD13-2] rustfmt layout
+        ];
+        for (cli, toml, want) in cases {
+            assert_eq!(
+                key_and_cause(resolve(&ws, cli, toml)),
+                (want, CAUSE_NEVER_SENT.to_string()),
+                "{cli:?} {toml:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rules_path_gitignore_excludes_is_refused_naming_its_key() {
+        // [CP2-13-C4] C-S20 / REQ-C11 [U-CP2-2]: valid files the ignore rule names; its own cause.
+        let (_tmp, ws) = workspace();
+        write(&ws, ".gitignore", "local.md\ndocs/local.toml\n");
+        write(&ws, "local.md", "ratified\n");
+        write(&ws, "docs/local.toml", SUPPRESSIONS);
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, None), (Some("local.md"), None))),
+            ("context_file", CAUSE_IGNORED.to_string())
+        );
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, Some("docs/local.toml")), (None, None))),
+            ("--suppress", CAUSE_IGNORED.to_string())
+        );
+    }
+
+    #[test]
+    fn the_ignore_check_asks_about_the_shown_path_and_its_failure_fails_closed() {
+        // [CP2-13-C4] The predicate gets the shown (normal) path, as the review's query needs it;
+        // an error of the predicate refuses the file under its key, it never loads it.
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/s.toml", SUPPRESSIONS);
+        let guard = guard_of(ws.clone());
+        let asked = std::sync::Mutex::new(Vec::<String>::new());
+        let recording = |shown: &str| -> Result<bool, ReviewError> {
+            asked.lock().expect("lock").push(shown.to_string());
+            Ok(false)
+        };
+        let options = resolve_review_options(
+            None,
+            Some(Path::new("./docs/s.toml")),
+            &section(None, None),
+            &ws,
+            &guard,
+            &recording,
+        )
+        .expect("ok");
+        assert!(
+            options.suppressions.is_some(),
+            "a file nothing ignores loads"
+        );
+        assert_eq!(*asked.lock().expect("lock"), ["docs/s.toml"]);
+        let failing = |_: &str| -> Result<bool, ReviewError> {
+            Err(ReviewError::Git("check-ignore failed".into()))
+        };
+        let r = resolve_review_options(
+            None,
+            Some(Path::new("docs/s.toml")),
+            &section(None, None),
+            &ws,
+            &guard,
+            &failing,
+        );
+        assert_eq!(key_and_cause(r).0, "--suppress");
     }
 }
