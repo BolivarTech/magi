@@ -2305,6 +2305,49 @@ mod tests {
         );
     }
 
+    /// A 401 on a `:cloud` model whose only later model was dropped for server failures has no
+    /// eligible model to go on with, so it stops the gate (green by design; red when the
+    /// "later eligible" check ignores dropped models).
+    #[tokio::test]
+    async fn a_cloud_401_with_only_a_dropped_model_after_it_stops_the_gate() {
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let cl = scripted(Arc::clone(&calls), |model, n| match (model, n) {
+            ("b", _) => server_error(model),
+            (_, 0..=2) => answer(model, "false_positive", 0.10), // a lean, so `b` is asked
+            _ => unauthorized(),
+        });
+        let mut chain = specs(&["x:cloud", "b"]);
+        if let Some(head) = chain.first_mut() {
+            head.min_confidence = Some(0.40);
+        }
+        let mut g = Gate::new(&cl, chain, 61_000);
+        judge_n(&mut g, 3).await;
+        assert_eq!(g.dropped().len(), 1, "`b` is dropped after three failures");
+        assert_eq!(g.stopped(), None);
+        judge_n(&mut g, 1).await;
+        assert_eq!(g.stopped(), Some(CAUSE_UNAUTHORIZED));
+    }
+
+    /// Control of the test above: with the later model live, the same 401 refuses the cloud
+    /// model and the walk goes on (green by design; red when the check ignores liveness).
+    #[tokio::test]
+    async fn a_cloud_401_with_a_live_model_after_it_lets_the_walk_continue() {
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let cl = scripted(Arc::clone(&calls), |model, n| match (model, n) {
+            ("b", _) => answer(model, "real_defect", 0.95),
+            (_, 0..=2) => answer(model, "false_positive", 0.10),
+            _ => unauthorized(),
+        });
+        let mut chain = specs(&["x:cloud", "b"]);
+        if let Some(head) = chain.first_mut() {
+            head.min_confidence = Some(0.40);
+        }
+        let mut g = Gate::new(&cl, chain, 61_000);
+        let got = judge_n(&mut g, 4).await;
+        assert_eq!(g.stopped(), None);
+        assert_eq!(got.get(3).map(|v| v.state), Some(GateState::Kept));
+    }
+
     #[tokio::test]
     async fn a_merged_finding_is_filtered_only_when_every_constituent_is() {
         // [CP2 MS2 cierre (sin MAGI)] RV-S31 meets the gate: each constituent goes in the calibration's single-finding shape.
