@@ -11838,4 +11838,164 @@ mod tests {
         .expect("the run splits as approved");
         assert_eq!(out.summary.batches_planned, plan.batches);
     }
+
+    #[tokio::test]
+    async fn a_suppressed_finding_never_reaches_the_gate_and_is_listed_apart_with_its_entry() {
+        // C-S5 + C-S6
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let options = with_suppressions(
+            &rules,
+            "[[suppress]]\nfile = \"f0.rs\"\nline = 3\nreason = \"Ratified in round 12\"\n\n\
+             [[suppress]]\nfile = \"f0.rs\"\nline = 9\nreason = \"Nothing there\"\n",
+        );
+        let f = serde_json::json!([{"severity":"warning","title":"Config change breaks deploys",
+            "detail":"d","file":"f0.rs","line":3,"category":"logic-error"}]);
+        let consult =
+            FakeConsult::new(vec![Ok(
+                real_report([f.clone(), f, serde_json::json!([])]).await
+            )]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        let s = &out.summary;
+        assert!(
+            s.findings.is_empty() && s.filtered.is_empty(),
+            "{:?}",
+            s.findings
+        );
+        assert_eq!(s.gate_questions, 0, "the gate was not asked");
+        assert!(s.per_model.is_empty());
+        assert_eq!(s.suppressed.len(), 1);
+        let sup = &s.suppressed[0];
+        assert_eq!(
+            (sup.entry, sup.reason.as_str(), sup.suppress_file.as_str()),
+            (1, "Ratified in round 12", "rules/suppress.toml")
+        );
+        assert_eq!(
+            (sup.finding.file.as_deref(), sup.finding.line),
+            (Some("f0.rs"), Some(3))
+        );
+        assert_eq!(s.suppress_file.as_deref(), Some("rules/suppress.toml"));
+        assert_eq!(s.context_file, None);
+        assert_eq!(
+            s.suppressions_unused,
+            vec![crate::review::rules::UnusedSuppression {
+                entry: 2,
+                file: "f0.rs".into(),
+                suppress_file: "rules/suppress.toml".into(),
+            }]
+        );
+        let consolidated = out.consolidated.expect("consolidated");
+        assert!(
+            consolidated.findings.is_empty(),
+            "the main list lost it, the suppressed list holds it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finding_no_entry_covers_reaches_the_gate_as_before() {
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let options = with_suppressions(
+            &rules,
+            "[[suppress]]\nfile = \"f0.rs\"\nline = 9\nreason = \"other line\"\n",
+        );
+        let f = serde_json::json!([{"severity":"warning","title":"t","detail":"d","file":"f0.rs","line":3}]);
+        let consult =
+            FakeConsult::new(vec![Ok(
+                real_report([f.clone(), f, serde_json::json!([])]).await
+            )]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert_eq!(out.summary.findings.len(), 1);
+        assert!(out.summary.suppressed.is_empty());
+        assert_eq!(out.summary.suppressions_unused.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_review_context_file_is_named_in_the_summary() {
+        // REQ-C19
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let consult = FakeConsult::new(vec![Ok(real_report(empty()).await)]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_context(&rules, "Ratified.\n"),
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert_eq!(
+            out.summary.context_file.as_deref(),
+            Some("docs/review-context.md")
+        );
+        assert_eq!(out.summary.suppress_file, None);
+    }
+
+    #[tokio::test]
+    async fn the_gate_receives_the_same_state_with_or_without_the_review_rules() {
+        // C-S12 / REQ-C12
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let mut options = with_context(&rules, "Ratified: f0 is intended.\n");
+        options.suppressions = with_suppressions(
+            &rules,
+            "[[suppress]]\nfile = \"other.rs\"\nline = 1\nreason = \"unrelated\"\n",
+        )
+        .suppressions;
+        let f = serde_json::json!([{"severity":"warning","title":"t","detail":"d","file":"f0.rs","line":3}]);
+        let mut states = Vec::new();
+        for opts in [ReviewOptions::default(), options] {
+            let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let record = std::sync::Arc::clone(&seen);
+            let mut client = MockDecisionClient::new();
+            client.expect_decide().returning(move |r| {
+                record.lock().expect("lock").push(r.state().clone());
+                answer(r.model().unwrap_or(""), "real_defect", 0.95)
+            });
+            let consult = FakeConsult::new(vec![Ok(real_report([
+                f.clone(),
+                f.clone(),
+                serde_json::json!([]),
+            ])
+            .await)]);
+            review_opts(
+                dir.path(),
+                POOL_WINDOW * 10,
+                opts,
+                None,
+                &[],
+                &consult,
+                &client,
+            )
+            .await
+            .expect("runs");
+            let got = seen.lock().expect("lock").clone();
+            states.push(got);
+        }
+        assert!(!states[0].is_empty(), "fixture: the gate was asked");
+        assert_eq!(states[0], states[1]);
+    }
 }
