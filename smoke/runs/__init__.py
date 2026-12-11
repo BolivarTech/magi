@@ -15,8 +15,9 @@ amortise, and promoting it to a shared definition would be a table row exactly
 one scenario reads.
 
 Module-level state lives behind this facade (in :mod:`smoke.runs.core`), and
-this is the **second** such exception in the harness after the scenario registry. Two is a number worth writing down, because
-a third gets added without a discussion by someone reading these as precedent.
+this is the **second** such exception in the harness after the scenario
+registry. Two is a number worth writing down, because a third gets added
+without a discussion by someone reading these as precedent.
 Both are write-once at startup and read-only afterwards, which is what keeps
 them out of the concurrency argument, and :func:`invoke` failing loudly when
 unconfigured is what makes the write-once half checkable rather than assumed.

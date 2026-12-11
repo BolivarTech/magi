@@ -156,7 +156,8 @@ class RelayTests(unittest.TestCase):
                         left[0] -= 1
                         raise HarnessError("disk full")
                     real(p, data, what)
-                with self.subTest(failures=failures), unittest.mock.patch.object(runs.config_surgery, "_replace_bytes", flaky):
+                with self.subTest(failures=failures), \
+                        unittest.mock.patch.object(runs.config_surgery, "_replace_bytes", flaky):
                     if raises:
                         with self.assertRaisesRegex(HarnessError, "reset-env"):
                             with runs.embedder_pointed_away(path):
