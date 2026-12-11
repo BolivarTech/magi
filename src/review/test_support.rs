@@ -204,28 +204,11 @@ pub(crate) fn verdict(
 pub(crate) async fn real_report(
     findings: [serde_json::Value; 3],
 ) -> magi_core::reporting::MagiReport {
-    use magi_core::schema::AgentName;
-    let [m, b, c] = findings;
-    let provider = magi_core::test_support::RoutingMockProvider::new()
-        .with_agent_responses(
-            AgentName::Melchior,
-            vec![Ok(verdict("melchior", "approve", 0.9, m))],
-        )
-        .with_agent_responses(
-            AgentName::Balthasar,
-            vec![Ok(verdict("balthasar", "approve", 0.9, b))],
-        )
-        .with_agent_responses(
-            AgentName::Caspar,
-            vec![Ok(verdict("caspar", "approve", 0.9, c))],
-        );
-    magi_core::orchestrator::Magi::new(std::sync::Arc::new(provider))
-        .analyze(&magi_core::schema::Mode::CodeReview, "review")
-        .await
-        .expect("a canned report")
+    real_report_with(["approve"; 3], findings).await
 }
 
-/// A REAL `MagiReport` whose mages give `verdicts` (melchior, balthasar, caspar).
+/// A REAL `MagiReport` whose mages give `verdicts` (melchior, balthasar, caspar), produced by
+/// magi-core's orchestrator over its no-network provider.
 pub(crate) async fn real_report_with(
     verdicts: [&str; 3],
     findings: [serde_json::Value; 3],

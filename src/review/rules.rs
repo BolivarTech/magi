@@ -544,6 +544,23 @@ pub struct VerdictOnSuppressed {
 /// Both ordered by AgentName's order. Never touches verdicts or consensus. O(s · m).
 /// [CP2-6-C8] The verdict signal is review-level, not per-finding causal: a worst verdict from a batch
 /// that did not hold the suppressed finding still raises the warning (REQ-C16 errs toward warning).
+///
+/// "Worst" follows the consolidation's ranking (`reject` > `conditional` > `approve`). A mage
+/// that reported a suppressed finding but has no output in `agents` is counted and never
+/// warned: there is no verdict to name. Built per review in plain collections (DD8).
+///
+/// # Arguments
+/// * `suppressed` - The review's suppressed findings, in the order the summary lists them.
+/// * `agents` - The mages' outputs (one per mage and batch, or one consolidated per mage).
+///
+/// # Returns
+/// The count of suppressed findings per reporting mage, and the verdict warnings.
+///
+/// # Examples
+/// ```ignore
+/// let (reported_by, warnings) = mage_warnings(&summary.suppressed, &consolidated.agents);
+/// assert!(warnings.iter().all(|w| reported_by.contains_key(&w.mage)));
+/// ```
 pub(crate) fn mage_warnings(
     suppressed: &[SuppressedFinding],
     agents: &[magi_core::schema::AgentOutput],
