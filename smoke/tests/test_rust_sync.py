@@ -1706,15 +1706,15 @@ class GitConfigTests(unittest.TestCase):
         self.assertEqual(product[0], runs.GIT_VISIBLE_QUERY[0])
         self.assertEqual(set(), set(runs.GIT_VISIBLE_QUERY) - set(product))
 
-    # MAGI FIX (S6 loop 18, F1a1-melchior): git_env() drops every GIT_* variable
-    # on the grounds that none changes what the product's git sees, with
-    # nothing checking the product's environment against that claim.
     #: The chain the review's git is spawned with: the cleared environment, the tool allowlist, the
     #: operator's forwarded configuration (since v0.27.0, 8bcfa21e), then the variables it fixes.
     _SPAWN_CHAIN = (r"\.env_clear\(\)\s*\.envs\(tool_child_env\(\)\)"
                     r"\s*\.envs\(self\.operator_env\.iter\(\)\.map\([^;]*?\)\)"
                     r"((?:\s*\.env\([^)]*\))*);")
 
+    # MAGI FIX (S6 loop 18, F1a1-melchior): git_env() drops every GIT_* variable
+    # on the grounds that none changes what the product's git sees, with
+    # nothing checking the product's environment against that claim.
     def test_every_git_variable_the_product_passes_is_one_the_harness_assessed(self) -> None:
         allowlist = one_definition(_source("src/tools/proc_group.rs"),
                                    r"pub\(crate\) const TOOL_ENV_ALLOWLIST: &\[&str\] = &\[(.*?)\];",
