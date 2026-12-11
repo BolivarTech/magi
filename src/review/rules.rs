@@ -277,9 +277,44 @@ fn rules_error(key: &'static str, shown: &str, cause: String) -> ReviewError {
     }
 }
 
-/// Reads `path` as UTF-8 text of at most `limit` bytes, drops a leading BOM and turns every CRLF
-/// into LF. The cap applies to the bytes as read.
-fn read_text(path: &Path, limit: usize, over: &str) -> Result<String, String> {
+/// The raw bytes of the context file at `path`, under the same cap and with the same errors as
+/// [`load_context`]'s read: what binds an approved plan to the file (REQ-C18) never reads more
+/// than the loader accepts.
+///
+/// # Errors
+/// [`ReviewError::RulesFile`] with key `context_file`: `cannot be read`, `is not a regular file`,
+/// or `is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)`.
+///
+/// Complexity: O(n), n ≤ [`MAX_CONTEXT_FILE_BYTES`].
+pub fn context_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
+    read_capped(
+        path,
+        MAX_CONTEXT_FILE_BYTES,
+        &format!("is larger than the {MAX_CONTEXT_FILE_BYTES}-byte limit (MAX_CONTEXT_FILE_BYTES)"),
+    )
+    .map_err(|cause| rules_error(CONTEXT_FILE_KEY, shown, cause))
+}
+
+/// The raw bytes of the suppressions file at `path`, under the same cap and with the same errors
+/// as [`load_suppressions`]'s read (see [`context_bytes`]).
+///
+/// # Errors
+/// [`ReviewError::RulesFile`] with key `suppress_file`: `cannot be read`, `is not a regular
+/// file`, or `is larger than the 65536-byte limit`.
+///
+/// Complexity: O(n), n ≤ 65 536.
+pub fn suppressions_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
+    read_capped(
+        path,
+        MAX_SUPPRESSION_FILE_BYTES,
+        &format!("is larger than the {MAX_SUPPRESSION_FILE_BYTES}-byte limit"),
+    )
+    .map_err(|cause| rules_error(SUPPRESS_FILE_KEY, shown, cause))
+}
+
+/// Reads at most `limit` bytes of the regular file at `path`; a longer file is the cause `over`.
+/// Never reads more than `limit + 1` bytes.
+fn read_capped(path: &Path, limit: usize, over: &str) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|_| CAUSE_UNREADABLE.to_string())?;
     if !meta.is_file() {
         return Err(CAUSE_NOT_REGULAR.into());
@@ -292,6 +327,13 @@ fn read_text(path: &Path, limit: usize, over: &str) -> Result<String, String> {
     if bytes.len() > limit {
         return Err(over.into());
     }
+    Ok(bytes)
+}
+
+/// Reads `path` as UTF-8 text of at most `limit` bytes, drops a leading BOM and turns every CRLF
+/// into LF. The cap applies to the bytes as read.
+fn read_text(path: &Path, limit: usize, over: &str) -> Result<String, String> {
+    let bytes = read_capped(path, limit, over)?;
     let text = String::from_utf8(bytes).map_err(|_| "is not UTF-8".to_string())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     Ok(text.replace("\r\n", "\n"))

@@ -42,7 +42,8 @@ use magi_rs::review::report::{
     distinct_key, failed_batch_lines, render_batch_reports, render_text, summary_json,
 };
 use magi_rs::review::rules::{
-    fixed_block, load_context, load_suppressions, ReviewContext, ReviewOptions, SuppressionSet,
+    context_bytes, fixed_block, load_context, load_suppressions, suppressions_bytes, ReviewContext,
+    ReviewOptions, SuppressionSet,
 };
 use magi_rs::review::secrets::{
     is_hidden_format_char, mask_secrets, mask_secrets_in_views, views_hold_key_block,
@@ -1558,6 +1559,9 @@ pub(crate) struct ProductionReviewRunner {
 const RULES_RELOAD_FAILED: &str =
     "a rules file could not be read again before the run; the approved plan is refused";
 
+/// A capped raw reader of one kind of rules file ([`context_bytes`], [`suppressions_bytes`]).
+type RawReader = fn(&Path, &str) -> Result<Vec<u8>, ReviewError>;
+
 impl ProductionReviewRunner {
     /// Builds the runner.
     ///
@@ -1785,11 +1789,13 @@ impl ProductionReviewRunner {
 
     /// The SHA-256 that binds `options` to its rules files (REQ-C18): length-prefixed parts over
     /// `fixed_block(options)` and, per rules file in use (context first), its shown path and its
-    /// raw bytes as read now through the workspace guard. All zero exactly when `options` is the
+    /// raw bytes as read now through the workspace guard, under the loaders' caps (a file grown
+    /// past its cap fails closed, never read whole). All zero exactly when `options` is the
     /// default, so a review without rules reads nothing.
     ///
     /// # Errors
-    /// Any guard error, or [`ReviewError::Io`] (redacted) when a rules file cannot be read.
+    /// Any guard error, or [`ReviewError::RulesFile`] when a rules file cannot be read or is
+    /// over its cap.
     ///
     /// Complexity: O(size of the rules files).
     fn rules_digest(&self, options: &ReviewOptions) -> Result<[u8; 32], ReviewError> {
@@ -1802,15 +1808,19 @@ impl ProductionReviewRunner {
             hash.update(bytes);
         };
         part(fixed_block(options).as_bytes());
-        let shown = options
-            .context
-            .as_ref()
-            .map(ReviewContext::path)
-            .into_iter()
-            .chain(options.suppressions.as_ref().map(SuppressionSet::path));
-        for shown in shown {
-            let bytes = std::fs::read(self.guard(&self.workspace.join(shown))?)
-                .map_err(|e| ReviewError::Io(egress_text(&e.to_string())))?;
+        let files: [(Option<&str>, RawReader); 2] = [
+            (
+                options.context.as_ref().map(ReviewContext::path),
+                context_bytes,
+            ),
+            (
+                options.suppressions.as_ref().map(SuppressionSet::path),
+                suppressions_bytes,
+            ),
+        ];
+        for (shown, read) in files {
+            let Some(shown) = shown else { continue };
+            let bytes = read(&self.guard(&self.workspace.join(shown))?, shown)?;
             part(shown.as_bytes());
             part(&bytes);
         }
@@ -1848,6 +1858,7 @@ impl ProductionReviewRunner {
     /// [`ReviewError::ContentChanged`] when the digests differ, or when the reload or the digest
     /// fails (fail closed); that failure's cause goes to the run log first, in one WARN entry.
     fn check_rules(&self, approved: &ReviewOptions, digest: &[u8; 32]) -> Result<(), ReviewError> {
+        // Synchronous reads on purpose: two small files, each bounded by its loader's cap.
         match self
             .reload_options(approved)
             .and_then(|now| self.rules_digest(&now))
