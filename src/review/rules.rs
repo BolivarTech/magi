@@ -154,12 +154,7 @@ pub struct ReviewOptions {
 /// Complexity: O(n) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`].
 pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
     let fail = |cause: String| rules_error(CONTEXT_FILE_KEY, shown, cause);
-    let text = read_text(
-        path,
-        MAX_CONTEXT_FILE_BYTES,
-        &format!("is larger than the {MAX_CONTEXT_FILE_BYTES}-byte limit (MAX_CONTEXT_FILE_BYTES)"),
-    )
-    .map_err(fail)?;
+    let text = decode_text(context_bytes(path, shown)?).map_err(fail)?;
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -218,12 +213,7 @@ pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, R
 /// Complexity: O(n) in the file's bytes, n ≤ 65 536.
 pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
     let fail = |cause: String| rules_error(SUPPRESS_FILE_KEY, shown, cause);
-    let text = read_text(
-        path,
-        MAX_SUPPRESSION_FILE_BYTES,
-        &format!("is larger than the {MAX_SUPPRESSION_FILE_BYTES}-byte limit"),
-    )
-    .map_err(fail)?;
+    let text = decode_text(suppressions_bytes(path, shown)?).map_err(fail)?;
     let table = toml::from_str::<toml::Table>(&text).map_err(|e| {
         fail(match e.span().and_then(|s| text.get(..s.start)) {
             Some(before) => format!(
@@ -330,10 +320,9 @@ fn read_capped(path: &Path, limit: usize, over: &str) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
-/// Reads `path` as UTF-8 text of at most `limit` bytes, drops a leading BOM and turns every CRLF
-/// into LF. The cap applies to the bytes as read.
-fn read_text(path: &Path, limit: usize, over: &str) -> Result<String, String> {
-    let bytes = read_capped(path, limit, over)?;
+/// Decodes a rules file's capped bytes as UTF-8 text, drops a leading BOM and turns every CRLF
+/// into LF (the cap applied to the bytes as read).
+fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
     let text = String::from_utf8(bytes).map_err(|_| "is not UTF-8".to_string())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     Ok(text.replace("\r\n", "\n"))
