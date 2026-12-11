@@ -1381,6 +1381,12 @@ class GitEnvTests(unittest.TestCase):
         env = self._env({"GIT_CONFIG_COUNT": "+1", "GIT_CONFIG_KEY_0": "k", "GIT_CONFIG_VALUE_0": "v"})
         self.assertEqual({"GIT_CONFIG_COUNT": "+1"}, env)
 
+    def test_a_count_too_large_to_parse_forwards_no_entry(self) -> None:
+        # The product's usize parse fails on it and reads 0; int() would raise past 4300 digits.
+        count = "1" * 5000
+        env = self._env({"GIT_CONFIG_COUNT": count, "GIT_CONFIG_KEY_0": "k", "GIT_CONFIG_VALUE_0": "v"})
+        self.assertEqual({"GIT_CONFIG_COUNT": count}, env)
+
     def test_entries_past_the_product_cap_are_not_forwarded(self) -> None:
         cap = runs.PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES
         values = {"GIT_CONFIG_COUNT": str(cap + 1)}
