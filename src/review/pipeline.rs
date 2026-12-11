@@ -12043,4 +12043,40 @@ mod tests {
         assert!(!states[0].is_empty(), "fixture: the gate was asked");
         assert_eq!(states[0], states[1]);
     }
+
+    #[tokio::test]
+    async fn a_review_whose_every_batch_failed_still_names_its_rules_files() {
+        // REQ-C19 on every returned summary: the rules block already reached the trio.
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let mut options = with_context(&rules, "Ratified.\n");
+        options.suppressions = with_suppressions(
+            &rules,
+            "[[suppress]]\nfile = \"f0.rs\"\nline = 3\nreason = \"r\"\n",
+        )
+        .suppressions;
+        let consult = FakeConsult::new(vec![Err(ConsultFailure::Other("down".into()))]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("reports");
+        assert!(
+            out.consolidated.is_none() && out.consolidation_error.is_some(),
+            "fixture: no batch completed"
+        );
+        assert_eq!(
+            (
+                out.summary.context_file.as_deref(),
+                out.summary.suppress_file.as_deref()
+            ),
+            (Some("docs/review-context.md"), Some("rules/suppress.toml"))
+        );
+    }
 }
