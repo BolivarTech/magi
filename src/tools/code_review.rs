@@ -106,8 +106,10 @@ const BASE_FIELD: &str = "base";
 const HEAD_FIELD: &str = "head";
 /// Input field: the uncommitted changes.
 const UNCOMMITTED_FIELD: &str = "uncommitted";
+/// Input field: a round context file, relative to the workspace.
+const CONTEXT_FIELD: &str = "context";
 /// Every input field, for the unknown-field check.
-const INPUT_FIELDS: [&str; 7] = [
+const INPUT_FIELDS: [&str; 8] = [
     PATH_FIELD,
     COMMIT_FIELD,
     FROM_FIELD,
@@ -115,6 +117,7 @@ const INPUT_FIELDS: [&str; 7] = [
     BASE_FIELD,
     HEAD_FIELD,
     UNCOMMITTED_FIELD,
+    CONTEXT_FIELD,
 ];
 /// The tool's error when the calling run has no time left for a review.
 const SPENT_RUN_MESSAGE: &str = "the run's time is spent: no time is left for a review";
@@ -899,6 +902,16 @@ pub(crate) fn parse_tool_input(args: &Value) -> Result<ReviewInput, ToolError> {
     })
 }
 
+/// The `context` argument: `None` when absent or null.
+///
+/// # Errors
+/// [`ToolError::InvalidArguments`] for a non-string or blank value (redacted like every
+/// argument error).
+#[cfg(test)]
+pub(crate) fn parse_tool_context(_args: &Value) -> Result<Option<PathBuf>, ToolError> {
+    todo!("Green of task C5")
+}
+
 /// `review.error` of a review error's run-log entry: the variant in snake_case.
 ///
 /// # Arguments
@@ -1087,6 +1100,10 @@ pub(crate) struct CodeReviewTool {
     approved: Mutex<Option<(Value, Option<ReviewPlan>)>>,
     /// The bound of the result the agent reads, in bytes.
     output_cap: usize,
+    /// What `context` and `[code_review].suppress_file` resolve against; `None` refuses a
+    /// `context`.
+    #[cfg(test)]
+    rules: Option<ReviewRulesConfig>,
 }
 
 impl CodeReviewTool {
@@ -1105,7 +1122,24 @@ impl CodeReviewTool {
             deadline: None,
             approved: Mutex::new(None),
             output_cap: magi_rs::magi::TOOL_RESULT_CAP_BYTES,
+            #[cfg(test)]
+            rules: None,
         }
+    }
+
+    /// Resolves `context` and the session's `[code_review].suppress_file` with `rules`; without
+    /// it the tool runs every review with no rules files and refuses a `context`.
+    #[cfg(test)]
+    pub(crate) fn with_rules(mut self, rules: ReviewRulesConfig) -> Self {
+        self.rules = Some(rules);
+        self
+    }
+
+    /// The options of `args`: its `context` (never a suppression file: those come only from the
+    /// toml, D4) resolved with the tool's rules; a rules-file error names the field `context`.
+    #[cfg(test)]
+    fn options_for(&self, _args: &Value) -> Result<ReviewOptions, ReviewError> {
+        todo!("Green of task C5")
     }
 
     /// Bounds every review to what is left of the calling run, minus
@@ -2558,14 +2592,16 @@ mod tests {
         calls: std::sync::atomic::AtomicUsize,
         workspace: Option<std::path::PathBuf>,
         budget_seen: std::sync::Mutex<Option<ReviewBudget>>,
+        options_seen: std::sync::Mutex<Option<ReviewOptions>>,
     }
     #[async_trait::async_trait]
     impl CodeReviewRunner for FakeRunner {
         fn plan(
             &self,
             input: &ReviewInput,
-            _options: ReviewOptions,
+            options: ReviewOptions,
         ) -> Result<ReviewPlan, ReviewError> {
+            *self.options_seen.lock().expect("lock") = Some(options.clone());
             if let (Some(ws), ReviewInput::File(p) | ReviewInput::Directory(p)) =
                 (&self.workspace, input)
             {
@@ -2578,7 +2614,7 @@ mod tests {
                 input: input.clone(),
                 batches: self.batches,
                 digest: None,
-                options: ReviewOptions::default(),
+                options,
                 rules_digest: [0; 32],
                 worst_case_secs: self.worst_case_secs,
             })
@@ -2896,8 +2932,8 @@ mod tests {
     }
 
     #[test]
-    fn the_input_schema_names_the_seven_input_forms() {
-        // [CP2 MS2 S2b loop 7] a drifted schema would mislead the agent with every other test green.
+    fn the_input_schema_names_the_seven_input_forms_and_the_context_field() {
+        // Renamed from `the_input_schema_names_the_seven_input_forms` (REQ-C09 adds `context`).
         let t = CodeReviewTool::new(Arc::new(FakeRunner::default()), false);
         let keys: std::collections::BTreeSet<String> = t.input_schema()["properties"]
             .as_object()
@@ -2908,6 +2944,7 @@ mod tests {
         let want = [
             "base",
             "commit",
+            "context",
             "from",
             "head",
             "path",
@@ -2916,6 +2953,180 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(keys, std::collections::BTreeSet::from(want));
+        assert!(t.description().contains("`context`"), "{}", t.description());
+        assert!(
+            t.description().contains("suppress_file"),
+            "{}",
+            t.description()
+        );
+    }
+
+    #[test]
+    fn the_tool_takes_a_context_path_beside_any_input_form_and_never_a_suppress_field() {
+        let args = serde_json::json!({"context": "docs/c.md", "path": "src"});
+        assert_eq!(
+            parse_tool_context(&args).expect("a context"),
+            Some(PathBuf::from("docs/c.md"))
+        );
+        assert_eq!(
+            parse_tool_input(&args).expect("context is not an input form"),
+            ReviewInput::File("src".into())
+        );
+        assert_eq!(
+            parse_tool_context(&serde_json::json!({})).expect("none"),
+            None
+        );
+        for bad in [
+            serde_json::json!({"context": "  "}),
+            serde_json::json!({"context": 3}),
+        ] {
+            assert!(
+                matches!(
+                    parse_tool_context(&bad),
+                    Err(ToolError::InvalidArguments(_))
+                ),
+                "{bad}"
+            );
+        }
+        let Err(ToolError::InvalidArguments(text)) =
+            parse_tool_input(&serde_json::json!({"suppress": "docs/s.toml"}))
+        else {
+            panic!("a suppress field must be refused");
+        };
+        assert!(text.contains("`suppress`"), "{text}");
+    }
+
+    /// A canonical workspace with `docs/s.toml` and `docs/c.md`, and its rules config whose toml
+    /// names `docs/s.toml`.
+    fn tool_rules() -> (tempfile::TempDir, ReviewRulesConfig) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical");
+        std::fs::create_dir_all(ws.join("docs")).expect("docs");
+        std::fs::write(ws.join("docs").join("s.toml"), RULES_SUPPRESSIONS).expect("s.toml");
+        std::fs::write(ws.join("docs").join("c.md"), "round notes\n").expect("c.md");
+        let section: magi_rs::review::config::CodeReviewSection = toml::from_str(
+            "model = \"g\"\nmin_confidence = 0.5\nsuppress_file = \"docs/s.toml\"\n",
+        )
+        .expect("section");
+        (tmp, ReviewRulesConfig::new(ws, section))
+    }
+
+    #[tokio::test]
+    async fn the_tool_reviews_with_the_toml_suppressions_and_its_own_context() {
+        // C-S10 (tool side).
+        let (_tmp, rules) = tool_rules();
+        let runner = Arc::new(FakeRunner::default());
+        let tool = CodeReviewTool::new(runner.clone(), true).with_rules(rules.clone());
+        tool.execute(
+            serde_json::json!({"path": "src", "context": "docs/c.md"}),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("runs");
+        let seen = runner.options_seen.lock().expect("lock").clone();
+        assert_eq!(
+            seen,
+            Some(
+                rules
+                    .resolve(Some(Path::new("docs/c.md")), None)
+                    .expect("resolves")
+            )
+        );
+    }
+
+    #[test]
+    fn a_tool_context_outside_the_workspace_is_refused_naming_the_field() {
+        let (_tmp, rules) = tool_rules();
+        let runner = Arc::new(FakeRunner::default());
+        let tool = CodeReviewTool::new(runner.clone(), true).with_rules(rules);
+        let r = tool.options_for(&serde_json::json!({"context": "../x.md"}));
+        assert!(
+            matches!(r, Err(ReviewError::RulesFile { key: "context", .. })),
+            "{:?}",
+            r.err()
+        );
+        assert!(
+            runner.options_seen.lock().expect("lock").is_none(),
+            "nothing planned"
+        );
+    }
+
+    #[test]
+    fn a_tool_context_the_review_never_sends_is_refused_naming_the_field() {
+        // [CP2-13-C4] C-S20 (tool side), decision 11: the agent cannot hand `.magi/magi.toml` to the
+        // trio as context; the refusal names the field and the never-sent cause (C2's constant,
+        // private from its Green, pinned here by its text). The smoke twin is S71.4 (R45b, D14).
+        let (tmp, rules) = tool_rules();
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical"); // `tool_rules`'s workspace
+        std::fs::create_dir_all(ws.join(".magi")).expect(".magi");
+        std::fs::write(ws.join(".magi").join("magi.toml"), "model = \"m\"\n").expect("magi.toml");
+        let runner = Arc::new(FakeRunner::default());
+        let tool = CodeReviewTool::new(runner.clone(), true).with_rules(rules);
+        match tool.options_for(&serde_json::json!({"context": ".magi/magi.toml"})) {
+            Err(e @ ReviewError::RulesFile { key: "context", .. }) => {
+                assert!(
+                    e.to_string().contains("is a path the review never sends"),
+                    "{e}"
+                );
+            }
+            other => panic!("expected RulesFile naming context, got {other:?}"),
+        }
+        assert!(
+            runner.options_seen.lock().expect("lock").is_none(),
+            "nothing planned"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_tool_context_never_reaches_the_runner() {
+        let (_tmp, rules) = tool_rules();
+        let runner = Arc::new(FakeRunner::default());
+        let tool = CodeReviewTool::new(runner.clone(), true).with_rules(rules);
+        let r = tool
+            .execute(
+                serde_json::json!({"context": "../x.md"}),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(r, Err(ToolError::ExecutionError(_))), "{r:?}");
+        assert!(
+            runner.options_seen.lock().expect("lock").is_none(),
+            "nothing planned"
+        );
+        assert_eq!(
+            runner.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "nothing ran"
+        );
+    }
+
+    #[test]
+    fn past_the_cap_the_suppressed_list_is_left_out_like_the_findings() {
+        // DD9: `suppressed` is dropped with the per-finding lists even when the rest would fit.
+        let summary = serde_json::json!({
+            "gate_states": {"kept": 1},
+            "findings": [{"titles": ["x".repeat(4_096)]}],
+            "suppressed": [{"titles": ["t"], "reason": "ratified"}],
+            "verdict_may_rest_on_suppressed": [{"mage": "melchior", "verdict": "reject", "entries": [0]}],
+        });
+        let result = bounded_result("report", summary, 1_024);
+        let code_review = &result["code_review"];
+        assert!(code_review.get("suppressed").is_none(), "{code_review}");
+        // [CP2-2-C6] The warning stays (it is small and names no model text); its `entries` keep
+        // pointing into the full report's `suppressed`, which `omitted` names as left out.
+        assert_eq!(
+            code_review["verdict_may_rest_on_suppressed"][0]["entries"],
+            serde_json::json!([0])
+        );
+        let omitted: Vec<&str> = code_review[OMITTED_KEY]
+            .as_array()
+            .expect("the dropped keys are named")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(omitted, ["findings", "suppressed"]);
+        assert_eq!(code_review["gate_states"]["kept"], 1);
+        assert_eq!(result["report"], "report");
     }
 
     #[test]
