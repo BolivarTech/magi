@@ -4916,6 +4916,36 @@ mod tests {
     }
 
     #[test]
+    fn a_rules_file_grown_past_its_cap_after_resolution_fails_the_plan_closed() {
+        // C3 review, Minor 1: the digest reads a rules file under the loaders' cap, so a file
+        // that grows past it between the resolution and the plan is refused, never read whole.
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        let consult = Arc::new(CountingConsult::default());
+        let runner = production_runner(&ws, consult.clone());
+        let padding = format!("# {}\n", "x".repeat(70_000));
+        std::fs::write(
+            ws.join("docs").join("s.toml"),
+            format!("{RULES_SUPPRESSIONS}{padding}"),
+        )
+        .expect("grow");
+        match runner.plan(&ReviewInput::File("src".into()), options) {
+            Err(e @ ReviewError::RulesFile { .. }) => {
+                let m = e.to_string();
+                assert!(
+                    m.contains("is larger than") && m.contains("docs/s.toml"),
+                    "{m}"
+                );
+            }
+            other => panic!("expected RulesFile, got {other:?}"),
+        }
+        assert_eq!(
+            consult.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no trio call"
+        );
+    }
+
+    #[test]
     fn without_rules_files_the_rules_digest_is_all_zero() {
         let (_tmp, ws) = guarded_workspace();
         let runner = production_runner(&ws, Arc::new(CountingConsult::default()));
