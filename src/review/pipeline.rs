@@ -41,6 +41,7 @@ use super::languages::{
 };
 use super::rag::{dedup_key, item_cost, Assembled, ContextItem, ContextKind, DedupKey};
 use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
+use super::rules::ReviewOptions;
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
@@ -672,6 +673,8 @@ pub struct ReviewRequest<'a> {
     /// indexing only undercounts. The production runner takes it before indexing.
     // MAGI FIX (MS3 §6 loop11): it was a convention ("after the indexing"), unchecked.
     pub prep_started: Option<Instant>,
+    /// The review rules (context and suppressions); the default carries none.
+    pub options: ReviewOptions,
 }
 
 /// What a review runs on.
@@ -1145,6 +1148,7 @@ pub fn plan_review(
     registry: &LanguageRegistry,
     pool: &[(String, Option<usize>)],
     rag: Option<&dyn RagSource>,
+    _options: &ReviewOptions,
 ) -> Result<PlanFingerprint, ReviewError> {
     let resolved = resolve_input(input, workspace, git, guard)?;
     let inner = content_source(resolved.source_kind, workspace, git);
@@ -4396,6 +4400,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -4437,6 +4442,7 @@ mod tests {
             &registry,
             &pool,
             None,
+            &ReviewOptions::default(),
         )
         .expect("plans");
         between();
@@ -4452,6 +4458,7 @@ mod tests {
                 approved_batches: Some(plan.batches),
                 approved_digest: Some(plan.digest),
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -4538,6 +4545,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: Instant::now().checked_sub(EARLIER),
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -4899,6 +4907,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -4961,6 +4970,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -5032,6 +5042,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -5288,6 +5299,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -5339,6 +5351,7 @@ mod tests {
             &LanguageRegistry::new(),
             &pool,
             None,
+            &ReviewOptions::default(),
         );
         assert!(
             matches!(plan, Ok(PlanFingerprint { batches: 1, .. })),
@@ -5367,6 +5380,7 @@ mod tests {
             &LanguageRegistry::new(),
             &pool,
             None,
+            &ReviewOptions::default(),
         );
         assert!(
             matches!(
@@ -5447,6 +5461,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -5533,6 +5548,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -5628,6 +5644,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -5778,6 +5795,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -6148,6 +6166,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -7403,6 +7422,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -7490,6 +7510,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -8158,6 +8179,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -8403,6 +8425,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -9086,6 +9109,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: Some(Instant::now()),
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -9191,6 +9215,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -9257,6 +9282,7 @@ mod tests {
                 approved_batches: None,
                 approved_digest: None,
                 prep_started: None,
+                options: ReviewOptions::default(),
             },
             ReviewDeps {
                 git: &git,
@@ -11271,5 +11297,477 @@ mod tests {
             TestFate::Silent,
             "another test of the batch is not swept in"
         );
+    }
+
+    use crate::review::rules::{
+        fixed_block, load_context, load_suppressions, REVIEW_CONTEXT_HEADING, SUPPRESSIONS_HEADING,
+    };
+
+    /// Writes `text` at `name` under `dir` (creating its parents) and returns its path.
+    fn rules_file(dir: &tempfile::TempDir, name: &str, text: &str) -> PathBuf {
+        let path = dir.path().join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir");
+        }
+        std::fs::write(&path, text).expect("write");
+        path
+    }
+
+    /// Options with the context `text`, shown as `docs/review-context.md`.
+    fn with_context(dir: &tempfile::TempDir, text: &str) -> ReviewOptions {
+        ReviewOptions {
+            context: load_context(
+                &rules_file(dir, "docs/review-context.md", text),
+                "docs/review-context.md",
+            )
+            .expect("loads"),
+            suppressions: None,
+        }
+    }
+
+    /// Options with the suppressions `toml`, shown as `rules/suppress.toml`.
+    fn with_suppressions(dir: &tempfile::TempDir, toml: &str) -> ReviewOptions {
+        ReviewOptions {
+            context: None,
+            suppressions: Some(
+                load_suppressions(
+                    &rules_file(dir, "rules/suppress.toml", toml),
+                    "rules/suppress.toml",
+                )
+                .expect("loads"),
+            ),
+        }
+    }
+
+    /// `n` files of `lines` body lines each.
+    fn sized_workspace(n: usize, lines: usize) -> tempfile::TempDir {
+        let d = tempfile::tempdir().expect("tempdir");
+        for i in 0..n {
+            let text = format!("fn f{i}() {{\n{}}}\n", "    let _x = 1;\n".repeat(lines));
+            std::fs::write(d.path().join(format!("f{i}.rs")), text).expect("write");
+        }
+        d
+    }
+
+    /// The prompt limit of a one-model pool of `window` tokens.
+    fn limit_of(window: usize) -> usize {
+        prompt_limit_tokens(&pool_window(&[("m".to_string(), Some(window))]))
+    }
+
+    /// A prompt's tokens as `render_noted_with` measures them.
+    fn prompt_tokens(p: &str) -> usize {
+        estimate_tokens(p.strip_prefix(LINE_NUMBER_LEGEND).unwrap_or(p))
+    }
+
+    /// A directory review of `dir` with `options`, on a pool of `window` tokens, with `rag`, and
+    /// git's ignored listing plus `git_extra`.
+    async fn review_opts(
+        dir: &Path,
+        window: usize,
+        options: ReviewOptions,
+        rag: Option<&dyn RagSource>,
+        git_extra: &[(&str, Result<&str, &str>)],
+        consult: &FakeConsult,
+        client: &MockDecisionClient,
+    ) -> Result<ReviewOutcome, ReviewError> {
+        let mut answers: Vec<(&str, Result<&str, &str>)> = vec![(
+            "ls-files --others --ignored --exclude-standard --directory -z -- .",
+            Ok(""),
+        )];
+        answers.extend_from_slice(git_extra);
+        let git = FakeGit::from(&answers);
+        let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
+        let registry = LanguageRegistry::new();
+        let pool = vec![("m".to_string(), Some(window))];
+        run_review(
+            ReviewRequest {
+                input: ReviewInput::Directory(dir.to_path_buf()),
+                workspace: dir,
+                timeout_secs: None,
+                deadline: None,
+                max_rotations: 2,
+                retry_disabled: false,
+                agent_timeout_secs: 2_335,
+                approved_batches: None,
+                approved_digest: None,
+                prep_started: None,
+                options,
+            },
+            ReviewDeps {
+                git: &git,
+                guard: &guard,
+                is_ignored: &|_| false,
+                registry: &registry,
+                pool: &pool,
+                consult,
+                gate: Gate::new(client, chain(), 61_000),
+                clock: &FakeClock::default(),
+                rag,
+            },
+        )
+        .await
+    }
+
+    /// ~7 980 bytes, under MAX_CONTEXT_FILE_BYTES: about 2 000 tokens.
+    fn large_context() -> String {
+        "Ratified decision. ".repeat(420)
+    }
+
+    #[tokio::test]
+    async fn the_review_context_reaches_the_end_of_every_batch_prompt() {
+        // C-S1
+        let dir = sized_workspace(3, 300);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let options = with_context(&rules, "Ratified: config changes are versioned and safe.\n");
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options.clone(),
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert_eq!(
+            out.summary.batches_planned, 3,
+            "fixture: one file per batch"
+        );
+        let block = fixed_block(&options);
+        assert!(
+            block.contains("Ratified: config changes are versioned and safe."),
+            "{block}"
+        );
+        let prompts = consult.prompts.lock().expect("lock");
+        assert_eq!(prompts.len(), 3);
+        for p in prompts.iter() {
+            assert!(p.ends_with(&block), "{p}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_one_line_secret_in_the_review_context_reaches_the_prompt_masked() {
+        // C-S2 (prompt side; the key block is refused at load, B1)
+        let key = concat!("sk-ant-", "api03-AAAAAAAAAAAAAAAAAAAA"); // allow-secret-scan
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let consult = FakeConsult::new(vec![]);
+        review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_context(&rules, &format!("Old key {key} is revoked.\n")),
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        let prompts = consult.prompts.lock().expect("lock");
+        assert!(
+            prompts[0].contains(REVIEW_CONTEXT_HEADING),
+            "{}",
+            prompts[0]
+        );
+        assert!(prompts[0].contains("<redacted:"), "{}", prompts[0]);
+        assert!(!prompts[0].contains(key));
+    }
+
+    #[tokio::test]
+    async fn a_large_review_context_is_charged_to_every_batch_so_more_batches_and_none_overflows() {
+        // C-S4 (planner + render)
+        let dir = workspace(12);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let window = POOL_WINDOW * 10;
+        let plain = FakeConsult::new(vec![]);
+        let base = review_opts(
+            dir.path(),
+            window,
+            ReviewOptions::default(),
+            None,
+            &[],
+            &plain,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert_eq!(
+            base.summary.batches_planned, 1,
+            "fixture: twelve files fit one batch"
+        );
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            window,
+            with_context(&rules, &large_context()),
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("the planner made room: never refused at render");
+        assert!(
+            out.summary.batches_planned > 1,
+            "{}",
+            out.summary.batches_planned
+        );
+        let limit = limit_of(window);
+        let prompts = consult.prompts.lock().expect("lock");
+        assert_eq!(prompts.len(), out.summary.batches_planned);
+        for p in prompts.iter() {
+            assert!(prompt_tokens(p) <= limit, "{} > {limit}", prompt_tokens(p));
+        }
+    }
+
+    #[tokio::test]
+    async fn with_a_context_source_the_pre_check_accepts_every_batch_the_planner_made_with_the_rules(
+    ) {
+        // C-S4 (context_room / prepare_contexts_tracked)
+        let dir = workspace(12);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let rag = FakeRag(Assembled {
+            items: vec![],
+            trimmed: vec![],
+            without_embedder: false,
+            without_memory: false,
+            withheld: 0,
+            trimmed_tests: Vec::new(),
+        });
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_context(&rules, &large_context()),
+            Some(&rag),
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("the pre-check accepts what the planner made");
+        assert!(
+            out.summary.batches_planned > 1,
+            "{}",
+            out.summary.batches_planned
+        );
+        let limit = limit_of(POOL_WINDOW * 10);
+        for p in consult.prompts.lock().expect("lock").iter() {
+            assert!(prompt_tokens(p) <= limit, "{} > {limit}", prompt_tokens(p));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_review_context_that_leaves_no_room_fails_before_any_trio_call_naming_it_and_the_limit(
+    ) {
+        // C-S4 (no room) / REQ-C03
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let consult = FakeConsult::new(vec![]);
+        let r = review_opts(
+            dir.path(),
+            POOL_WINDOW,
+            with_context(&rules, &"x".repeat(1_200)),
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await;
+        match r {
+            Err(e @ ReviewError::TooLargeForBatch { .. }) => {
+                let m = e.to_string();
+                assert!(m.contains("docs/review-context.md"), "{m}");
+                assert!(
+                    m.contains(&format!("limit {}", limit_of(POOL_WINDOW))),
+                    "{m}"
+                );
+            }
+            other => panic!(
+                "expected TooLargeForBatch, got {:?}",
+                other.map(|o| o.summary.batches_planned)
+            ),
+        }
+        assert_eq!(consult.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_suppressions_reach_every_prompt_masked_under_their_heading() {
+        // C-S15
+        let key = concat!("sk-ant-", "api03-AAAAAAAAAAAAAAAAAAAA"); // allow-secret-scan
+        let dir = sized_workspace(3, 300);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let options = with_suppressions(
+            &rules,
+            &format!(
+                "[[suppress]]\nfile = \"config.py\"\nline = 135\nreason = \"Ratified; old key {key} is revoked\"\n\n\
+                 [[suppress]]\nfile = \"app.py\"\nlines = [140, 160]\ntitle = \"B*\"\ncategory = \"logic-error\"\n\
+                 reason = \"Intended propagation\"\n"
+            ),
+        );
+        let consult = FakeConsult::new(vec![]);
+        review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        let prompts = consult.prompts.lock().expect("lock");
+        assert_eq!(prompts.len(), 3, "fixture: one file per batch");
+        for p in prompts.iter() {
+            assert!(p.contains(SUPPRESSIONS_HEADING), "{p}");
+            assert!(
+                p.contains("- file: config.py; line: 135; reason: Ratified; old key <redacted:"),
+                "{p}"
+            );
+            assert!(
+                p.contains(
+                    "- file: app.py; lines: 140-160; category: logic-error; title: B*; reason: Intended propagation"
+                ),
+                "{p}"
+            );
+            assert!(!p.contains(key));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_suppressions_block_is_charged_against_each_batch_like_the_context() {
+        // C-S15 ("planned counting it")
+        let dir = workspace(12);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let mut toml = String::new();
+        for i in 1..=60 {
+            toml.push_str(&format!(
+                "[[suppress]]\nfile = \"f{i}.py\"\nline = {i}\nreason = \"{}\"\n\n",
+                "Ratified long ago in an earlier round. ".repeat(3)
+            ));
+        }
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_suppressions(&rules, &toml),
+            None,
+            &[],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert!(
+            out.summary.batches_planned > 1,
+            "{}",
+            out.summary.batches_planned
+        );
+        let limit = limit_of(POOL_WINDOW * 10);
+        for p in consult.prompts.lock().expect("lock").iter() {
+            assert!(prompt_tokens(p) <= limit, "{} > {limit}", prompt_tokens(p));
+        }
+    }
+
+    #[tokio::test]
+    async fn without_review_rules_the_prompts_carry_no_rules_block() {
+        // C-S8 (prompts)
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let plain = FakeConsult::new(vec![]);
+        review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            ReviewOptions::default(),
+            None,
+            &[],
+            &plain,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        let empty = FakeConsult::new(vec![]);
+        review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_suppressions(&rules, ""),
+            None,
+            &[],
+            &empty,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        let a = plain.prompts.lock().expect("lock");
+        let b = empty.prompts.lock().expect("lock");
+        assert!(!a[0].contains(REVIEW_CONTEXT_HEADING) && !a[0].contains(SUPPRESSIONS_HEADING));
+        assert_eq!(*a, *b, "an empty suppression set adds nothing");
+    }
+
+    #[tokio::test]
+    async fn the_approval_counts_the_batches_the_run_makes_with_the_review_rules() {
+        // REQ-C03 across plan_review and run_review (the approved count is the run's).
+        let dir = workspace(12);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let options = with_context(&rules, &large_context());
+        let git = FakeGit::from(&[(
+            "ls-files --others --ignored --exclude-standard --directory -z -- .",
+            Ok(""),
+        )]);
+        let guard = |p: &Path| -> Result<PathBuf, ReviewError> { Ok(p.to_path_buf()) };
+        let registry = LanguageRegistry::new();
+        let pool = vec![("m".to_string(), Some(POOL_WINDOW * 10))];
+        let input = ReviewInput::Directory(dir.path().to_path_buf());
+        let plan = plan_review(
+            &input,
+            dir.path(),
+            &git,
+            &guard,
+            &|_| false,
+            &registry,
+            &pool,
+            None,
+            &options,
+        )
+        .expect("plans");
+        assert!(
+            plan.batches > 1,
+            "the approval counts the rules: {}",
+            plan.batches
+        );
+        let consult = FakeConsult::new(vec![]);
+        let client = gate_always("real_defect");
+        let out = run_review(
+            ReviewRequest {
+                input,
+                workspace: dir.path(),
+                timeout_secs: None,
+                deadline: None,
+                max_rotations: 2,
+                retry_disabled: false,
+                agent_timeout_secs: 2_335,
+                approved_batches: Some(plan.batches),
+                approved_digest: None,
+                prep_started: None,
+                options,
+            },
+            ReviewDeps {
+                git: &git,
+                guard: &guard,
+                is_ignored: &|_| false,
+                registry: &registry,
+                pool: &pool,
+                consult: &consult,
+                gate: Gate::new(&client, chain(), 61_000),
+                clock: &FakeClock::default(),
+                rag: None,
+            },
+        )
+        .await
+        .expect("the run splits as approved");
+        assert_eq!(out.summary.batches_planned, plan.batches);
     }
 }

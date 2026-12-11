@@ -41,6 +41,7 @@ use magi_rs::review::pipeline::{
 use magi_rs::review::report::{
     distinct_key, failed_batch_lines, render_batch_reports, render_text, summary_json,
 };
+use magi_rs::review::rules::ReviewOptions;
 use magi_rs::review::secrets::{
     is_hidden_format_char, mask_secrets, mask_secrets_in_views, views_hold_key_block,
     KEY_BLOCK_WITHHELD,
@@ -1823,6 +1824,7 @@ impl CodeReviewRunner for ProductionReviewRunner {
             &self.registry,
             &self.parts.pool,
             Some(&rag),
+            &ReviewOptions::default(),
         )?;
         Ok(ReviewPlan {
             input,
@@ -1953,6 +1955,7 @@ impl CodeReviewRunner for ProductionReviewRunner {
                     approved_batches: Some(plan.batches),
                     approved_digest: plan.digest.map(|d| *d),
                     prep_started: Some(prep_started),
+                    options: ReviewOptions::default(),
                 },
                 ReviewDeps {
                     git: &self.git,
