@@ -1933,6 +1933,19 @@ class ProbePathTests(unittest.TestCase):
                 _dependency_root("magi-core", {"packages": packages}, lock)
 
 
+class ScriptedSeatMarkerTests(unittest.TestCase):
+    """The scripted backend picks a seat by a line magi-core's own prompt carries."""
+
+    def test_every_seat_prompt_carries_the_marker_of_its_own_seat_only(self) -> None:
+        for seat in runs.SEATS:
+            prompt = _registry_source("magi-core", "src/prompts_md/%s.md" % seat)
+            with self.subTest(seat=seat):
+                # [CP2-13-C2] The backend serves a seat only when its marker appears exactly once (D7 contract).
+                self.assertEqual(1, prompt.count(runs.SEAT_MARKER % seat))
+                for other in set(runs.SEATS) - {seat}:
+                    self.assertNotIn(runs.SEAT_MARKER % other, prompt)
+
+
 def _rust_fn_body(text: str, signature: str) -> str:
     """The body of the method whose declaration starts with *signature*, up to its closing brace.
 
