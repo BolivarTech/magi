@@ -2,7 +2,7 @@
 // Version: 0.27.2
 // Date: 2026-12-09
 
-//! Review rules: the round's context file and the suppressions file (REQ-C01â€“C08, C13).
+//! Review rules: the round's context file and the suppressions file (REQ-C01–C08, C13).
 //!
 //! Both files are user input bound for the trio, so each loader validates them completely
 //! before any spend: a bounded read, UTF-8, a private-key block refused whole, and (for the
@@ -143,7 +143,7 @@ pub struct ReviewOptions {
 /// `is not a regular file`, `is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)`,
 /// `is not UTF-8`, `holds a private-key block`.
 ///
-/// Complexity: O(n) in the file's bytes, n â‰¤ [`MAX_CONTEXT_FILE_BYTES`].
+/// Complexity: O(n) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`].
 pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
     let fail = |cause: String| rules_error(CONTEXT_KEY, shown, cause);
     let text = read_text(
@@ -207,7 +207,7 @@ pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, R
 /// | a bad `title` | ``entry {n}: key `title` must be a non-empty pattern of at most 256 characters`` |
 /// | only `file` and `reason` | ``entry {n}: too broad: declare `line`, `lines`, `category` or `title` `` |
 ///
-/// Complexity: O(n) in the file's bytes, n â‰¤ 65 536.
+/// Complexity: O(n) in the file's bytes, n ≤ 65 536.
 pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
     let fail = |cause: String| rules_error(SUPPRESS_KEY, shown, cause);
     let text = read_text(
@@ -418,7 +418,7 @@ fn line_range(value: &toml::Value) -> Option<(u32, u32)> {
 
 /// Matches `text` against a title glob: `*` any sequence (empty too), `?` exactly one char;
 /// everything else literal (no regex, no classes); case-sensitive; whole-text match.
-/// O(|text| Â· |pattern|), linear in the title for a pattern bounded by
+/// O(|text| · |pattern|), linear in the title for a pattern bounded by
 /// `MAX_TITLE_PATTERN_CHARS`; no backtracking blow-up.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
@@ -792,7 +792,7 @@ mod tests {
         let set = load_suppressions(&path, "rules/s.toml").expect("loads");
         assert!(set.entries().is_empty());
         // [CP2-11-C1] `suppress = []` is a file with no entries (REQ-C05), not the
-        // Â«not an array of tablesÂ» row.
+        // «not an array of tables» row.
         let path = write(dir.path(), "e.toml", b"suppress = []\n");
         let set = load_suppressions(&path, "rules/e.toml").expect("an empty array loads");
         assert!(set.entries().is_empty());
