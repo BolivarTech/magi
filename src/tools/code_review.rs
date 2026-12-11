@@ -3017,6 +3017,39 @@ mod tests {
     }
 
     #[test]
+    fn the_code_review_doc_documents_the_rules_contract_for_consumers() {
+        let doc =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/code-review.md"))
+                .expect("docs/code-review.md must be readable")
+                .replace('\r', "");
+        for needle in [
+            "### Round context and suppressions",
+            "`--context`",
+            "`--suppress`",
+            "`context_file`",
+            "`suppress_file`",
+            "`[[suppress]]`",
+            "`suppressed`",
+            "`suppressions_unused`",
+            "`suppressed_reported_by`",
+            "`verdict_may_rest_on_suppressed`",
+            "`rules_files_in_change`",
+            "`rules_files_uncommitted`",
+            "`gate_dropped`",
+            "## Suppressed",
+            "8 192",
+            // Both refusal causes, verbatim (error strings, never humanized).
+            "is a path the review never sends",
+            "is excluded by .gitignore",
+        ] {
+            assert!(
+                doc.contains(needle),
+                "docs/code-review.md does not document `{needle}`"
+            );
+        }
+    }
+
+    #[test]
     fn the_input_schema_names_the_seven_input_forms_and_the_context_field() {
         // Renamed from `the_input_schema_names_the_seven_input_forms` (REQ-C09 adds `context`).
         let t = CodeReviewTool::new(Arc::new(FakeRunner::default()), false);
