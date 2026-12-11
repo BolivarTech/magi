@@ -1709,18 +1709,51 @@ class GitConfigTests(unittest.TestCase):
     # MAGI FIX (S6 loop 18, F1a1-melchior): git_env() drops every GIT_* variable
     # on the grounds that none changes what the product's git sees, with
     # nothing checking the product's environment against that claim.
+    #: The chain the review's git is spawned with: the cleared environment, the tool allowlist, the
+    #: operator's forwarded configuration (since v0.27.0, 8bcfa21e), then the variables it fixes.
+    _SPAWN_CHAIN = (r"\.env_clear\(\)\s*\.envs\(tool_child_env\(\)\)"
+                    r"\s*\.envs\(self\.operator_env\.iter\(\)\.map\([^;]*?\)\)"
+                    r"((?:\s*\.env\([^)]*\))*);")
+
     def test_every_git_variable_the_product_passes_is_one_the_harness_assessed(self) -> None:
         allowlist = one_definition(_source("src/tools/proc_group.rs"),
                                    r"pub\(crate\) const TOOL_ENV_ALLOWLIST: &\[&str\] = &\[(.*?)\];",
                                    "src/tools/proc_group.rs", re.S)
-        spawn = one_definition(_source("src/system/review_git.rs"),
-                               r"\.env_clear\(\)\s*\.envs\(tool_child_env\(\)\)((?:\s*\.env\([^)]*\))*);",
-                               "src/system/review_git.rs")
+        spawn = one_definition(without_comments(_source("src/system/review_git.rs")), self._SPAWN_CHAIN,
+                               "src/system/review_git.rs", re.S)
         inherited = {name for name in re.findall(r'"([^"]*)"', without_comments(allowlist.group(1)))
                      if name.upper().startswith(runs.GIT_ENV_PREFIX)}
-        fixed = set(re.findall(r'\.env\("([^"]*)"', without_comments(spawn.group(1))))
+        fixed = set(re.findall(r'\.env\("([^"]*)"', spawn.group(1)))
         self.assertTrue(fixed, "the git spawn sets no variable of its own: the pattern lost its subject")
         self.assertEqual(set(runs.PRODUCT_GIT_VARIABLES), inherited | fixed)
+
+    def test_the_operator_variables_the_harness_forwards_are_the_ones_the_product_forwards(self) -> None:
+        source = without_comments(_source("src/system/review_git.rs"))
+        listing = one_definition(source, r"const OPERATOR_GIT_LOCATION_ENV: &\[&str\] = &\[(.*?)\];",
+                                 "OPERATOR_GIT_LOCATION_ENV", re.S)
+        count = one_definition(source, r'const OPERATOR_GIT_CONFIG_COUNT: &str = "([^"]*)";',
+                               "OPERATOR_GIT_CONFIG_COUNT")
+        names = set(re.findall(r'"([^"]*)"', listing.group(1)))
+        if re.search(r"\bOPERATOR_GIT_CONFIG_COUNT\b", listing.group(1)):
+            names.add(count.group(1))
+        self.assertIn("GIT_CONFIG_COUNT", names, "the listing lost its count: the pattern lost its subject")
+        self.assertEqual({n for n in names if n.startswith(runs.GIT_ENV_PREFIX)},
+                         set(runs.PRODUCT_OPERATOR_GIT_VARIABLES))
+        formats = set(re.findall(r'format!\("(GIT_CONFIG_(?:KEY|VALUE)_)\{n\}"\)', source))
+        self.assertEqual(set(runs.PRODUCT_OPERATOR_GIT_PREFIXES), formats)
+        cap = one_definition(source, r"const MAX_OPERATOR_GIT_CONFIG_ENTRIES: usize = (\d+);",
+                             "MAX_OPERATOR_GIT_CONFIG_ENTRIES")
+        self.assertEqual(int(cap.group(1)), runs.PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES)
+
+    def test_a_new_fixed_variable_in_the_spawn_turns_the_sync_red(self) -> None:
+        # H-S2: a variable the product starts passing and the harness never assessed must fail the check.
+        source = without_comments(_source("src/system/review_git.rs"))
+        mutated = source.replace('.env("GIT_NO_LAZY_FETCH", "1")',
+                                 '.env("GIT_NO_LAZY_FETCH", "1")\n            .env("GIT_CEILING_DIRECTORIES", "/")', 1)
+        self.assertNotEqual(source, mutated, "the anchor of the mutation moved")
+        spawn = one_definition(mutated, self._SPAWN_CHAIN, "mutated review_git.rs", re.S)
+        fixed = set(re.findall(r'\.env\("([^"]*)"', spawn.group(1)))
+        self.assertNotEqual(set(runs.PRODUCT_GIT_VARIABLES), fixed | {"GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"})
 
 
 class SecretPrefixDocTests(unittest.TestCase):

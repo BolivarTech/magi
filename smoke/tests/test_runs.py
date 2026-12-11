@@ -1355,5 +1355,42 @@ class LogScanLinkTests(unittest.TestCase):
         self.assertEqual(["planted.log (%s)" % runs.HARD_LINKED], unreadable)
 
 
+class GitEnvTests(unittest.TestCase):
+    """git_env() drops git's own variables and forwards the operator's, as the product does."""
+
+    def _env(self, values):
+        with mock.patch.dict("os.environ", values, clear=True):
+            return runs.git_env()
+
+    def test_repository_selectors_are_dropped(self) -> None:
+        env = self._env({"PATH": "p", "GIT_DIR": "/x", "GIT_WORK_TREE": "/y", "GIT_INDEX_FILE": "/z"})
+        self.assertEqual({"PATH": "p"}, env)
+
+    def test_the_operator_configuration_is_forwarded(self) -> None:
+        values = {"GIT_CONFIG_GLOBAL": "/g", "GIT_CONFIG_SYSTEM": "/s", "GIT_CONFIG_NOSYSTEM": "1",
+                  "GIT_CONFIG_PARAMETERS": "'core.x'='y'", "XDG_CONFIG_HOME": "/xdg"}
+        self.assertEqual(values, self._env(values))
+
+    def test_config_entries_are_forwarded_below_the_count_only(self) -> None:
+        env = self._env({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile",
+                         "GIT_CONFIG_VALUE_0": "/ignore", "GIT_CONFIG_KEY_1": "k", "GIT_CONFIG_VALUE_1": "v"})
+        self.assertEqual({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile",
+                          "GIT_CONFIG_VALUE_0": "/ignore"}, env)
+
+    def test_a_count_that_is_not_digits_forwards_no_entry(self) -> None:
+        env = self._env({"GIT_CONFIG_COUNT": "+1", "GIT_CONFIG_KEY_0": "k", "GIT_CONFIG_VALUE_0": "v"})
+        self.assertEqual({"GIT_CONFIG_COUNT": "+1"}, env)
+
+    def test_entries_past_the_product_cap_are_not_forwarded(self) -> None:
+        cap = runs.PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES
+        values = {"GIT_CONFIG_COUNT": str(cap + 1)}
+        for n in range(cap + 1):
+            values["GIT_CONFIG_KEY_%d" % n] = "k%d" % n
+            values["GIT_CONFIG_VALUE_%d" % n] = "v"
+        env = self._env(values)
+        self.assertIn("GIT_CONFIG_KEY_%d" % (cap - 1), env)
+        self.assertNotIn("GIT_CONFIG_KEY_%d" % cap, env)
+
+
 if __name__ == "__main__":
     unittest.main()
