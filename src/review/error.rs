@@ -275,7 +275,12 @@ mod tests {
             },
             ReviewError::Protected(t.clone()),
             ReviewError::NotRegularFile(t.clone()),
-            ReviewError::EgressSecret { path: t },
+            ReviewError::EgressSecret { path: t.clone() },
+            ReviewError::RulesFile {
+                key: "suppress_file",
+                path: t.clone(),
+                cause: t,
+            },
         ]
     }
 
