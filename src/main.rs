@@ -664,6 +664,13 @@ struct CodeReviewArgs {
     /// Review the staged, unstaged and untracked changes.
     #[arg(long)]
     uncommitted: bool,
+    /// A Markdown file of round context (ratified decisions, known false positives), sent to
+    /// the trio with every batch; replaces [code_review].context_file for this run.
+    #[arg(long, value_name = "FILE")]
+    context: Option<PathBuf>,
+    /// A TOML file of findings to suppress; replaces [code_review].suppress_file for this run.
+    #[arg(long, value_name = "FILE")]
+    suppress: Option<PathBuf>,
 }
 
 /// Arguments of the decide subcommand.
@@ -22976,6 +22983,112 @@ mod code_review_surface_tests {
     use magi_rs::review::error::ReviewError;
     use magi_rs::review::input::ReviewInput;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn the_rules_options_parse_beside_any_input_form() {
+        for form in [
+            &["--uncommitted"][..],
+            &["--from", "a", "--to", "b"],
+            &["src"],
+            &[],
+        ] {
+            let mut argv = vec![
+                "magi-rs",
+                "code-review",
+                "--context",
+                "docs/c.md",
+                "--suppress",
+                "docs/s.toml",
+            ];
+            argv.extend_from_slice(form);
+            let a = Args::try_parse_from(argv).expect("the rules options are not input forms");
+            match a.command {
+                Some(TopCmd::CodeReview(ref c)) => {
+                    assert_eq!(c.context.as_deref(), Some(Path::new("docs/c.md")));
+                    assert_eq!(c.suppress.as_deref(), Some(Path::new("docs/s.toml")));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_subcommand_resolves_its_rules_files_before_it_probes_or_plans() {
+        // Source-order guard (REQ-C11: refused before spending). It reads
+        // `run_code_review_subcommand`'s source text: if a rename breaks it, fix the anchors, do not
+        // delete it. `\r` is stripped: rustfmt writes CRLF on Windows.
+        // [CP2-6-C1] `//` comments are stripped before scanning: a commented-out anchor left above
+        // the probe would otherwise satisfy the order while the product probes first (false green).
+        // [CP2-7-C1] The strip is textual: a `//` inside a string literal (a URL, a regex) also cuts
+        // the rest of its line. That fails closed (a lost anchor turns the test red), so a red here
+        // after an edit of `main.rs` is read first as a cut anchor, not as product drift.
+        // [CP2-7-C5] Block comments (`/* … */`, `/** … */`) are cut first, then `//` comments: an anchor
+        // parked in either kind above the probe would satisfy the order while the product probes first.
+        // An unclosed `/*` cuts to the end of the file: anchors vanish and the test fails red (closed).
+        // [CP2-8-C8] Rust block comments NEST (`/* a /* b */ c */` is one comment): the strip counts
+        // depth, so text after an inner `*/` stays cut. A flat strip would leave `c` visible, and an
+        // anchor there would pass with the product probing first. Declared limit: string literals are
+        // not stripped; a literal carrying a whole anchor call with its argument list is not a
+        // plausible edit, and a `/*` or `//` inside one only cuts more text (fails red).
+        let raw = include_str!("main.rs").replace('\r', "");
+        let mut src = String::with_capacity(raw.len());
+        let mut depth = 0usize;
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek()) {
+                ('/', Some('*')) => {
+                    chars.next();
+                    depth += 1;
+                }
+                ('*', Some('/')) if depth > 0 => {
+                    chars.next();
+                    depth -= 1;
+                }
+                _ if depth == 0 => src.push(c),
+                _ => {}
+            }
+        }
+        let src: String = src
+            .lines()
+            .map(|l| l.find("//").map_or(l, |i| &l[..i]))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // [CP2-17-C2] The scan stops where this test's own module is declared, so the needles in
+        // its literals can never satisfy it (moved above the function, the anchor fails loudly).
+        // `#[cfg(test)]` is no boundary: main.rs carries several before the function.
+        let src = &src[..src
+            .find("mod code_review_surface_tests")
+            .unwrap_or(src.len())]; // [RD17-2] rustfmt layout
+        let start = src
+            .find("async fn run_code_review_subcommand(")
+            .expect("anchor not found: fix the anchor, do not delete the test");
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").expect("end of the function")];
+        let resolved = body
+            .find(".resolve(args.context.as_deref(), args.suppress.as_deref())")
+            .expect("the subcommand resolves its rules files through ReviewRulesConfig");
+        let probed = body.find("probe_and_report(").expect("the probe call");
+        let planned = body
+            .find("runner.plan(&input, options)")
+            .expect("the plan takes the resolved options");
+        assert!(
+            resolved < probed,
+            "the rules files must be resolved before the probe"
+        ); // [RD7-1] rustfmt layout
+        assert!(resolved < planned, "and before the plan");
+    }
+
+    #[test]
+    fn a_rules_file_error_is_a_refusal_with_its_own_run_log_name() {
+        // Guardian of B's arms (green by design once B compiles; mutate the arm to `=> 1` → red).
+        let e = ReviewError::RulesFile {
+            key: "--suppress",
+            path: "docs/s.toml".into(),
+            cause: "does not exist".into(),
+        };
+        assert_eq!(review_error_exit(&e), EXIT_CONFIG_REFUSED);
+        assert_eq!(review_error_cause_name(&e), "rules_file");
+    }
 
     /// `magi-rs code-review <argv>` as the review input the subcommand runs.
     fn input_of(argv: &[&str]) -> ReviewInput {

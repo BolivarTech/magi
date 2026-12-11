@@ -995,6 +995,38 @@ pub(crate) fn check_review_input(workspace: &Path, input: &ReviewInput) -> Resul
     }
 }
 
+/// What a surface resolves a review's rules files against: the workspace root and its
+/// `[code_review]` section (REQ-C09, C11). One per session (TUI, tool) or run (subcommand).
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct ReviewRulesConfig {
+    /// The workspace root.
+    workspace: PathBuf,
+    /// The effective `[code_review]` section.
+    section: magi_rs::review::config::CodeReviewSection,
+}
+
+#[cfg(test)]
+impl ReviewRulesConfig {
+    /// A rules configuration over `workspace` and `section`.
+    pub(crate) fn new(
+        workspace: PathBuf,
+        section: magi_rs::review::config::CodeReviewSection,
+    ) -> Self {
+        Self { workspace, section }
+    }
+
+    /// Resolves the rules files of one review (stub).
+    pub(crate) fn resolve(
+        &self,
+        _context: Option<&Path>,
+        _suppress: Option<&Path>,
+    ) -> Result<ReviewOptions, ReviewError> {
+        let _ = (&self.workspace, &self.section);
+        todo!()
+    }
+}
+
 /// The agent tool `code-review`.
 ///
 /// Its lock, and the runner's (`follow_up`), recover a poisoned mutex
@@ -5940,6 +5972,70 @@ mod tests {
             !consult.0.lock().expect("lock").is_empty(),
             "the trio is reached"
         );
+    }
+
+    #[test]
+    fn the_rules_config_resolves_through_the_workspace_guard() {
+        let (_tmp, ws) = guarded_workspace(); // `fuera/x.rs` sits beside `ws`
+        std::fs::create_dir_all(ws.join("docs")).expect("docs");
+        std::fs::write(ws.join("docs").join("s.toml"), RULES_SUPPRESSIONS).expect("s.toml");
+        let section: magi_rs::review::config::CodeReviewSection =
+            toml::from_str("model = \"g\"\nmin_confidence = 0.5\n").expect("section");
+        let rules = ReviewRulesConfig::new(ws.clone(), section);
+        let options = rules
+            .resolve(None, Some(Path::new("docs/s.toml")))
+            .expect("inside the workspace");
+        assert_eq!(options.suppressions.expect("loaded").path(), "docs/s.toml");
+        let outside = rules.resolve(Some(Path::new("../fuera/x.rs")), None);
+        assert!(
+            matches!(
+                outside,
+                Err(ReviewError::RulesFile {
+                    key: "--context",
+                    ..
+                })
+            ),
+            "{:?}",
+            outside.err()
+        );
+    }
+
+    #[test]
+    fn the_rules_config_refuses_what_gitignore_excludes_or_the_review_never_sends() {
+        // [CP2-13-C4] C-S20 / REQ-C11 [U-CP2-2], end to end over a real repository: the production
+        // predicate is the review's named-file rule (`a_named_file_that_gitignore_matches_is_refused…`).
+        // The causes are C2's constants (private from its Green), so their text is pinned here.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical");
+        git_in(&ws, &["init", "-q"]);
+        std::fs::write(ws.join(".gitignore"), "local.md\n").expect(".gitignore");
+        std::fs::write(ws.join("local.md"), "ratified\n").expect("local.md");
+        std::fs::create_dir_all(ws.join(".magi")).expect(".magi");
+        std::fs::write(ws.join(".magi").join("notes.md"), "ratified\n").expect("notes.md");
+        std::fs::write(ws.join("kept.md"), "ratified\n").expect("kept.md");
+        let section: magi_rs::review::config::CodeReviewSection =
+            toml::from_str("model = \"g\"\nmin_confidence = 0.5\n").expect("section");
+        let rules = ReviewRulesConfig::new(ws, section);
+        for (path, cause) in [
+            ("local.md", "is excluded by .gitignore"),
+            (".magi/notes.md", "is a path the review never sends"),
+        ] {
+            match rules.resolve(Some(Path::new(path)), None) {
+                Err(
+                    e @ ReviewError::RulesFile {
+                        key: "--context", ..
+                    },
+                ) => {
+                    assert!(e.to_string().contains(cause), "{path}: {e}");
+                }
+                other => panic!("{path}: expected RulesFile naming --context, got {other:?}"),
+            }
+        }
+        // The control: untracked and not ignored still loads (REQ-C17 admits it).
+        let kept = rules
+            .resolve(Some(Path::new("kept.md")), None)
+            .expect("an untracked file loads");
+        assert!(kept.context.is_some(), "kept.md is the context in use");
     }
 
     /// Runs git in `dir` with a local identity and no autocrlf.

@@ -1363,16 +1363,23 @@ pub(crate) struct TuiCodeReviewCommand {
     pub ignored_flags: Vec<String>,
     /// `--no-memory`: the review runs without the review stores, as on the other surfaces.
     pub no_memory: bool,
+    /// `--context`: the round context file of this review.
+    pub context: Option<PathBuf>,
+    /// `--suppress`: the suppression file of this review.
+    pub suppress: Option<PathBuf>,
 }
 
 impl Default for TuiCodeReviewCommand {
-    /// A bare `/code-review`: the `HEAD` commit, no total, no ignored flag, with the stores.
+    /// A bare `/code-review`: the `HEAD` commit, no total, no ignored flag, with the stores,
+    /// and no rules file but the session's `[code_review]` ones.
     fn default() -> Self {
         Self {
             input: magi_rs::review::input::ReviewInput::Commit(None),
             timeout: None,
             ignored_flags: Vec::new(),
             no_memory: false,
+            context: None,
+            suppress: None,
         }
     }
 }
@@ -1436,6 +1443,22 @@ fn runner_for_command(
                 .into(),
         )),
     }
+}
+
+/// The runner a command runs on and its plan with the resolved options (stub).
+#[cfg(test)]
+fn plan_tui_code_review(
+    _cmd: &TuiCodeReviewCommand,
+    _runner: Arc<dyn crate::tools::code_review::CodeReviewRunner>,
+    _rules: &crate::tools::code_review::ReviewRulesConfig,
+) -> Result<
+    (
+        Arc<dyn crate::tools::code_review::CodeReviewRunner>,
+        crate::tools::code_review::ReviewPlan,
+    ),
+    magi_rs::review::error::ReviewError,
+> {
+    todo!()
 }
 
 #[cfg(test)]
@@ -1621,6 +1644,8 @@ pub(crate) fn parse_tui_code_review(
         timeout: args.timeout,
         ignored_flags,
         no_memory: args.no_memory,
+        context: None,
+        suppress: None,
     })
 }
 
@@ -9947,6 +9972,126 @@ end"
         assert!(text.contains("restart"), "{text}");
         assert!(text.contains("/login"), "{text}");
         assert!(code_review_unavailable_message(None).contains("restart"));
+    }
+
+    /// Records the options of every plan it is asked for.
+    #[derive(Default)]
+    struct OptionsRecorder {
+        seen: std::sync::Mutex<Vec<magi_rs::review::rules::ReviewOptions>>,
+    }
+    #[async_trait::async_trait]
+    impl crate::tools::code_review::CodeReviewRunner for OptionsRecorder {
+        fn plan(
+            &self,
+            input: &magi_rs::review::input::ReviewInput,
+            options: magi_rs::review::rules::ReviewOptions,
+        ) -> Result<crate::tools::code_review::ReviewPlan, magi_rs::review::error::ReviewError>
+        {
+            self.seen.lock().expect("lock").push(options);
+            Ok(crate::tools::code_review::ReviewPlan::unchecked_for_test(
+                input.clone(),
+                1,
+                1,
+            ))
+        }
+        async fn run(
+            &self,
+            _plan: crate::tools::code_review::ReviewPlan,
+            _budget: crate::tools::code_review::ReviewBudget,
+            _c: &tokio_util::sync::CancellationToken,
+        ) -> Result<crate::tools::code_review::Rendered, magi_rs::review::error::ReviewError>
+        {
+            Err(magi_rs::review::error::ReviewError::Io("unused".into()))
+        }
+        fn holds_review_stores(&self) -> bool {
+            false
+        }
+    }
+
+    /// A canonical workspace with `docs/s.toml` and `docs/cli.toml`, and its rules config whose
+    /// toml names `docs/s.toml`.
+    fn tui_rules() -> (
+        tempfile::TempDir,
+        crate::tools::code_review::ReviewRulesConfig,
+    ) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical");
+        std::fs::create_dir_all(ws.join("docs")).expect("docs");
+        for name in ["s.toml", "cli.toml"] {
+            std::fs::write(
+                ws.join("docs").join(name),
+                "[[suppress]]\nfile = \"src/a.rs\"\nline = 1\nreason = \"ratified\"\n",
+            )
+            .expect("write");
+        }
+        let section: magi_rs::review::config::CodeReviewSection = toml::from_str(
+            "model = \"g\"\nmin_confidence = 0.5\nsuppress_file = \"docs/s.toml\"\n",
+        )
+        .expect("section");
+        (
+            tmp,
+            crate::tools::code_review::ReviewRulesConfig::new(ws, section),
+        )
+    }
+
+    #[test]
+    fn the_tui_applies_the_context_and_suppress_options() {
+        let cmd = parse_tui_code_review(
+            "/code-review --context docs/c.md --suppress docs/s.toml --uncommitted",
+        )
+        .expect("parses");
+        assert_eq!(
+            cmd.context.as_deref(),
+            Some(std::path::Path::new("docs/c.md"))
+        );
+        assert_eq!(
+            cmd.suppress.as_deref(),
+            Some(std::path::Path::new("docs/s.toml"))
+        );
+        assert_eq!(cmd.input, magi_rs::review::input::ReviewInput::Uncommitted);
+        assert!(cmd.ignored_flags.is_empty(), "{:?}", cmd.ignored_flags);
+    }
+
+    #[test]
+    fn a_tui_review_plans_with_what_the_toml_and_its_flags_resolve_to() {
+        // C-S10 (TUI side): the session's toml applies; `--suppress` replaces it for one review.
+        let (_tmp, rules) = tui_rules();
+        let recorder = Arc::new(OptionsRecorder::default());
+        let bare = parse_tui_code_review("/code-review").expect("parses");
+        plan_tui_code_review(&bare, recorder.clone(), &rules).expect("plans");
+        let flagged =
+            parse_tui_code_review("/code-review --suppress docs/cli.toml").expect("parses");
+        plan_tui_code_review(&flagged, recorder.clone(), &rules).expect("plans");
+        let seen = recorder.seen.lock().expect("lock").clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], rules.resolve(None, None).expect("toml"));
+        assert_eq!(
+            seen[1].suppressions.as_ref().expect("loaded").path(),
+            "docs/cli.toml"
+        );
+    }
+
+    #[test]
+    fn a_tui_rules_path_outside_the_workspace_is_refused_before_any_plan() {
+        let (_tmp, rules) = tui_rules();
+        let recorder = Arc::new(OptionsRecorder::default());
+        let cmd = parse_tui_code_review("/code-review --context ../x.md").expect("parses");
+        let planned = plan_tui_code_review(&cmd, recorder.clone(), &rules);
+        assert!(
+            matches!(
+                planned,
+                Err(magi_rs::review::error::ReviewError::RulesFile {
+                    key: "--context",
+                    ..
+                })
+            ),
+            "{:?}",
+            planned.err()
+        );
+        assert!(
+            recorder.seen.lock().expect("lock").is_empty(),
+            "nothing was planned"
+        );
     }
 
     #[test]
