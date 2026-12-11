@@ -302,11 +302,16 @@ pub struct BatchMetrics {
 /// the gate did not filter and at their severity after the agreement weight; then the review's
 /// own sections: batches and their failures, the gate's counts (and, once, what stopped it),
 /// the models skipped after an HTTP 400, the models dropped after repeated server failures, the
-/// findings of the main list with their gate verdict
+/// rules files in use and their state (in the reviewed change, uncommitted), the unused
+/// suppression entries, the mages that reported suppressed findings and the non-approving
+/// verdicts that may rest on them, the findings of the main list with their gate verdict
 /// (every cause and the HTTP status of a 413/422 that ended its chain, the deciding model, its
-/// lean and confidence, the models it skipped), the filtered ones listed apart, the
+/// lean and confidence, the models it skipped), the filtered ones listed apart, the suppressed
+/// ones under `## Suppressed` with their entry and reason, the
 /// discarded and symbol-unverified findings, the skipped files and the other declarations of
-/// the summary. The whole text is redacted as it is returned.
+/// the summary. Without rules files none of the rules lines or sections is written. Every path,
+/// reason and title from the suppressions file or a model is written through `listed`
+/// (redacted, then control characters escaped). The whole text is redacted as it is returned.
 ///
 /// # Arguments
 ///
@@ -477,6 +482,7 @@ fn write_review_section(out: &mut String, s: &ReviewSummary, unshown: usize) -> 
         }
         writeln!(out, "context left out: {}", trimmed.join("; "))?;
     }
+    write_rules_notices(out, s)?;
     if unshown > 0 {
         writeln!(
             out,
@@ -498,6 +504,7 @@ fn write_review_section(out: &mut String, s: &ReviewSummary, unshown: usize) -> 
             write_finding(out, f, v)?;
         }
     }
+    write_suppressed(out, &s.suppressed)?;
     write_discarded(out, "Discarded", &s.discarded)?;
     write_discarded(
         out,
@@ -608,6 +615,104 @@ fn write_finding(out: &mut String, f: &ConsolidatedFinding, v: &GateVerdict) -> 
         writeln!(out, "  {}", escape_controls(line))?;
     }
     Ok(())
+}
+
+/// Writes the `## Review` lines of the review's rules files (REQ-C14, C17, C19) and of its
+/// suppressions (REQ-C07, C16), each only when it has data.
+fn write_rules_notices(out: &mut String, s: &ReviewSummary) -> std::fmt::Result {
+    if let Some(path) = &s.context_file {
+        writeln!(out, "context file: {}", listed(path))?;
+    }
+    if let Some(path) = &s.suppress_file {
+        writeln!(out, "suppression file: {}", listed(path))?;
+    }
+    if !s.rules_files_in_change.is_empty() {
+        writeln!(
+            out,
+            "rules files changed by the reviewed change: {}",
+            listed_all(&s.rules_files_in_change)
+        )?;
+    }
+    if !s.rules_files_uncommitted.is_empty() {
+        writeln!(
+            out,
+            "rules files with uncommitted changes: {}",
+            listed_all(&s.rules_files_uncommitted)
+        )?;
+    }
+    for unused in &s.suppressions_unused {
+        writeln!(
+            out,
+            "unused suppression: entry {} ({}) of {}",
+            unused.entry,
+            listed(&unused.file),
+            listed(&unused.suppress_file)
+        )?;
+    }
+    for (mage, count) in &s.suppressed_reported_by {
+        writeln!(
+            out,
+            "{} reported {count} suppressed findings despite the suppression list",
+            name(mage)
+        )?;
+    }
+    for on in &s.verdict_may_rest_on_suppressed {
+        writeln!(
+            out,
+            "{}'s verdict ({}) may rest on suppressed findings:",
+            name(&on.mage),
+            name(&on.verdict)
+        )?;
+        for sf in on.entries.iter().filter_map(|&i| s.suppressed.get(i)) {
+            let f = &sf.finding;
+            writeln!(
+                out,
+                "  - [{}] {} {}; suppressed: {}",
+                name(&f.reported_severity),
+                location(f.file.as_deref().map(listed).as_deref(), f.line),
+                listed(&f.titles.join(TITLE_JOINER)),
+                listed(&sf.reason)
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes `## Suppressed` (REQ-C06), nothing when no finding was suppressed: each finding at its
+/// reported severity (the gate never saw it), with the entry and file that suppressed it, the
+/// entry's reason and the mages that reported it.
+fn write_suppressed(out: &mut String, list: &[SuppressedFinding]) -> std::fmt::Result {
+    if list.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\n## Suppressed")?;
+    for sf in list {
+        let f = &sf.finding;
+        let categories: Vec<String> = f.categories.iter().map(name).collect();
+        let sources: Vec<String> = f.sources.iter().map(name).collect();
+        writeln!(
+            out,
+            "- [{}] {} {} [{}]; suppressed by entry {} of {}: {} (reported by {})",
+            name(&f.reported_severity),
+            location(f.file.as_deref().map(listed).as_deref(), f.line),
+            listed(&f.titles.join(TITLE_JOINER)),
+            joined(&categories),
+            sf.entry,
+            listed(&sf.suppress_file),
+            listed(&sf.reason),
+            sources.join(", ")
+        )?;
+    }
+    Ok(())
+}
+
+/// `paths`, each [`listed`], joined by `, `. O(total length).
+fn listed_all(paths: &[String]) -> String {
+    paths
+        .iter()
+        .map(|p| listed(p))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Writes one list of discarded findings under `title`, nothing when it is empty.
