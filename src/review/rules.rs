@@ -3,6 +3,15 @@
 // Date: 2026-12-09
 
 //! Review rules: the round's context file and the suppressions file (REQ-C01–C08, C13).
+//!
+//! Both files are user input bound for the trio, so each loader validates them completely
+//! before any spend: a bounded read, UTF-8, a private-key block refused whole, and (for the
+//! suppressions) every entry checked by hand against a fixed schema. An error is a
+//! [`ReviewError::RulesFile`] whose cause is built by the product and names keys only, never a
+//! value from the file and never `toml`'s own message (it echoes the raw line).
+//!
+//! Memory (DD8): everything here lives for one review in plain std collections (`Vec`,
+//! addressed by index); the load is tens to hundreds of objects per review, too few for an arena.
 
 use std::io::Read;
 use std::path::Path;
@@ -29,7 +38,10 @@ pub const MAX_CONTEXT_FILE_BYTES: usize = 8_192;
 pub const MAX_SUPPRESSION_ENTRIES: usize = 100;
 
 /// Every category label a suppression accepts, as the product serializes `Category` (kebab-case).
-pub const CATEGORY_LABELS: [(&str, Category); 16] = [
+///
+/// Validation goes through this table, never through `Category`'s `Deserialize`: that maps any
+/// unknown text to `Other`, so a typo would suppress every `other` finding.
+const CATEGORY_LABELS: [(&str, Category); 16] = [
     ("buffer-overflow", Category::BufferOverflow),
     ("null-deref", Category::NullDeref),
     ("resource-leak", Category::ResourceLeak),
@@ -112,10 +124,25 @@ pub struct ReviewOptions {
     pub suppressions: Option<SuppressionSet>,
 }
 
-/// Loads the context file.
+/// Loads the round's context file (REQ-C01, C02, C04).
+///
+/// The text drops a leading UTF-8 BOM and turns every CRLF into LF; the byte cap applies to the
+/// file as read, before that normalization. A one-line secret is masked with [`mask_secrets`].
+///
+/// # Arguments
+/// * `path` - The file to read (already accepted by the workspace's path guard).
+/// * `shown` - The workspace-relative path with `/`, as messages and the report show it.
+///
+/// # Returns
+/// `None` for an empty or blank file (no context), else the masked context.
 ///
 /// # Errors
-/// [`ReviewError::RulesFile`] with key `context_file`.
+/// [`ReviewError::RulesFile`] with key `context_file` (the resolver rewrites the key when the
+/// path came from the CLI or the agent tool) and one of these causes: `cannot be read`,
+/// `is not a regular file`, `is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)`,
+/// `is not UTF-8`, `holds a private-key block`.
+///
+/// Complexity: O(n) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`].
 pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
     let fail = |cause: String| rules_error(CONTEXT_KEY, shown, cause);
     let text = read_text(
@@ -136,10 +163,50 @@ pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, R
     }))
 }
 
-/// Loads the suppressions file.
+/// Loads and validates the suppressions file (REQ-C05, C08).
+///
+/// The format is strict TOML holding only an array of `[[suppress]]` tables:
+///
+/// ```toml
+/// [[suppress]]
+/// file = "config.py"          # required, workspace-relative with `/`
+/// line = 135                  # or `lines = [140, 160]`; the two exclude each other
+/// category = "logic-error"    # optional, a label the report serializes
+/// title = "Config change*"    # optional glob: `*` any run, `?` one character
+/// reason = "Ratified in round 12"   # required, not blank
+/// ```
+///
+/// Each entry needs at least one of `line`, `lines`, `category` or `title`. An empty file, or
+/// `suppress = []`, is a valid set with no entries. `reason` is kept raw; it is masked where it
+/// is rendered.
+///
+/// # Arguments
+/// * `path` - The file to read (already accepted by the workspace's path guard).
+/// * `shown` - The workspace-relative path with `/`, as messages and the report show it.
 ///
 /// # Errors
-/// [`ReviewError::RulesFile`] with key `suppress_file`.
+/// [`ReviewError::RulesFile`] with key `suppress_file` (the resolver rewrites it like
+/// [`load_context`]'s). Causes, numbering entries from 1 and naming keys, never values:
+///
+/// | Condition | Cause |
+/// |---|---|
+/// | missing, unreadable / not a file | `cannot be read` / `is not a regular file` |
+/// | over 65 536 bytes / not UTF-8 | `is larger than the 65536-byte limit` / `is not UTF-8` |
+/// | invalid TOML | `invalid TOML at line {l}` (or `invalid TOML` without a span) |
+/// | another top-level key | ``unknown top-level key `{k}` `` |
+/// | `suppress` not an array of tables | ``key `suppress` must be an array of tables`` |
+/// | over 100 entries | `more than 100 entries (MAX_SUPPRESSION_ENTRIES): entry 101` |
+/// | an unknown key | ``entry {n}: unknown key `{k}` `` |
+/// | a private-key block in any value | `entry {n}: holds a private-key block` |
+/// | `file` / `reason` missing or blank | ``entry {n}: key `file` is missing or empty`` (same for `reason`) |
+/// | `line` and `lines` together | ``entry {n}: keys `line` and `lines` exclude each other`` |
+/// | a bad `line` | ``entry {n}: key `line` must be an integer of at least 1`` |
+/// | a bad `lines` | ``entry {n}: key `lines` must be [a, b] with 1 <= a <= b`` |
+/// | an unknown `category` | ``entry {n}: key `category` is not a known category`` |
+/// | a bad `title` | ``entry {n}: key `title` must be a non-empty pattern of at most 256 characters`` |
+/// | only `file` and `reason` | ``entry {n}: too broad: declare `line`, `lines`, `category` or `title` `` |
+///
+/// Complexity: O(n) in the file's bytes, n ≤ 65 536.
 pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
     let fail = |cause: String| rules_error(SUPPRESS_KEY, shown, cause);
     let text = read_text(
@@ -245,44 +312,30 @@ fn parse_entry(entry: &toml::Table) -> Result<Suppression, String> {
     if entry.contains_key("line") && entry.contains_key("lines") {
         return Err("keys `line` and `lines` exclude each other".into());
     }
-    let line = match entry.get("line") {
-        None => None,
-        Some(v) => Some(
-            line_number(v)
-                .ok_or_else(|| "key `line` must be an integer of at least 1".to_string())?,
-        ),
-    };
-    let lines = match entry.get("lines") {
-        None => None,
-        Some(v) => Some(
-            line_range(v)
-                .ok_or_else(|| "key `lines` must be [a, b] with 1 <= a <= b".to_string())?,
-        ),
-    };
-    let category = match entry.get("category") {
-        None => None,
-        Some(v) => Some(
-            v.as_str()
-                .and_then(|label| {
-                    CATEGORY_LABELS
-                        .iter()
-                        .find(|(known, _)| *known == label)
-                        .map(|(_, c)| *c)
-                })
-                .ok_or_else(|| "key `category` is not a known category".to_string())?,
-        ),
-    };
-    let title = match entry.get("title") {
-        None => None,
-        Some(v) => Some(
-            v.as_str()
-                .filter(|t| !t.is_empty() && t.chars().count() <= MAX_TITLE_PATTERN_CHARS)
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    "key `title` must be a non-empty pattern of at most 256 characters".to_string()
-                })?,
-        ),
-    };
+    let line = optional(
+        entry,
+        "line",
+        line_number,
+        "key `line` must be an integer of at least 1",
+    )?;
+    let lines = optional(
+        entry,
+        "lines",
+        line_range,
+        "key `lines` must be [a, b] with 1 <= a <= b",
+    )?;
+    let category = optional(
+        entry,
+        "category",
+        category_of,
+        "key `category` is not a known category",
+    )?;
+    let title = optional(
+        entry,
+        "title",
+        title_pattern,
+        "key `title` must be a non-empty pattern of at most 256 characters",
+    )?;
     if line.is_none() && lines.is_none() && category.is_none() && title.is_none() {
         return Err("too broad: declare `line`, `lines`, `category` or `title`".into());
     }
@@ -302,6 +355,42 @@ fn non_empty_str(entry: &toml::Table, key: &str) -> Option<String> {
         .get(key)
         .and_then(toml::Value::as_str)
         .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// The optional `key` of `entry`, parsed by `parse`.
+///
+/// # Returns
+/// `Ok(None)` when the key is absent, `Ok(Some(_))` when it parses.
+///
+/// # Errors
+/// `cause` when the key is present and `parse` refuses its value.
+fn optional<T>(
+    entry: &toml::Table,
+    key: &str,
+    parse: fn(&toml::Value) -> Option<T>,
+    cause: &str,
+) -> Result<Option<T>, String> {
+    entry
+        .get(key)
+        .map(|v| parse(v).ok_or_else(|| cause.to_string()))
+        .transpose()
+}
+
+/// A category label from [`CATEGORY_LABELS`], matched exactly (case-sensitive).
+fn category_of(value: &toml::Value) -> Option<Category> {
+    let label = value.as_str()?;
+    CATEGORY_LABELS
+        .iter()
+        .find(|(known, _)| *known == label)
+        .map(|(_, category)| *category)
+}
+
+/// A non-empty title glob of at most [`MAX_TITLE_PATTERN_CHARS`] characters.
+fn title_pattern(value: &toml::Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|t| !t.is_empty() && t.chars().count() <= MAX_TITLE_PATTERN_CHARS)
         .map(str::to_string)
 }
 
