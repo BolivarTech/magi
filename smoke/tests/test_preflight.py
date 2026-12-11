@@ -6,10 +6,8 @@
 import contextlib
 import os
 import pathlib
-import socket
 import stat
 import sys
-import threading
 import unittest
 from unittest import mock
 
@@ -24,12 +22,8 @@ from smoke.product import ProductOutput
 from smoke.tests import support
 
 
-#: How long a test waits for its listener thread to notice the socket closed
-#: under it. Generous on purpose: the deadline is a failure bound, not a
-#: measurement. Overrunning it is NOT free -- the cleanup asserts the thread
-#: actually ended, because a join that merely returns is what let a
-#: sixty-second regression pass for a green suite.
-THREAD_JOIN_TIMEOUT_S = 30
+#: What the garbage stand-in answers: a status line no HTTP client can parse.
+GARBAGE_PAYLOAD = b"GARBAGE NOT HTTP\r\n\r\n"
 
 #: A minimal, valid smoke.toml. The key variable is interpolated so a test
 #: can name the one it exported.
@@ -687,52 +681,8 @@ class BackendSpeakingGarbageTests(unittest.TestCase):
             str: The base URL of a server that will accept a connection and
             reply with a status line no HTTP client can parse.
         """
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(8)
-
-        def serve() -> None:
-            while True:
-                try:
-                    connection, _ = listener.accept()
-                except OSError:
-                    return
-                with connection:
-                    try:
-                        connection.recv(4096)
-                        connection.sendall(b"GARBAGE NOT HTTP\r\n\r\n")
-                    except OSError:
-                        pass
-
-        thread = threading.Thread(target=serve, daemon=True)
-
-        def shut_down() -> None:
-            """Close the socket, wait for the thread, and SAY if it outlived it.
-
-            One cleanup rather than two, because ``addCleanup`` runs its
-            callbacks in reverse registration order: registering the close and
-            the join separately ran the join first, against a socket still
-            open, and each test then waited out the whole join timeout. The
-            suite went from eighteen to seventy-nine seconds, and the only
-            reason that was noticed is that somebody read the number.
-
-            So the overrun is asserted rather than tolerated. A join that
-            returns tells you nothing about whether the thread ended, which is
-            precisely how the regression hid, and this module's own helper for
-            directories already follows the rule that what could not be done
-            gets reported.
-            """
-            listener.close()
-            thread.join(THREAD_JOIN_TIMEOUT_S)
-            self.assertFalse(thread.is_alive(),
-                             "the listener thread outlived its socket")
-
-        # Registered BEFORE start(): a Thread.start() that raises would
-        # otherwise leak the listening socket for the life of the process.
-        self.addCleanup(shut_down)
-        thread.start()
-        return "http://127.0.0.1:%d/v1" % listener.getsockname()[1]
+        url, _ = support.garbage_endpoint(self, GARBAGE_PAYLOAD)
+        return url + "/v1"
 
     def _preflight(self, url: str) -> Preflight:
         """Build a preflight pointed at *url*.

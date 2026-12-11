@@ -21,8 +21,10 @@ import dataclasses
 import json
 import pathlib
 import shutil
+import socket
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import urllib.request
@@ -247,6 +249,78 @@ def vault_succeeds(call: "Call") -> ProductOutput | None:
         return None
     return ProductOutput(stdout=b"", stderr=b"", exit_code=0,
                          command=["magi-rs"] + list(call.args))
+
+
+#: How long a test waits for a listener thread to notice its socket was shut
+#: down. Generous on purpose: the deadline is a failure bound, not a
+#: measurement. Overrunning it is NOT free -- the cleanup asserts the thread
+#: actually ended, because a join that merely returns is what let a
+#: sixty-second regression pass for a green suite.
+THREAD_JOIN_TIMEOUT_S = 30
+
+#: The accept backlog of the loopback stand-in; a handful of probes at most.
+_GARBAGE_BACKLOG = 8
+
+#: Bytes read from the client before answering; the request is discarded.
+_GARBAGE_RECV_BYTES = 4096
+
+
+def garbage_endpoint(case: unittest.TestCase,
+                     payload: bytes) -> tuple[str, threading.Thread]:
+    """Stand up a loopback server that answers *payload* to every connection.
+
+    Cleanup is registered on *case* as ONE callback, because ``addCleanup``
+    runs in reverse registration order: a separate close and join ran the join
+    first, against a socket still open, and each test waited out the whole
+    timeout. The callback shuts the listener down BEFORE closing it: on Linux
+    ``close()`` does not wake a thread blocked in ``accept()``, so the join
+    overran and the thread-ended assertion failed intermittently. On Windows a
+    listener refuses ``shutdown`` (``OSError``) and ``close`` alone wakes
+    ``accept``, so that error is expected and ignored.
+
+    Args:
+        case: The test to register the cleanup on.
+        payload: The raw bytes sent back on each connection.
+
+    Returns:
+        tuple[str, threading.Thread]: The base URL (``http://127.0.0.1:<port>``,
+        no path) and the accept thread, which is alive on return.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(_GARBAGE_BACKLOG)
+
+    def serve() -> None:
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection:
+                try:
+                    connection.recv(_GARBAGE_RECV_BYTES)
+                    connection.sendall(payload)
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+
+    def shut_down() -> None:
+        try:
+            listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        listener.close()
+        thread.join(THREAD_JOIN_TIMEOUT_S)
+        case.assertFalse(thread.is_alive(),
+                         "the listener thread outlived its socket")
+
+    # Registered BEFORE start(): a Thread.start() that raises would otherwise
+    # leak the listening socket for the life of the process.
+    case.addCleanup(shut_down)
+    thread.start()
+    return "http://127.0.0.1:%d" % listener.getsockname()[1], thread
 
 
 def scratch_dir(case: unittest.TestCase) -> pathlib.Path:
