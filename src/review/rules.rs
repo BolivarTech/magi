@@ -153,7 +153,7 @@ pub struct ReviewOptions {
 ///
 /// Complexity: O(n) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`].
 pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
-    let fail = |cause: String| rules_error(CONTEXT_KEY, shown, cause);
+    let fail = |cause: String| rules_error(CONTEXT_FILE_KEY, shown, cause);
     let text = read_text(
         path,
         MAX_CONTEXT_FILE_BYTES,
@@ -217,7 +217,7 @@ pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, R
 ///
 /// Complexity: O(n) in the file's bytes, n ≤ 65 536.
 pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
-    let fail = |cause: String| rules_error(SUPPRESS_KEY, shown, cause);
+    let fail = |cause: String| rules_error(SUPPRESS_FILE_KEY, shown, cause);
     let text = read_text(
         path,
         MAX_SUPPRESSION_FILE_BYTES,
@@ -265,12 +265,6 @@ pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, Rev
     })
 }
 
-/// The key a context-file error carries until the resolver names its real origin.
-const CONTEXT_KEY: &str = "context_file";
-
-/// The key a suppressions-file error carries until the resolver names its real origin.
-const SUPPRESS_KEY: &str = "suppress_file";
-
 /// Every key a `[[suppress]]` entry may hold.
 const ENTRY_KEYS: [&str; 6] = ["file", "line", "lines", "category", "title", "reason"];
 
@@ -286,15 +280,15 @@ fn rules_error(key: &'static str, shown: &str, cause: String) -> ReviewError {
 /// Reads `path` as UTF-8 text of at most `limit` bytes, drops a leading BOM and turns every CRLF
 /// into LF. The cap applies to the bytes as read.
 fn read_text(path: &Path, limit: usize, over: &str) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|_| "cannot be read".to_string())?;
+    let meta = std::fs::metadata(path).map_err(|_| CAUSE_UNREADABLE.to_string())?;
     if !meta.is_file() {
-        return Err("is not a regular file".into());
+        return Err(CAUSE_NOT_REGULAR.into());
     }
-    let file = std::fs::File::open(path).map_err(|_| "cannot be read".to_string())?;
+    let file = std::fs::File::open(path).map_err(|_| CAUSE_UNREADABLE.to_string())?;
     let mut bytes = Vec::new();
     file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|_| "cannot be read".to_string())?;
+        .map_err(|_| CAUSE_UNREADABLE.to_string())?;
     if bytes.len() > limit {
         return Err(over.into());
     }
@@ -892,18 +886,79 @@ pub(crate) fn rules_files_uncommitted(
 /// (binary crate) renames it to its own field.
 pub const CONTEXT_OPTION: &str = "--context";
 
+/// The `[code_review]` key that declares the context file; also the key a context-file error
+/// carries until the resolver names its real origin.
 const CONTEXT_FILE_KEY: &str = "context_file";
+
+/// The `[code_review]` key that declares the suppressions file; also the key a suppressions-file
+/// error carries until the resolver names its real origin.
 const SUPPRESS_FILE_KEY: &str = "suppress_file";
+
+/// The `--suppress` option's name, as a rules-file error names it.
 const SUPPRESS_OPTION: &str = "--suppress";
+
+/// Cause of a declared path that is empty after `trim()`.
 const CAUSE_BLANK: &str = "names no file";
+
+/// Cause of a path the workspace guard refuses, or that does not resolve under the workspace.
 const CAUSE_OUTSIDE: &str = "is outside the workspace";
+
+/// Cause of a path that names nothing on disk.
 const CAUSE_MISSING: &str = "does not exist";
+
+/// Cause of a path that names a directory or another non-file.
 const CAUSE_NOT_REGULAR: &str = "is not a regular file";
+
+/// Cause of a path the review never sends (REQ-C11 [U-CP2-2]; `is_never_reviewed`).
 const CAUSE_NEVER_SENT: &str = "is a path the review never sends";
+
+/// Cause of a path `.gitignore` excludes (REQ-C11 [U-CP2-2]).
 const CAUSE_IGNORED: &str = "is excluded by .gitignore";
+
+/// Cause of any other failure to read or check a rules file (fail closed).
 const CAUSE_UNREADABLE: &str = "cannot be read";
 
-/// The round context and the suppressions one review runs with (REQ-C11).
+/// The round context and the suppressions one review runs with: the CLI path when given, else
+/// the `[code_review]` key, else none (REQ-C11), the single place both surfaces' rules files are
+/// resolved. Context first, then suppressions; the first error wins (deterministic).
+///
+/// | cli | toml | loaded | `key` of an error |
+/// |---|---|---|---|
+/// | `Some(p)` | any | `p` | `--context` / `--suppress` |
+/// | `None` | `Some(s)` | `s` | `context_file` / `suppress_file` |
+/// | `None` | `None` | nothing | — |
+///
+/// A path is joined to `workspace` (an absolute one stays as given), passed through `guard`, and
+/// must exist as a regular file; the loaders then read and validate it. `workspace` must be the
+/// guard's canonical root. The shown path is derived from the path the guard returns, stripped
+/// of that root, with `/` separators — never from the value as written — so `./docs/s.toml` and
+/// `docs/../docs/s.toml` both show `docs/s.toml` (REQ-C14 compares it with the reviewed files and
+/// REQ-C17 hands it to git). The loaders open the guarded path, never the joined one.
+///
+/// A rules file goes to the trio, so it obeys the review's egress rule for a named file: after
+/// the regular-file check and before any read, its shown path is refused when
+/// `is_never_reviewed` holds, then when `is_ignored(shown)` answers `true`. Neither check reads
+/// the file. An empty suppressions file is a file in use (`Some` with no entries, REQ-C05); a
+/// blank context file is no context (REQ-C01).
+///
+/// # Arguments
+/// * `cli_context`, `cli_suppress` - The `--context` / `--suppress` paths, if given.
+/// * `section` - The `[code_review]` section (`context_file`, `suppress_file`).
+/// * `workspace` - The canonical workspace root.
+/// * `guard` - The workspace path guard (the binary's `PathGuard`); `OutsideWorkspace` refuses.
+/// * `is_ignored` - The review's named-file ignore query, asked about the shown path.
+///
+/// # Errors
+/// [`ReviewError::RulesFile`] naming the key (`context_file`, `suppress_file`) or option
+/// (`--context`, `--suppress`) the path came from, with one of these causes: `names no file`
+/// (blank path), `is outside the workspace` (the guard refuses it, or its answer is not under
+/// `workspace`), `does not exist`, `is not a regular file`, `is a path the review never sends`,
+/// `is excluded by .gitignore`, `cannot be read` (any other guard error, an unreadable path, a
+/// non-UTF-8 component, or an error of `is_ignored`; fail closed, never propagated raw), or any
+/// error of the loaders with its key rewritten to the one actually used. Nothing here calls a
+/// model or an endpoint.
+///
+/// Complexity: O(size of the two files) plus at most two calls of `is_ignored`.
 pub fn resolve_review_options(
     cli_context: Option<&Path>,
     cli_suppress: Option<&Path>,
@@ -912,29 +967,28 @@ pub fn resolve_review_options(
     guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
     is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
 ) -> Result<ReviewOptions, ReviewError> {
-    let context = match cli_context.map(|p| (p, CONTEXT_OPTION)).or_else(|| {
-        section
-            .context_file
-            .as_deref()
-            .map(|s| (Path::new(s), CONTEXT_FILE_KEY))
-    }) {
-        None => None,
-        Some((path, key)) => {
-            let (opened, shown) = locate_rules_file(path, key, workspace, guard, is_ignored)?;
-            load_context(&opened, &shown).map_err(|e| rekey(e, key))?
-        }
+    let locator = RulesLocator {
+        workspace,
+        guard,
+        is_ignored,
     };
-    let suppressions = match cli_suppress.map(|p| (p, SUPPRESS_OPTION)).or_else(|| {
-        section
-            .suppress_file
-            .as_deref()
-            .map(|s| (Path::new(s), SUPPRESS_FILE_KEY))
-    }) {
+    let context = match declared(
+        cli_context,
+        CONTEXT_OPTION,
+        &section.context_file,
+        CONTEXT_FILE_KEY,
+    ) {
         None => None,
-        Some((path, key)) => {
-            let (opened, shown) = locate_rules_file(path, key, workspace, guard, is_ignored)?;
-            Some(load_suppressions(&opened, &shown).map_err(|e| rekey(e, key))?)
-        }
+        Some((path, key)) => locator.load(path, key, load_context)?,
+    };
+    let suppressions = match declared(
+        cli_suppress,
+        SUPPRESS_OPTION,
+        &section.suppress_file,
+        SUPPRESS_FILE_KEY,
+    ) {
+        None => None,
+        Some((path, key)) => Some(locator.load(path, key, load_suppressions)?),
     };
     Ok(ReviewOptions {
         context,
@@ -942,56 +996,83 @@ pub fn resolve_review_options(
     })
 }
 
-/// Rewrites the key of a loader's rules-file error to `key`.
-fn rekey(error: ReviewError, key: &'static str) -> ReviewError {
-    match error {
-        ReviewError::RulesFile { path, cause, .. } => ReviewError::RulesFile { key, path, cause },
-        other => other,
-    }
+/// The path a rules file is declared at and the key or option that declared it: the CLI's when
+/// given, else the toml's, else none.
+fn declared<'a>(
+    cli: Option<&'a Path>,
+    option: &'static str,
+    toml: &'a Option<String>,
+    key: &'static str,
+) -> Option<(&'a Path, &'static str)> {
+    cli.map(|p| (p, option))
+        .or_else(|| toml.as_deref().map(|s| (Path::new(s), key)))
 }
 
-/// Validates a declared rules path and returns the path to open and the shown path.
-fn locate_rules_file(
-    path: &Path,
-    key: &'static str,
-    workspace: &Path,
-    guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
-    is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
-) -> Result<(PathBuf, String), ReviewError> {
-    let written = path.to_string_lossy();
-    let fail = |shown: &str, cause: &str| rules_error(key, shown, cause.into());
-    if written.trim().is_empty() {
-        return Err(fail(&written, CAUSE_BLANK));
+/// Locates a declared rules file inside the workspace under the review's egress rules.
+struct RulesLocator<'a> {
+    /// The canonical workspace root.
+    workspace: &'a Path,
+    /// The workspace path guard.
+    guard: &'a (dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
+    /// The named-file ignore query.
+    is_ignored: &'a (dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
+}
+
+impl RulesLocator<'_> {
+    /// Locates `path` and runs `loader` on the guarded path with the shown path, rewriting the
+    /// key of a loader error to `key`.
+    fn load<T>(
+        &self,
+        path: &Path,
+        key: &'static str,
+        loader: fn(&Path, &str) -> Result<T, ReviewError>,
+    ) -> Result<T, ReviewError> {
+        let (opened, shown) = self.locate(path, key)?;
+        loader(&opened, &shown).map_err(|error| match error {
+            ReviewError::RulesFile { path, cause, .. } => {
+                ReviewError::RulesFile { key, path, cause }
+            }
+            other => other,
+        })
     }
-    let guarded = match guard(&workspace.join(path)) {
-        Ok(guarded) => guarded,
-        Err(ReviewError::OutsideWorkspace(_)) => return Err(fail(&written, CAUSE_OUTSIDE)),
-        Err(_) => return Err(fail(&written, CAUSE_UNREADABLE)),
-    };
-    let relative = guarded
-        .strip_prefix(workspace)
-        .map_err(|_| fail(&written, CAUSE_OUTSIDE))?;
-    let shown = relative
-        .components()
-        .map(|c| c.as_os_str().to_str())
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| fail(&written, CAUSE_UNREADABLE))?
-        .join("/");
-    match std::fs::metadata(&guarded) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Err(fail(&shown, CAUSE_NOT_REGULAR)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(fail(&shown, CAUSE_MISSING))
+
+    /// Validates a declared path (blank, guard, regular file, never sent, ignored, in that order)
+    /// and returns the guarded path to open and the shown path.
+    fn locate(&self, path: &Path, key: &'static str) -> Result<(PathBuf, String), ReviewError> {
+        let written = path.to_string_lossy();
+        let fail = |shown: &str, cause: &str| rules_error(key, shown, cause.into());
+        if written.trim().is_empty() {
+            return Err(fail(&written, CAUSE_BLANK));
         }
-        Err(_) => return Err(fail(&shown, CAUSE_UNREADABLE)),
-    }
-    if super::source::is_never_reviewed(&shown) {
-        return Err(fail(&shown, CAUSE_NEVER_SENT));
-    }
-    match is_ignored(&shown) {
-        Ok(false) => Ok((guarded, shown)),
-        Ok(true) => Err(fail(&shown, CAUSE_IGNORED)),
-        Err(_) => Err(fail(&shown, CAUSE_UNREADABLE)),
+        let guarded = match (self.guard)(&self.workspace.join(path)) {
+            Ok(guarded) => guarded,
+            Err(ReviewError::OutsideWorkspace(_)) => return Err(fail(&written, CAUSE_OUTSIDE)),
+            Err(_) => return Err(fail(&written, CAUSE_UNREADABLE)),
+        };
+        let shown = guarded
+            .strip_prefix(self.workspace)
+            .map_err(|_| fail(&written, CAUSE_OUTSIDE))?
+            .components()
+            .map(|c| c.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| fail(&written, CAUSE_UNREADABLE))?
+            .join("/");
+        match std::fs::metadata(&guarded) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(fail(&shown, CAUSE_NOT_REGULAR)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(fail(&shown, CAUSE_MISSING))
+            }
+            Err(_) => return Err(fail(&shown, CAUSE_UNREADABLE)),
+        }
+        if super::source::is_never_reviewed(&shown) {
+            return Err(fail(&shown, CAUSE_NEVER_SENT));
+        }
+        match (self.is_ignored)(&shown) {
+            Ok(false) => Ok((guarded, shown)),
+            Ok(true) => Err(fail(&shown, CAUSE_IGNORED)),
+            Err(_) => Err(fail(&shown, CAUSE_UNREADABLE)),
+        }
     }
 }
 
