@@ -31,9 +31,9 @@ import math
 import threading
 
 from smoke.errors import HarnessError
-from smoke.runs.loopback import (ERROR_BACKEND_TIMEOUT_S, MODEL_COUNTER_MAX_RECORDED, PROBE_PATHS,
-                                 RELAY_MAX_BODY_BYTES, _BoundedThreadingServer, _declared_body_length, _drain_backlog,
-                                 _RecordingHandler)
+from smoke.runs.loopback import (ERROR_BACKEND_TIMEOUT_S, MODEL_COUNTER_CHUNK_BYTES, MODEL_COUNTER_MAX_RECORDED,
+                                 PROBE_PATHS, RELAY_MAX_BODY_BYTES, _BoundedThreadingServer, _declared_body_length,
+                                 _drain_backlog, _RecordingHandler)
 
 #: The trio's seats, in the order magi-core names them.
 SEATS = ("melchior", "balthasar", "caspar")
@@ -357,10 +357,12 @@ class _Responder:
 class _ScriptedHandler(_RecordingHandler):
     """Records each request with its body, then answers it from the script.
 
-    The request line is recorded when it is read (:meth:`_record`), and kept
-    with its body once the body is read; a request that never reaches
-    :meth:`_answer` (unparsed, cut short) is kept with an empty body, so every
-    request that carried a byte is recorded exactly once.
+    The request line is held when it is read (:meth:`_record`) and kept with
+    whatever part of its body arrived, before any answer: a body that stalls,
+    is reset or ends short is kept with the bytes read so far. A request that
+    never reaches :meth:`_answer` (its line or headers unparsed or cut short)
+    is kept with an empty body. Every request that carried a byte is recorded
+    exactly once.
     """
 
     #: Bounds each read, so a stuck client cannot hold the server's shutdown open.
@@ -382,17 +384,46 @@ class _ScriptedHandler(_RecordingHandler):
         """
         self._pending = key
 
+    def _read_body(self, declared: int) -> tuple[bytes, bool]:
+        """Read up to *declared* body bytes, keeping what arrived even when the read fails.
+
+        Args:
+            declared: The body's ``Content-Length``.
+
+        Returns:
+            tuple[bytes, bool]: The bytes read, and whether the read stopped on an error (a
+            timeout or a reset) rather than at the declared length or the end of the stream.
+        """
+        chunks, received = [], 0
+        try:
+            while received < declared:
+                chunk = self.rfile.read1(min(MODEL_COUNTER_CHUNK_BYTES, declared - received))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                received += len(chunk)
+        except OSError:
+            return b"".join(chunks), True
+        return b"".join(chunks), False
+
     def _answer(self) -> None:
-        """Read the body, keep the request, and send the scripted answer."""
+        """Read the body, keep the request, and send the scripted answer.
+
+        The request is kept before anything is answered, with whatever part of its body arrived:
+        a body that stalls past :attr:`timeout`, is reset, or ends short is kept with the bytes
+        read so far, and only the answer is skipped (nobody is left to read it) or is a 400.
+        """
         method, path = self._pending
         self._pending = None
         self.close_connection = True
+        declared = _declared_body_length(self.headers)
+        usable = (declared is not None and declared <= RELAY_MAX_BODY_BYTES
+                  and not self.headers.get("Transfer-Encoding"))
+        body, failed = self._read_body(declared) if usable else (b"", False)
+        self.server.scripted._keep(method, path, body)
+        if failed:
+            return
         try:
-            declared = _declared_body_length(self.headers)
-            usable = (declared is not None and declared <= RELAY_MAX_BODY_BYTES
-                      and not self.headers.get("Transfer-Encoding"))
-            body = self.rfile.read(declared) if usable else b""
-            self.server.scripted._keep(method, path, body)
             if not usable or len(body) != declared:
                 status, kind, payload = 400, _Responder.JSON_TYPE, _json({"error": "unreadable body"})
             else:
@@ -404,7 +435,7 @@ class _ScriptedHandler(_RecordingHandler):
             self.end_headers()
             self.wfile.write(payload)
         except OSError:
-            # The client hung up: the request is kept, and nobody is left to answer.
+            # The client hung up while being answered: the request is already kept.
             pass
 
     def log_message(self, fmt: str, *args) -> None:
