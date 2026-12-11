@@ -915,6 +915,8 @@ const CAUSE_NEVER_SENT: &str = "is a path the review never sends";
 /// Cause of a path `.gitignore` excludes (REQ-C11 [U-CP2-2]).
 const CAUSE_IGNORED: &str = "is excluded by .gitignore";
 
+pub const CAUSE_HARD_LINK: &str = "has more than one hard link";
+
 /// Cause of any other failure to read or check a rules file (fail closed).
 const CAUSE_UNREADABLE: &str = "cannot be read";
 
@@ -2364,6 +2366,67 @@ mod resolve_tests {
             &guard,
             &failing,
         );
-        assert_eq!(key_and_cause(r).0, "--suppress");
+        assert_eq!(
+            key_and_cause(r),
+            ("--suppress", CAUSE_UNREADABLE.to_string())
+        );
+    }
+
+    #[test]
+    fn a_hard_linked_rules_file_is_refused_naming_its_key() {
+        // REQ-C11 [U-CP2-2]: the review refuses a file with more than one hard link (its inode
+        // may be any file on the filesystem); a rules file bound for the trio obeys the same rule.
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/real.toml", SUPPRESSIONS);
+        std::fs::hard_link(ws.join("docs/real.toml"), ws.join("docs/s.toml")).expect("link");
+        write(&ws, "docs/real.md", "ratified\n");
+        std::fs::hard_link(ws.join("docs/real.md"), ws.join("docs/ctx.md")).expect("link");
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, Some("docs/s.toml")), (None, None))),
+            ("--suppress", CAUSE_HARD_LINK.to_string())
+        );
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, None), (Some("docs/ctx.md"), None))),
+            ("context_file", CAUSE_HARD_LINK.to_string())
+        );
+    }
+
+    #[test]
+    fn a_guard_error_other_than_outside_the_workspace_fails_closed_as_unreadable() {
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/s.toml", SUPPRESSIONS);
+        let guard =
+            |_: &Path| -> Result<PathBuf, ReviewError> { Err(ReviewError::Io("denied".into())) };
+        let r = resolve_review_options(
+            None,
+            None,
+            &section(None, Some("docs/s.toml")),
+            &ws,
+            &guard,
+            &gitignore_of(ws.clone()),
+        );
+        assert_eq!(
+            key_and_cause(r),
+            ("suppress_file", CAUSE_UNREADABLE.to_string())
+        );
+    }
+
+    #[test]
+    fn a_guard_answer_outside_the_workspace_is_refused_as_outside() {
+        // The guard accepts, but the path it returns is not under `workspace`: fail closed.
+        let (tmp, ws) = workspace();
+        let elsewhere = dunce::canonicalize(tmp.path())
+            .expect("canonical")
+            .join("outside.toml");
+        let guard = move |_: &Path| -> Result<PathBuf, ReviewError> { Ok(elsewhere.clone()) };
+        let r = resolve_review_options(
+            Some(Path::new("docs/ctx.md")),
+            None,
+            &section(None, None),
+            &ws,
+            &guard,
+            &gitignore_of(ws.clone()),
+        );
+        assert_eq!(key_and_cause(r), ("--context", CAUSE_OUTSIDE.to_string()));
     }
 }
