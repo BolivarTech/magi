@@ -565,6 +565,34 @@ pub const REVIEW_CONTEXT_HEADING: &str =
 pub const SUPPRESSIONS_HEADING: &str = "## Resolved findings (already decided by the user: do not report them again and do not base the verdict on them)";
 
 /// The fixed review-rules block every batch prompt ends with (REQ-C01, C15).
+///
+/// Empty without a context and without suppression entries. Otherwise, in this order:
+///
+/// * the context: `"\n"`, [`REVIEW_CONTEXT_HEADING`], `"\n"`, the masked text end-trimmed, `"\n"`;
+/// * the entries: `"\n"`, [`SUPPRESSIONS_HEADING`], `"\n"`, then one line per entry in file
+///   order, `"- "` plus its `"; "`-joined fields `file: …`, `line: n` or `lines: a-b`,
+///   `category: label`, `title: pattern`, `reason: …` (absent ones omitted). Each text value is
+///   masked ([`mask_secrets`]) and then its control characters escaped, so no value can open a
+///   line of its own.
+///
+/// Every entry goes to every batch (DD5): a constant per-batch cost, so the planner is not
+/// circular; filtering per batch would change what the mages see. The DD3 caps bound it. The
+/// gate never sees this block (REQ-C12).
+///
+/// # Arguments
+/// * `options` - The review's rules.
+///
+/// # Returns
+/// The block, ready to append to a prompt.
+///
+/// Complexity: O(c + s·e), c the context's bytes, s the entries, e an entry's bytes.
+///
+/// # Examples
+/// ```
+/// use magi_rs::review::rules::{fixed_block, ReviewOptions};
+///
+/// assert_eq!(fixed_block(&ReviewOptions::default()), "");
+/// ```
 pub fn fixed_block(options: &ReviewOptions) -> String {
     let mut block = String::new();
     if let Some(context) = &options.context {
@@ -591,12 +619,17 @@ pub fn fixed_block(options: &ReviewOptions) -> String {
     block
 }
 
-/// The tokens of [`fixed_block`] (REQ-C03).
+/// The tokens of [`fixed_block`] (REQ-C03): the only measure of the block, read by the planner,
+/// the pre-check and the render. 0 without rules. O(size of the block).
+///
+/// # Arguments
+/// * `options` - The review's rules.
 pub fn fixed_block_tokens(options: &ReviewOptions) -> usize {
     estimate_tokens(&fixed_block(options))
 }
 
-/// One suppression entry as a prompt line, without its `- ` and newline.
+/// One suppression entry as a prompt line, without its `- ` and newline: its fields joined by
+/// `"; "`, each text value masked then escaped. O(bytes of the entry).
 fn entry_line(entry: &Suppression) -> String {
     let field =
         |name: &str, value: &str| format!("{name}: {}", escape_controls(&mask_secrets(value)));
@@ -617,7 +650,8 @@ fn entry_line(entry: &Suppression) -> String {
     fields.join("; ")
 }
 
-/// The label of `category` in [`CATEGORY_LABELS`].
+/// The label of `category` in [`CATEGORY_LABELS`], as the report serializes it; `other` for a
+/// category the table does not hold (a loaded entry always holds one it does). O(16).
 fn category_label(category: &Category) -> &'static str {
     CATEGORY_LABELS
         .iter()

@@ -1136,6 +1136,8 @@ pub async fn run_review(
 /// * `pool` - The pool, as `(model, measured window)`.
 /// * `rag` - The review's context source, the one [`run_review`] will get: with it the batches
 ///   are planned with each item's containing unit counted, as the run plans them.
+/// * `options` - The review rules [`run_review`] will get: their block ([`fixed_block_tokens`]) is
+///   charged to every batch, as the run charges it, so the approved count is the run's.
 ///
 /// # Returns
 ///
@@ -1841,8 +1843,10 @@ impl ReviewTimer<'_> {
     }
 }
 
-/// The prompt of every batch, its code then its context, rendered before the review clock
-/// starts (RV06). `contexts[i]` is the context of `batches[i]`, by position (`batch.index == i`,
+/// The prompt of every batch, its code then its context, then `rules` (the review rules,
+/// [`fixed_block`], already masked and escaped; `""` without them), rendered before the review clock
+/// starts (RV06). The rules are appended before the re-scan and the measurement, so both cover
+/// them; `limit` is the whole prompt limit, the rules' room having been kept by the planner. `contexts[i]` is the context of `batches[i]`, by position (`batch.index == i`,
 /// pinned by `batch_index_is_its_position`). The code is masked, then each context item is masked and then
 /// escaped ([`write_context`]): masking after the escaping wrote `<<<` out of `<<` plus a mask
 /// (`backstop_masks_then_escapes`), so no mask runs on the finished prompt. The finished prompt is
