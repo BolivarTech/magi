@@ -190,6 +190,12 @@ pub fn default_code_review_section() -> magi_rs::review::config::CodeReviewSecti
     }
 }
 
+/// Example path the scaffold shows, commented, for `[code_review].context_file`: a suggestion,
+/// never a default (absent means no context file).
+pub const SCAFFOLD_CODE_REVIEW_CONTEXT_FILE: &str = "docs/review-context.md";
+/// Example path the scaffold shows, commented, for `[code_review].suppress_file`.
+pub const SCAFFOLD_CODE_REVIEW_SUPPRESS_FILE: &str = "docs/review-suppressions.toml";
+
 /// Default Anthropic model on the opt-in path (RF-5). Was `main.rs::DEFAULT_MODEL`.
 pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-4-6";
 /// Default embedding model (Ollama-first, local). Single source of truth — also
@@ -1138,6 +1144,22 @@ fn render_code_review_section(out: &mut String) {
     )
     .unwrap();
     writeln!(out, "auto_approve   = {}", DEFAULT_CODE_REVIEW_AUTO_APPROVE).unwrap();
+    out.push_str(concat!(
+        "# Optional rules files, paths relative to the workspace root. They live in the repository,\n",
+        "# not in .magi/. Context is free Markdown sent to every batch; suppressions are TOML entries\n",
+        "# for findings you already settled (format in docs/code-review.md). The --context and\n",
+        "# --suppress options replace these two paths for one run.\n",
+    ));
+    writeln!(
+        out,
+        "# context_file  = \"{SCAFFOLD_CODE_REVIEW_CONTEXT_FILE}\""
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "# suppress_file = \"{SCAFFOLD_CODE_REVIEW_SUPPRESS_FILE}\""
+    )
+    .unwrap();
     out.push_str(
         "
 # Ordered fallbacks on the SAME endpoint, tried after the primary fails.
@@ -1271,10 +1293,6 @@ pub fn no_config_startup_notice() -> magi_rs::notices::Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Red stub: the Green step moves these to the module and renders them.
-    const SCAFFOLD_CODE_REVIEW_CONTEXT_FILE: &str = "docs/review-context.md";
-    const SCAFFOLD_CODE_REVIEW_SUPPRESS_FILE: &str = "docs/review-suppressions.toml";
 
     /// The `[code_review]` table of `text`, from its header line to the first fallback entry.
     fn code_review_block(text: &str) -> &str {

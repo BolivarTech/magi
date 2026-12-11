@@ -140,6 +140,12 @@ timeout_secs    = 120
 max_state_bytes = 61000
 # Approval of the agent's `code-review` tool. Optional, default false: it asks, like `consult`.
 auto_approve    = false
+# Optional rules files, paths relative to the workspace root. They live in the repository,
+# not in .magi/. Context is free Markdown sent to every batch; suppressions are TOML entries
+# for findings you already settled (format in docs/code-review.md). The --context and
+# --suppress options replace these two paths for one run.
+# context_file  = "docs/review-context.md"
+# suppress_file = "docs/review-suppressions.toml"
 
 # Ordered fallbacks on the SAME endpoint. The next model is asked when the one before it answers
 # below its threshold, answers HTTP 400, 404, 429 or 5xx, redirects, times out, cannot be reached

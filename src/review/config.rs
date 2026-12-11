@@ -55,11 +55,11 @@ pub struct CodeReviewSection {
     /// rejects a section without it): the gate's thresholds were calibrated per model.
     pub min_confidence: Option<f64>,
     /// Round context file, relative to the workspace root; `--context` replaces it for one run.
-    #[serde(skip)]
+    #[serde(default)]
     pub context_file: Option<String>,
     /// Suppression file (TOML, `[[suppress]]`), relative to the workspace root; `--suppress`
     /// replaces it for one run.
-    #[serde(skip)]
+    #[serde(default)]
     pub suppress_file: Option<String>,
     /// Ordered fallbacks, on the same endpoint.
     #[serde(default)]
