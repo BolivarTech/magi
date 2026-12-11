@@ -909,8 +909,9 @@ impl<'a> Gate<'a> {
     /// answer and no lean, while no model of the chain is left eligible (each dropped, rejected
     /// or refused) and at least one is dropped, is `unfiltered` with
     /// [`CAUSE_SERVER_FAILURES`], judged at the end of the walk (REQ-G07); with every model only
-    /// rejected it stays `chain exhausted`. A merged finding is `filtered` only when every pair was asked and judged a
-    /// false positive; with pairs past the cap unasked it is `low_confidence` (`not every claim
+    /// rejected it stays `chain exhausted`. A merged finding is `filtered` only when every pair
+    /// was asked and judged a false positive; with pairs past the cap unasked it is
+    /// `low_confidence` (`not every claim
     /// judged`). A walk that ends early (a pair kept, under every threshold, a critical, a stop)
     /// leaves the later pairs unasked: once the chain was asked about the finding, any unasked
     /// pair adds `not every claim judged` to [`GateVerdict::causes`], after the state's own cause.
@@ -2223,7 +2224,8 @@ mod tests {
         );
     }
 
-    /// G-S5 (REQ-G07; mutation-verified: without the rule the tail says `chain exhausted`).
+    /// G-S5 (REQ-G07). Red without the rule: the tail says `chain exhausted` instead of
+    /// `server failures`.
     #[tokio::test]
     async fn with_no_eligible_model_left_after_a_drop_the_rest_pass_as_server_failures() {
         // Only `c`, failing on the server: two `transport`, then the drop, then no call.
@@ -2257,7 +2259,8 @@ mod tests {
     }
 
     /// REQ-G07 boundary: with a model still eligible after the drop, nothing says
-    /// `server failures`.
+    /// `server failures`. Green by design; red when the rule fires before `lean` without the
+    /// eligibility check.
     #[tokio::test]
     async fn a_drop_with_a_later_eligible_model_never_says_server_failures() {
         let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
