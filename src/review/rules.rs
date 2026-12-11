@@ -18,6 +18,7 @@ use std::path::Path;
 
 use magi_core::schema::Category;
 
+use super::consolidate::ConsolidatedFinding;
 use super::error::ReviewError;
 use super::secrets::{holds_key_block, mask_secrets};
 
@@ -412,6 +413,50 @@ fn line_range(value: &toml::Value) -> Option<(u32, u32)> {
             (a <= b).then_some((a, b))
         }
         _ => None,
+    }
+}
+
+/// Matches `text` against a title glob: `*` any sequence (empty too), `?` exactly one char;
+/// everything else literal (no regex, no classes); case-sensitive; whole-text match.
+/// O(|text| · |pattern|), linear in the title for a pattern bounded by
+/// `MAX_TITLE_PATTERN_CHARS`; no backtracking blow-up.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let _ = (pattern, text);
+    false
+}
+
+/// A finding a suppression entry removed from the main list.
+#[derive(Debug, Clone)]
+pub struct SuppressedFinding {
+    /// The suppressed finding, untouched.
+    pub finding: ConsolidatedFinding,
+    /// The 1-based number of the entry that suppressed it.
+    pub entry: usize,
+    /// The entry's reason.
+    pub reason: String,
+    /// The suppressions file, as shown.
+    pub suppress_file: String,
+}
+
+/// The result of applying a suppressions file to the consolidated findings.
+#[derive(Debug)]
+pub struct Applied {
+    /// The findings no entry matched, in input order.
+    pub kept: Vec<ConsolidatedFinding>,
+    /// The suppressed findings, in input order.
+    pub suppressed: Vec<SuppressedFinding>,
+    /// The 1-based numbers of the entries that suppressed nothing, ascending.
+    pub unused: Vec<usize>,
+}
+
+impl SuppressionSet {
+    /// Applies the entries to the consolidated findings (REQ-C06, C07, C13).
+    pub fn apply(&self, findings: Vec<ConsolidatedFinding>) -> Applied {
+        Applied {
+            kept: findings,
+            suppressed: vec![],
+            unused: vec![],
+        }
     }
 }
 
@@ -842,5 +887,287 @@ mod tests {
         let m = e.to_string();
         assert!(m.starts_with("--suppress rules/s.toml: "), "{m}");
         assert!(!m.contains(KEY), "{m}");
+    }
+
+    use magi_core::schema::{AgentName, Severity};
+
+    use crate::review::consolidate::ConsolidatedFinding;
+
+    fn finding(
+        file: Option<&str>,
+        line: Option<u32>,
+        titles: &[&str],
+        categories: &[Category],
+    ) -> ConsolidatedFinding {
+        ConsolidatedFinding {
+            file: file.map(str::to_string),
+            line,
+            severity: Severity::Warning,
+            reported_severity: Severity::Warning,
+            titles: titles.iter().map(|t| (*t).to_string()).collect(),
+            details: vec!["d".into()],
+            categories: categories.to_vec(),
+            sources: vec![AgentName::Melchior],
+            marks: vec![],
+            batches: vec![0],
+        }
+    }
+
+    fn entry(file: &str) -> Suppression {
+        Suppression {
+            file: file.into(),
+            line: None,
+            lines: None,
+            category: None,
+            title: None,
+            reason: "r".into(),
+        }
+    }
+
+    fn set(entries: Vec<Suppression>) -> SuppressionSet {
+        SuppressionSet {
+            path: "rules/suppress.toml".into(),
+            entries,
+        }
+    }
+
+    #[test]
+    fn glob_matches_star_and_question_mark_literally_and_case_sensitively() {
+        let cases = [
+            ("B*", "B", true),
+            ("B*", "Bug in parser", true),
+            ("B*", "aB", false),
+            ("*", "", true),
+            ("a?c", "abc", true),
+            ("a?c", "ac", false),
+            ("a?c", "a\u{f1}c", true),
+            ("a*b?", "axxbz", true),
+            ("a*b?", "ab", false),
+            ("*root logger*", "Propagation of the root logger", true),
+            ("*Root*", "root", false),
+            ("a.c", "abc", false),
+            ("[ab]", "a", false),
+            ("[ab]", "[ab]", true),
+        ];
+        for (pattern, text, want) in cases {
+            assert_eq!(glob_match(pattern, text), want, "{pattern:?} vs {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_regex_shaped_title_pattern_is_literal_and_evaluates_without_blow_up() {
+        // C-S14: a recursive matcher never finishes the long cases; a linear one answers at once.
+        // [PM-P-C4] nextest has no terminate-after here, so a hang would stall the suite instead of
+        // failing it: the long cases run on a thread under a generous condition deadline (not a
+        // tight wall-clock bound; the project waits on conditions with ~30 s deadlines).
+        const GLOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+        assert!(glob_match("(a+)+$", "(a+)+$"));
+        assert!(!glob_match("(a+)+$", "aaaa"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let long = "a".repeat(100_000);
+            let answers = (
+                glob_match("a*a*a*a*a*a*a*a*a*a*a*a*b", &long),
+                glob_match("a*a*a*a*a*a*a*a*a*a*a*a*a", &long),
+            );
+            let _ = tx.send(answers);
+        });
+        let answers = rx
+            .recv_timeout(GLOB_DEADLINE)
+            .expect("glob_match did not finish: backtracking blow-up");
+        assert_eq!(answers, (false, true));
+    }
+
+    #[test]
+    fn a_title_glob_and_a_line_range_suppress_a_finding_by_any_of_its_titles() {
+        // C-S11
+        let f = finding(Some("app.py"), Some(151), &["A", "B"], &[Category::Other]);
+        let applied = set(vec![Suppression {
+            title: Some("B*".into()),
+            lines: Some((140, 160)),
+            ..entry("app.py")
+        }])
+        .apply(vec![f]);
+        assert!(applied.kept.is_empty());
+        assert_eq!(applied.suppressed.len(), 1);
+        let s = &applied.suppressed[0];
+        assert_eq!(
+            (s.entry, s.reason.as_str(), s.suppress_file.as_str()),
+            (1, "r", "rules/suppress.toml")
+        );
+        assert_eq!(s.finding.titles, vec!["A".to_string(), "B".to_string()]);
+        assert!(applied.unused.is_empty());
+    }
+
+    #[test]
+    fn a_range_that_does_not_hold_the_line_suppresses_nothing_and_its_entry_is_unused() {
+        let f = finding(Some("app.py"), Some(151), &["A", "B"], &[Category::Other]);
+        let applied = set(vec![Suppression {
+            title: Some("B*".into()),
+            lines: Some((1, 10)),
+            ..entry("app.py")
+        }])
+        .apply(vec![f]);
+        assert_eq!(applied.kept.len(), 1);
+        assert!(applied.suppressed.is_empty());
+        assert_eq!(applied.unused, vec![1]);
+    }
+
+    #[test]
+    fn every_declared_criterion_must_hold() {
+        let f = finding(Some("app.py"), Some(151), &["A", "B"], &[Category::Other]);
+        let applied = set(vec![Suppression {
+            line: Some(151),
+            title: Some("Z*".into()),
+            ..entry("app.py")
+        }])
+        .apply(vec![f]);
+        assert_eq!((applied.kept.len(), applied.unused.clone()), (1, vec![1]));
+    }
+
+    #[test]
+    fn a_category_matches_any_category_of_the_finding() {
+        let f = finding(
+            Some("app.py"),
+            Some(7),
+            &["A"],
+            &[Category::Other, Category::ErrorHandling],
+        );
+        let applied = set(vec![Suppression {
+            category: Some(Category::ErrorHandling),
+            ..entry("app.py")
+        }])
+        .apply(vec![f]);
+        assert_eq!(applied.suppressed.len(), 1);
+    }
+
+    #[test]
+    fn the_file_must_match_exactly_and_case_sensitively() {
+        for other in ["App.py", "./app.py", "src/app.py", "app.py "] {
+            let f = finding(Some(other), Some(7), &["A"], &[Category::Other]);
+            let applied = set(vec![Suppression {
+                line: Some(7),
+                ..entry("app.py")
+            }])
+            .apply(vec![f]);
+            assert_eq!(applied.kept.len(), 1, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_backslash_or_dot_slash_file_never_matches_and_is_reported_unused() {
+        // [PM-P-C1] Review Focus 2: the ENTRY side is never normalized either; the entry ends in `unused`.
+        for written in [".\\app.py", "./app.py", "scripted\\app.py"] {
+            let f = finding(Some("app.py"), Some(7), &["A"], &[Category::Other]);
+            let g = finding(Some("scripted/app.py"), Some(7), &["A"], &[Category::Other]);
+            let applied = set(vec![Suppression {
+                line: Some(7),
+                ..entry(written)
+            }])
+            .apply(vec![f, g]);
+            assert_eq!(applied.kept.len(), 2, "{written:?}");
+            assert!(applied.suppressed.is_empty(), "{written:?}");
+            assert_eq!(applied.unused, vec![1], "{written:?}");
+        }
+    }
+
+    #[test]
+    fn a_finding_without_a_file_never_matches_and_one_without_a_line_only_matches_lineless_entries()
+    {
+        let no_file = finding(None, None, &["A"], &[Category::Other]);
+        let no_line = finding(Some("app.py"), None, &["A"], &[Category::Other]);
+        let by_title = set(vec![Suppression {
+            title: Some("A".into()),
+            ..entry("app.py")
+        }]);
+        let applied = by_title.apply(vec![no_file, no_line.clone()]);
+        assert_eq!(applied.kept.len(), 1, "the file-less finding stays");
+        assert_eq!(
+            applied.suppressed.len(),
+            1,
+            "the line-less finding matches a line-less entry"
+        );
+        let by_line = set(vec![Suppression {
+            line: Some(1),
+            title: Some("A".into()),
+            ..entry("app.py")
+        }]);
+        assert_eq!(by_line.apply(vec![no_line]).kept.len(), 1);
+    }
+
+    #[test]
+    fn the_lowest_numbered_matching_entry_suppresses_and_a_shadowed_entry_is_unused() {
+        let f = finding(
+            Some("app.py"),
+            Some(151),
+            &["A"],
+            &[Category::Other, Category::LogicError],
+        );
+        let applied = set(vec![
+            Suppression {
+                category: Some(Category::LogicError),
+                reason: "first".into(),
+                ..entry("app.py")
+            },
+            Suppression {
+                line: Some(151),
+                reason: "second".into(),
+                ..entry("app.py")
+            },
+        ])
+        .apply(vec![f]);
+        assert_eq!(applied.suppressed[0].entry, 1);
+        assert_eq!(applied.suppressed[0].reason, "first");
+        assert_eq!(applied.unused, vec![2]);
+    }
+
+    #[test]
+    fn kept_and_suppressed_keep_the_input_order() {
+        let fs = vec![
+            finding(Some("a.py"), Some(1), &["one"], &[Category::Other]),
+            finding(Some("a.py"), Some(2), &["two"], &[Category::Other]),
+            finding(Some("a.py"), Some(3), &["three"], &[Category::Other]),
+        ];
+        let applied = set(vec![
+            Suppression {
+                line: Some(3),
+                ..entry("a.py")
+            },
+            Suppression {
+                line: Some(1),
+                ..entry("a.py")
+            },
+        ])
+        .apply(fs);
+        let titles = |v: Vec<&ConsolidatedFinding>| -> Vec<String> {
+            v.into_iter().map(|f| f.titles[0].clone()).collect()
+        };
+        assert_eq!(titles(applied.kept.iter().collect()), vec!["two"]);
+        assert_eq!(
+            titles(applied.suppressed.iter().map(|s| &s.finding).collect()),
+            vec!["one", "three"]
+        );
+        assert_eq!(
+            applied
+                .suppressed
+                .iter()
+                .map(|s| s.entry)
+                .collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+    }
+
+    #[test]
+    fn an_empty_set_keeps_every_finding_and_reports_nothing_unused() {
+        let fs = vec![finding(Some("a.py"), Some(1), &["one"], &[Category::Other])];
+        let applied = set(vec![]).apply(fs);
+        assert_eq!(
+            (
+                applied.kept.len(),
+                applied.suppressed.len(),
+                applied.unused.len()
+            ),
+            (1, 0, 0)
+        );
     }
 }
