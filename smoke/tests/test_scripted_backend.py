@@ -1,8 +1,11 @@
 """The scripted backend answers each wire the product speaks, and records what it was asked."""
 
 import json
+import socket
 import unittest
+import urllib.parse
 import urllib.request
+from unittest import mock
 
 from smoke import runs
 from smoke.errors import HarnessError
@@ -10,6 +13,12 @@ from smoke.tests import support
 
 FINDING = {"severity": "warning", "title": "Config change breaks deployments", "detail": "d",
            "file": "scripted/config.py", "line": 135, "category": "logic-error"}
+
+#: The per-read timeout the stalled-body test gives the handler, far under the client's own wait.
+STALL_TIMEOUT_S = 0.3
+
+#: The part of a 50-byte body the stalled-body test sends before going silent.
+STALLED_PART = b'{"model":'
 
 
 def _script(**overrides):
@@ -120,6 +129,21 @@ class ScriptedBackendTests(unittest.TestCase):
         backend = self._backend()
         self.assertEqual(404, _post(backend.url, "/v1/other", {})[0])
         self.assertEqual("/v1/other", backend.requests()[-1].path)
+
+    def test_a_request_whose_body_stalls_is_still_recorded_with_what_arrived(self) -> None:
+        # A gate request cut mid-body must still count: the "at most N gate calls" checks read this record.
+        with mock.patch.object(runs.scripted._ScriptedHandler, "timeout", STALL_TIMEOUT_S):
+            backend = self._backend()
+            port = urllib.parse.urlsplit(backend.url).port
+            with socket.create_connection(("127.0.0.1", port), timeout=support.LOOPBACK_TIMEOUT_S) as client:
+                client.sendall(b"POST /v1/systemone HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n"
+                               + STALLED_PART)
+                # The server times the body out and closes; waiting for its EOF is the synchronisation.
+                while client.recv(4096):
+                    pass
+        recorded = backend.requests()
+        self.assertEqual([("POST", "/v1/systemone", STALLED_PART)],
+                         [(r.method, r.path, r.body) for r in recorded])
 
     def test_an_incomplete_script_is_a_harness_error(self) -> None:
         # [CP2-5-C2] a misspelled verdict is the script's defect, caught before any run.
