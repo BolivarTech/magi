@@ -2437,6 +2437,11 @@ async fn run(secrets: ConsumedSecrets) -> anyhow::Result<ExitCode> {
         memory: tui_review_memory,
         embedder: tui_review_embedder,
     });
+    // REQ-C09: one rules configuration for the session, shared by the tool and `/code-review`.
+    let code_review_rules = crate::tools::code_review::ReviewRulesConfig::new(
+        workspace_root.clone(),
+        magi_config.effective_code_review(),
+    );
     match &tui_code_review {
         Ok(runner) => register_code_review_tool(
             &mut agent,
@@ -2444,6 +2449,7 @@ async fn run(secrets: ConsumedSecrets) -> anyhow::Result<ExitCode> {
             code_review_auto_approve(&magi_config),
             None,
             magi_config.effective_tool_result_cap(),
+            code_review_rules.clone(),
         ),
         Err(text) => startup_notices.push(Notice::warn(text.clone())),
     }
@@ -2487,10 +2493,7 @@ async fn run(secrets: ConsumedSecrets) -> anyhow::Result<ExitCode> {
             decision_build_error: tui_build_error,
             magi_own_key: section_keys.post_login_own_key().map(str::to_string),
             code_review: tui_code_review,
-            code_review_rules: crate::tools::code_review::ReviewRulesConfig::new(
-                workspace_root.clone(),
-                magi_config.effective_code_review(),
-            ),
+            code_review_rules,
         },
         // The chat loop's SELF-ROUTED consults (REQ-A20/A07d) — a different surface from the
         // explicit `/consult` above, which is what `TuiMagiRuntimeConfig` serves.
@@ -4952,15 +4955,19 @@ fn register_decide_tool_if_available(
 ///   `magi query` (see [`run_deadline`]), so a review run as a tool gets only what is left.
 /// * `output_cap` - `MagiConfig::effective_tool_result_cap()`: the bound of what the agent reads,
 ///   the same one `consult`'s tool result honors.
+/// * `rules` - The workspace root and its effective `[code_review]` section: the tool's
+///   `context` and the toml's `suppress_file` resolve against it (REQ-C09, D4).
 fn register_code_review_tool(
     agent: &mut Agent,
     runner: Arc<dyn crate::tools::code_review::CodeReviewRunner>,
     auto_approve: bool,
     run_deadline: Option<std::time::Instant>,
     output_cap: usize,
+    rules: crate::tools::code_review::ReviewRulesConfig,
 ) {
     let tool = crate::tools::code_review::CodeReviewTool::new(runner, auto_approve)
-        .with_output_cap(output_cap);
+        .with_output_cap(output_cap)
+        .with_rules(rules);
     let tool = match run_deadline {
         Some(deadline) => tool.with_run_deadline(deadline),
         None => tool,
@@ -7688,6 +7695,10 @@ async fn run_query_subcommand(
             code_review_auto_approve(&magi_config),
             run_deadline(wiring.started, wiring.timeout),
             magi_config.effective_tool_result_cap(),
+            crate::tools::code_review::ReviewRulesConfig::new(
+                workdir.clone(),
+                magi_config.effective_code_review(),
+            ),
         );
     }
     let outcome = run_query(resolved, policy, &mut agent, &prompt, &wiring).await;
@@ -23274,6 +23285,10 @@ mod code_review_surface_tests {
             false,
             Some(std::time::Instant::now()),
             magi_rs::magi::TOOL_RESULT_CAP_BYTES,
+            crate::tools::code_review::ReviewRulesConfig::new(
+                std::path::PathBuf::from("."),
+                toml::from_str("model = \"g\"\nmin_confidence = 0.5\n").expect("section"),
+            ),
         );
         assert!(agent.has_tool("code-review"));
         // [CP2 MS2 S2 loop 5] both surfaces call it: the TUI agent (`run`) and `magi query` (`run_query_subcommand`).
