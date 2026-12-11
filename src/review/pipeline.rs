@@ -41,7 +41,7 @@ use super::languages::{
 };
 use super::rag::{dedup_key, item_cost, Assembled, ContextItem, ContextKind, DedupKey};
 use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
-use super::rules::{fixed_block, fixed_block_tokens, ReviewOptions};
+use super::rules::{fixed_block, fixed_block_tokens, ReviewOptions, UnusedSuppression};
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
@@ -1054,6 +1054,25 @@ pub async fn run_review(
             ungrouped = summary.ungrouped_unlocated,
             "unlocated findings were grouped without the consensus engine"
         );
+    }
+    summary.context_file = req.options.context.as_ref().map(|c| display_path(c.path()));
+    if let Some(set) = &req.options.suppressions {
+        let applied = set.apply(std::mem::take(&mut consolidated.findings));
+        consolidated.findings = applied.kept;
+        summary.suppressed = applied.suppressed;
+        summary.suppress_file = Some(display_path(set.path()));
+        summary.suppressions_unused = applied
+            .unused
+            .iter()
+            .filter_map(|number| {
+                let entry = set.entries().get(number.saturating_sub(1))?;
+                Some(UnusedSuppression {
+                    entry: *number,
+                    file: display_path(&entry.file),
+                    suppress_file: display_path(set.path()),
+                })
+            })
+            .collect();
     }
 
     let mut faces = faces_of(&batches, &completed);
