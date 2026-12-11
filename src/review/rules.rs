@@ -20,7 +20,7 @@ use magi_core::schema::{AgentName, Category, Verdict};
 
 use super::consolidate::ConsolidatedFinding;
 use super::error::ReviewError;
-use super::secrets::{escape_controls, holds_key_block, mask_secrets};
+use super::secrets::{display_path, escape_controls, holds_key_block, mask_secrets};
 use super::window::estimate_tokens;
 
 /// The largest suppressions file a review reads, in bytes: 100 entries of about 650 bytes each.
@@ -485,10 +485,29 @@ pub struct SuppressedFinding {
     pub suppress_file: String,
 }
 
+/// The number of keys a [`SuppressedFinding`] publishes in the JSON form (§2.G).
+const SUPPRESSED_FINDING_KEYS: usize = 9;
+
 impl serde::Serialize for SuppressedFinding {
+    /// Writes exactly the published keys of §2.G: `file` (as
+    /// [`display_path`] shows it), `line`, `severity` (the reported one), `titles`,
+    /// `categories`, `reason`, `entry`, `suppress_file` (as [`display_path`] shows it) and
+    /// `reported_by` (the finding's `sources`). Details, marks and batches stay internal. The
+    /// report redacts every string of its JSON form afterwards, as it does for the main list.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        serializer.serialize_map(Some(0))?.end()
+        let f = &self.finding;
+        let mut map = serializer.serialize_map(Some(SUPPRESSED_FINDING_KEYS))?;
+        map.serialize_entry("file", &f.file.as_deref().map(display_path))?;
+        map.serialize_entry("line", &f.line)?;
+        map.serialize_entry("severity", &f.reported_severity)?;
+        map.serialize_entry("titles", &f.titles)?;
+        map.serialize_entry("categories", &f.categories)?;
+        map.serialize_entry("reason", &self.reason)?;
+        map.serialize_entry("entry", &self.entry)?;
+        map.serialize_entry("suppress_file", &display_path(&self.suppress_file))?;
+        map.serialize_entry("reported_by", &f.sources)?;
+        map.end()
     }
 }
 
