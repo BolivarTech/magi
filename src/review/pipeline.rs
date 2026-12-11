@@ -789,7 +789,17 @@ pub async fn run_review(
         Some(start) => (start, false),
         None => (Instant::now(), true),
     };
-    let mut summary = ReviewSummary::default();
+    // REQ-C19 on every returned summary, the early returns included: the rules block reaches
+    // the trio's prompts before any batch can fail.
+    let mut summary = ReviewSummary {
+        context_file: req.options.context.as_ref().map(|c| display_path(c.path())),
+        suppress_file: req
+            .options
+            .suppressions
+            .as_ref()
+            .map(|s| display_path(s.path())),
+        ..ReviewSummary::default()
+    };
     let resolved = resolve_input(&req.input, req.workspace, deps.git, deps.guard)?;
     // MAGI FIX (MS3 §6 loop11): a working-tree diff is checked again once its sides are read.
     let worktree_head = match &resolved.source_kind {
@@ -1121,28 +1131,26 @@ pub async fn run_review(
     })
 }
 
-/// Applies the review's suppressions to the consolidated findings and names the rules files in
-/// the summary (REQ-C06, C07, C19).
+/// Applies the review's suppressions to the consolidated findings (REQ-C06, C07).
 ///
 /// Runs between consolidation and the gate (DD6): a suppressed finding leaves
 /// `consolidated.findings` before any gate question, so it costs no gate call, and the gate,
 /// `apply_agreement` and the verdicts see only the kept ones. The suppressed findings move to
 /// `summary.suppressed` (never deleted); each entry that suppressed nothing becomes one
-/// [`UnusedSuppression`]. The context reaches only the trio's prompts (REQ-C12): here it is
-/// only named. O(h·s) through [`SuppressionSet::apply`](super::rules::SuppressionSet::apply).
+/// [`UnusedSuppression`]. The rules files are named in the summary by [`run_review`] when it
+/// creates it (REQ-C19), so every returned summary carries them. O(h·s) through
+/// [`SuppressionSet::apply`](super::rules::SuppressionSet::apply).
 ///
 /// # Arguments
 ///
 /// * `consolidated` - The consolidated report; its findings are replaced by the kept ones.
 /// * `options` - The review rules; without a suppressions file the findings are untouched.
-/// * `summary` - Receives `context_file`, `suppress_file` (as [`display_path`] shows them),
-///   `suppressed` and `suppressions_unused`.
+/// * `summary` - Receives `suppressed` and `suppressions_unused`.
 fn apply_suppressions(
     consolidated: &mut Consolidated,
     options: &ReviewOptions,
     summary: &mut ReviewSummary,
 ) {
-    summary.context_file = options.context.as_ref().map(|c| display_path(c.path()));
     let Some(set) = &options.suppressions else {
         return;
     };
@@ -1162,7 +1170,6 @@ fn apply_suppressions(
             })
         })
         .collect();
-    summary.suppress_file = Some(shown);
 }
 
 /// Counts the batches a review would run, without calling any model (§5.0 steps 1-3).
