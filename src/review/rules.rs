@@ -19,7 +19,7 @@ use std::path::Path;
 
 use magi_core::schema::{AgentName, Category, Verdict};
 
-use super::consolidate::ConsolidatedFinding;
+use super::consolidate::{rank, ConsolidatedFinding};
 use super::error::ReviewError;
 use super::secrets::{display_path, escape_controls, holds_key_block, mask_secrets};
 use super::window::estimate_tokens;
@@ -544,13 +544,36 @@ pub struct VerdictOnSuppressed {
 /// Both ordered by AgentName's order. Never touches verdicts or consensus. O(s · m).
 /// [CP2-6-C8] The verdict signal is review-level, not per-finding causal: a worst verdict from a batch
 /// that did not hold the suppressed finding still raises the warning (REQ-C16 errs toward warning).
-// [RD-7] `pub` in Red (no production caller: dead_code); back to `pub(crate)` when the pipeline consumes it (Green).
-pub fn mage_warnings(
+pub(crate) fn mage_warnings(
     suppressed: &[SuppressedFinding],
     agents: &[magi_core::schema::AgentOutput],
 ) -> (BTreeMap<AgentName, usize>, Vec<VerdictOnSuppressed>) {
-    let _ = (suppressed, agents);
-    (BTreeMap::new(), Vec::new())
+    let mut positions: BTreeMap<AgentName, Vec<usize>> = BTreeMap::new();
+    for (index, suppressed) in suppressed.iter().enumerate() {
+        for mage in &suppressed.finding.sources {
+            positions.entry(*mage).or_default().push(index);
+        }
+    }
+    let reported_by = positions
+        .iter()
+        .map(|(mage, entries)| (*mage, entries.len()))
+        .collect();
+    let warnings = positions
+        .into_iter()
+        .filter_map(|(mage, entries)| {
+            let worst = agents
+                .iter()
+                .filter(|output| output.agent == mage)
+                .map(|output| output.verdict)
+                .max_by_key(|verdict| rank(*verdict))?;
+            (worst != Verdict::Approve).then_some(VerdictOnSuppressed {
+                mage,
+                verdict: worst,
+                entries,
+            })
+        })
+        .collect();
+    (reported_by, warnings)
 }
 
 /// The result of applying a suppressions file to the consolidated findings.

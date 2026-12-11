@@ -583,7 +583,7 @@ fn located(f: &Finding) -> Option<(&str, u32)> {
 }
 
 /// How bad a verdict is: `approve` < `conditional` < `reject`.
-fn rank(v: Verdict) -> u8 {
+pub(super) fn rank(v: Verdict) -> u8 {
     match v {
         Verdict::Approve => 0,
         Verdict::Conditional => 1,

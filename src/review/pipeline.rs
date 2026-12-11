@@ -41,7 +41,9 @@ use super::languages::{
 };
 use super::rag::{dedup_key, item_cost, Assembled, ContextItem, ContextKind, DedupKey};
 use super::report::{name, shown, BatchMetrics, ReviewSummary, TrimmedItem};
-use super::rules::{fixed_block, fixed_block_tokens, ReviewOptions, UnusedSuppression};
+use super::rules::{
+    fixed_block, fixed_block_tokens, mage_warnings, ReviewOptions, UnusedSuppression,
+};
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
 };
@@ -1066,6 +1068,10 @@ pub async fn run_review(
         );
     }
     apply_suppressions(&mut consolidated, &req.options, &mut summary);
+    (
+        summary.suppressed_reported_by,
+        summary.verdict_may_rest_on_suppressed,
+    ) = mage_warnings(&summary.suppressed, &consolidated.agents);
 
     let mut faces = faces_of(&batches, &completed);
     add_unit_faces(&mut faces, &batches, &contexts, &completed);
