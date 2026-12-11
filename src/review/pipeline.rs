@@ -5797,6 +5797,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_gate_model_dropped_for_server_failures_is_declared_in_the_summary_and_the_text() {
+        // REQ-G03 / G-S1: the review's only gate model fails on the server for each of three
+        // findings; the summary and the text name it once.
+        use crate::decision::{Attempt, AttemptOutcome, Cause};
+        use crate::review::gate::{DroppedModel, SERVER_FAILURE_LIMIT};
+        // [CP2-1-C11] The mock fails every model, so its arithmetic needs `review()`'s chain to be one model.
+        assert_eq!(
+            chain().iter().map(|s| s.model.as_str()).collect::<Vec<_>>(),
+            ["clef:cloud"],
+            "fixture: a single-model gate chain"
+        );
+        let dir = workspace(1);
+        let f = |l: u32| serde_json::json!({"severity":"warning","title":format!("t{l}"),"detail":"d","file":"f0.rs","line":l});
+        let all = serde_json::json!([f(2), f(10), f(20)]);
+        let consult = FakeConsult::new(vec![Ok(real_report([
+            all.clone(),
+            all,
+            serde_json::json!([]),
+        ])
+        .await)]);
+        let mut client = MockDecisionClient::new();
+        client
+            .expect_decide()
+            .times(SERVER_FAILURE_LIMIT)
+            .returning(|r| {
+                let model = r.model().unwrap_or("").to_string();
+                Err(DecisionError::ModelUnavailable {
+                    model: model.clone(),
+                    trace: Trace {
+                        attempts: vec![Attempt {
+                            model,
+                            outcome: AttemptOutcome::Failed {
+                                status: Some(500),
+                                cause: Cause::Http5xx,
+                                detail: None,
+                            },
+                            usage: Default::default(),
+                        }],
+                        usage: Default::default(),
+                    },
+                })
+            });
+        let out = review(dir.path(), None, &consult, &client, &FakeClock::default())
+            .await
+            .expect("runs");
+        assert_eq!(
+            out.summary.gate_dropped,
+            vec![DroppedModel {
+                model: "clef:cloud".into(),
+                causes: vec!["http_5xx"; SERVER_FAILURE_LIMIT],
+            }]
+        );
+        let text = render_text(
+            out.consolidated.as_ref().expect("consolidated"),
+            &out.summary,
+        );
+        assert_eq!(
+            text.matches(
+                "gate dropped: clef:cloud (3 server failures: http_5xx, http_5xx, http_5xx)"
+            )
+            .count(),
+            1,
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_stopped_gate_is_declared_once_in_the_report() {
         // [CP2 MS2 S2 loop 3] C-6 / RV-S15: a 401 stops the gate; the report says so in one line.
         let dir = workspace(1);

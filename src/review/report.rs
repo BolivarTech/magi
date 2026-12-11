@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 use super::consolidate::{Consolidated, ConsolidatedFinding};
 use super::error::MAX_OMISSIONS_SHOWN;
 use super::filter::{Masked, Skipped};
-use super::gate::GateVerdict;
+use super::gate::{DroppedModel, GateVerdict};
 use super::rag::ContextKind;
 use super::secrets::{escape_controls, mask_secrets};
 use super::validate::Discarded;
@@ -125,6 +125,8 @@ pub struct ReviewSummary {
     pub failed_batches: Vec<(usize, String)>,
     /// The cause that stopped the gate, declared once.
     pub gate_stopped: Option<String>,
+    /// Gate models dropped for server failures in this review, in the order they were dropped.
+    pub gate_dropped: Vec<DroppedModel>,
     /// Whether the symbol check was off because the lexical index hit its cap.
     pub symbol_check_skipped: bool,
     /// Critical findings whose only failed check was the symbol one; they reached the gate.
@@ -241,6 +243,7 @@ impl Default for ReviewSummary {
             ceiling_below_configured: false,
             failed_batches: Vec::new(),
             gate_stopped: None,
+            gate_dropped: Vec::new(),
             symbol_check_skipped: false,
             symbol_unverified: Vec::new(),
             ungrouped_unlocated: 0,
@@ -1248,6 +1251,7 @@ mod tests {
             "ceiling_below_configured",
             "failed_batches",
             "gate_stopped",
+            "gate_dropped",
             "symbol_check_skipped",
             "symbol_unverified",
             "ungrouped_unlocated",
@@ -1444,6 +1448,57 @@ mod tests {
     }
 
     #[test]
+    fn the_text_names_each_dropped_gate_model_with_its_causes() {
+        // REQ-G03: one line per dropped model, in the order they were dropped; none without drops.
+        let s = ReviewSummary {
+            gate_dropped: vec![
+                DroppedModel {
+                    model: "clef-flash".into(),
+                    causes: vec!["http_5xx", "timeout", "http_5xx"],
+                },
+                DroppedModel {
+                    model: "bad\nname".into(),
+                    causes: vec!["transport"; 3],
+                },
+            ],
+            ..ReviewSummary::default()
+        };
+        let mut out = String::new();
+        write_review_section(&mut out, &s, 0).expect("writes");
+        assert!(
+            out.contains(
+                "gate dropped: clef-flash (3 server failures: http_5xx, timeout, http_5xx)\n\
+                 gate dropped: bad\\nname (3 server failures: transport, transport, transport)\n"
+            ),
+            "{out}"
+        );
+        let mut none = String::new();
+        write_review_section(&mut none, &ReviewSummary::default(), 0).expect("writes");
+        assert!(!none.contains("gate dropped"), "{none}");
+    }
+
+    #[test]
+    fn the_json_lists_each_dropped_gate_model_with_its_causes() {
+        // §2.G: `[{model, causes}]`, `[]` without drops (green in Red by design: the field is
+        // derived; mutation-verified with `#[serde(skip)]` on it).
+        let s = ReviewSummary {
+            gate_dropped: vec![DroppedModel {
+                model: "clef-flash".into(),
+                causes: vec!["http_5xx"; 3],
+            }],
+            ..ReviewSummary::default()
+        };
+        assert_eq!(
+            summary_json(&s)["gate_dropped"],
+            json!([{"model": "clef-flash", "causes": ["http_5xx", "http_5xx", "http_5xx"]}])
+        );
+        assert_eq!(
+            summary_json(&ReviewSummary::default())["gate_dropped"],
+            json!([])
+        );
+    }
+
+    #[test]
     fn every_field_of_the_summary_reaches_the_json() {
         // [MAGI S6 MS3 loop17, R6b2] The list is derived from the default summary's own keys, so
         // a field added to `ReviewSummary` cannot be forgotten here.
@@ -1453,6 +1508,7 @@ mod tests {
             panic!("the summary serializes to an object");
         };
         assert!(fields.contains_key("undelivered_units"), "precondition");
+        assert!(fields.contains_key("gate_dropped"), "precondition");
         for k in fields.keys() {
             assert!(v.get(k).is_some(), "missing {k}: {v}");
         }
