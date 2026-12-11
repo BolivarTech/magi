@@ -21,7 +21,9 @@ use magi_core::schema::{AgentName, Category, Verdict};
 
 use super::consolidate::{rank, ConsolidatedFinding};
 use super::error::ReviewError;
+use super::input::ReviewFile;
 use super::secrets::{display_path, escape_controls, holds_key_block, mask_secrets};
+use super::source::GitCommand;
 use super::window::estimate_tokens;
 
 /// The largest suppressions file a review reads, in bytes: 100 entries of about 650 bytes each.
@@ -787,6 +789,19 @@ fn matches(entry: &Suppression, finding: &ConsolidatedFinding) -> bool {
                 .iter()
                 .any(|title| glob_match(pattern, title))
         })
+}
+
+/// The shown paths of the context and suppressions files (context first, deduplicated) that
+/// are in `changed` (REQ-C14).
+pub fn rules_files_in(options: &ReviewOptions, changed: &[ReviewFile]) -> Vec<String> {
+    let _ = (options, changed);
+    Vec::new()
+}
+
+/// The rules files with uncommitted changes or untracked (REQ-C17).
+pub fn rules_files_uncommitted(options: &ReviewOptions, git: &dyn GitCommand) -> Vec<String> {
+    let _ = (options, git);
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -1694,5 +1709,34 @@ mod tests {
                 "{verdicts:?}" // [RD16-1] rustfmt layout
             );
         }
+    }
+
+    #[test]
+    fn a_rules_file_listed_in_the_change_is_named_once_context_first() {
+        use crate::review::input::ReviewFile;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx =
+            load_context(&write(dir.path(), "c.md", b"Ratified.\n"), "docs/ctx.md").expect("loads");
+        let o = ReviewOptions {
+            context: ctx,
+            suppressions: Some(set(vec![])),
+        };
+        let file = |p: &str| ReviewFile {
+            path: p.into(),
+            diff: None,
+        };
+        assert_eq!(
+            rules_files_in(
+                &o,
+                &[
+                    file("rules/suppress.toml"),
+                    file("src/a.rs"),
+                    file("docs/ctx.md")
+                ]
+            ),
+            vec!["docs/ctx.md".to_string(), "rules/suppress.toml".to_string()]
+        );
+        assert!(rules_files_in(&o, &[file("src/a.rs")]).is_empty());
+        assert!(rules_files_in(&ReviewOptions::default(), &[file("docs/ctx.md")]).is_empty());
     }
 }

@@ -12161,4 +12161,203 @@ mod tests {
         assert!(out.summary.suppressed_reported_by.is_empty());
         assert!(out.summary.verdict_may_rest_on_suppressed.is_empty());
     }
+
+    /// The git status query B7 runs for one rules file, without its path.
+    const RULES_STATUS: &str =
+        "--no-optional-locks status --porcelain=v1 -z --untracked-files=all \
+                                --ignored=matching -- :(literal)";
+
+    const ONE_ENTRY: &str = "[[suppress]]\nfile = \"f0.rs\"\nline = 3\nreason = \"Ratified\"\n";
+
+    #[tokio::test]
+    async fn a_suppressions_file_inside_the_reviewed_change_is_declared() {
+        // C-S13
+        let dir = workspace(1);
+        let set = load_suppressions(
+            &rules_file(&dir, "rules/suppress.toml", ONE_ENTRY),
+            "rules/suppress.toml",
+        )
+        .expect("loads");
+        let options = ReviewOptions {
+            context: None,
+            suppressions: Some(set),
+        };
+        let status = format!("{RULES_STATUS}rules/suppress.toml");
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[(status.as_str(), Ok(""))],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert_eq!(
+            out.summary.rules_files_in_change,
+            vec!["rules/suppress.toml".to_string()]
+        );
+        assert!(out.summary.rules_files_uncommitted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rules_file_outside_the_change_is_not_declared() {
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let status = format!("{RULES_STATUS}rules/suppress.toml");
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_suppressions(&rules, ONE_ENTRY),
+            None,
+            &[(status.as_str(), Ok(""))],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert!(out.summary.rules_files_in_change.is_empty());
+        assert!(out.summary.rules_files_uncommitted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_modified_or_untracked_rules_file_is_declared_and_its_working_tree_version_applies() {
+        // C-S17 / C-S18: what is on disk applies (it suppresses line 3); git says it moved.
+        for porcelain in [
+            " M rules/suppress.toml\0",
+            "?? rules/suppress.toml\0",
+            "!! rules/suppress.toml\0",
+        ] {
+            let dir = workspace(1);
+            let rules = tempfile::tempdir().expect("tempdir");
+            let status = format!("{RULES_STATUS}rules/suppress.toml");
+            let f = serde_json::json!([{"severity":"warning","title":"t","detail":"d","file":"f0.rs","line":3}]);
+            let consult =
+                FakeConsult::new(vec![Ok(
+                    real_report([f.clone(), f, serde_json::json!([])]).await
+                )]);
+            let out = review_opts(
+                dir.path(),
+                POOL_WINDOW * 10,
+                with_suppressions(&rules, ONE_ENTRY),
+                None,
+                &[(status.as_str(), Ok(porcelain))],
+                &consult,
+                &gate_always("real_defect"),
+            )
+            .await
+            .expect("runs");
+            assert_eq!(
+                out.summary.rules_files_uncommitted,
+                vec!["rules/suppress.toml".to_string()],
+                "{porcelain:?}"
+            );
+            assert_eq!(
+                out.summary.suppressed.len(),
+                1,
+                "the working-tree version applied"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_untracked_context_file_is_declared_beside_the_suppressions() {
+        // C-S18 (context)
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let mut options = with_context(&rules, "Ratified.\n");
+        options.suppressions = with_suppressions(&rules, ONE_ENTRY).suppressions;
+        let ctx = format!("{RULES_STATUS}docs/review-context.md");
+        let sup = format!("{RULES_STATUS}rules/suppress.toml");
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            options,
+            None,
+            &[
+                (ctx.as_str(), Ok("?? docs/review-context.md\0")),
+                (sup.as_str(), Ok("")),
+            ],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert_eq!(
+            out.summary.rules_files_uncommitted,
+            vec!["docs/review-context.md".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_uncommitted_context_file_is_declared_without_any_suppressions_file() {
+        // [CP2-2-C8] C-S17 with the context alone: the warning does not wait for a suppressions file.
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let ctx = format!("{RULES_STATUS}docs/review-context.md");
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_context(&rules, "Ratified.\n"),
+            None,
+            &[(ctx.as_str(), Ok(" M docs/review-context.md\0"))],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert_eq!(
+            out.summary.rules_files_uncommitted,
+            vec!["docs/review-context.md".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_git_failure_on_the_status_query_declares_the_file_and_never_fails_the_review() {
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let status = format!("{RULES_STATUS}rules/suppress.toml");
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_suppressions(&rules, ONE_ENTRY),
+            None,
+            &[(status.as_str(), Err("fatal: not a git repository"))],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("the warning never blocks");
+        assert_eq!(
+            out.summary.rules_files_uncommitted,
+            vec!["rules/suppress.toml".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clean_rules_file_is_not_declared_uncommitted() {
+        // C-S17 (clean)
+        let dir = workspace(1);
+        let rules = tempfile::tempdir().expect("tempdir");
+        let status = format!("{RULES_STATUS}rules/suppress.toml");
+        let consult = FakeConsult::new(vec![]);
+        let out = review_opts(
+            dir.path(),
+            POOL_WINDOW * 10,
+            with_suppressions(&rules, ONE_ENTRY),
+            None,
+            &[(status.as_str(), Ok(""))],
+            &consult,
+            &gate_always("real_defect"),
+        )
+        .await
+        .expect("runs");
+        assert!(out.summary.rules_files_uncommitted.is_empty());
+    }
 }
