@@ -672,7 +672,8 @@ import time and a scenario nobody imports is a scenario nobody runs. Then raise
 `DECLARED_SCENARIO_COUNT` in `smoke/registry.py`, which is the number the certificate
 publishes, and `DECLARED_ASSERTION_COUNT` beside it, the total of assertions. Both are
 needed: a per-scenario check can be fooled by deleting an assertion together with the
-`yield` that reported it, and only the total notices. Today they stand at 58 and 174.
+`yield` that reported it, and only the total notices. Their current values live in
+`smoke/registry.py`.
 
 **The harness grows with every feature.** Anything new that a user can observe from the
 outside gets its smoke scenarios in the same plan, ahead of the closing task and with
