@@ -2204,6 +2204,88 @@ mod tests {
         );
     }
 
+    /// G-S5 (REQ-G07; mutation-verified: without the rule the tail says `chain exhausted`).
+    #[tokio::test]
+    async fn with_no_eligible_model_left_after_a_drop_the_rest_pass_as_server_failures() {
+        // Only `c`, failing on the server: two `transport`, then the drop, then no call.
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let cl = scripted(Arc::clone(&calls), |model, _| server_error(model));
+        let mut g = Gate::new(&cl, specs(&["c"]), 61_000);
+        let got: Vec<(GateState, Option<&'static str>)> = judge_n(&mut g, 5)
+            .await
+            .iter()
+            .map(|v| (v.state, v.cause))
+            .collect();
+        let mut want = vec![(GateState::Unfiltered, Some("transport")); 2];
+        want.extend([(GateState::Unfiltered, Some(CAUSE_SERVER_FAILURES)); 3]);
+        assert_eq!(got, want);
+        assert_eq!(calls_of(&calls, "c"), SERVER_FAILURE_LIMIT);
+        assert_eq!(g.stopped(), None, "a drop is not a stop");
+
+        // A head rejected by a 400 and a dropped tail leave no eligible model either.
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let cl = scripted(Arc::clone(&calls), |model, _| match model {
+            "a" => bad_request(model),
+            _ => server_error(model),
+        });
+        let mut g = Gate::new(&cl, specs(&["a", "c"]), 61_000);
+        let last = judge_n(&mut g, 4).await;
+        assert_eq!(
+            last.iter().skip(2).map(|v| v.cause).collect::<Vec<_>>(),
+            vec![Some(CAUSE_SERVER_FAILURES); 2]
+        );
+        assert_eq!(calls_of(&calls, "a"), 1, "the 400 memory still holds");
+    }
+
+    /// REQ-G07 boundary: with a model still eligible after the drop, nothing says
+    /// `server failures`.
+    #[tokio::test]
+    async fn a_drop_with_a_later_eligible_model_never_says_server_failures() {
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let cl = scripted(Arc::clone(&calls), |model, _| match model {
+            "b" => server_error(model),
+            _ => answer(model, "false_positive", 0.10), // `c` always under its threshold
+        });
+        let mut chain = specs(&["b", "c"]);
+        if let Some(tail) = chain.last_mut() {
+            tail.min_confidence = Some(0.40);
+        }
+        let mut g = Gate::new(&cl, chain, 61_000);
+        for v in judge_n(&mut g, 5).await {
+            assert_ne!(v.cause, Some(CAUSE_SERVER_FAILURES), "{v:?}");
+            assert_eq!(v.state, GateState::LowConfidence, "the lean of `c` stands");
+        }
+    }
+
+    /// [CP2-17-C1] REQ-G07 boundary without a lean: after `b` is dropped, `c` is still eligible
+    /// and its transport failure gives `transport`, never `server failures` (the eligibility
+    /// conjunct alone, with the rule in its place).
+    #[tokio::test]
+    async fn a_drop_with_an_eligible_model_failing_without_a_lean_says_transport() {
+        let calls = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let cl = scripted(Arc::clone(&calls), |model, n| match (model, n) {
+            ("b", _) => server_error(model),
+            (_, 3) => failed(model, Cause::Transport, None),
+            _ => answer(model, "false_positive", 0.10), // `c` under its threshold: a lean
+        });
+        let mut chain = specs(&["b", "c"]);
+        if let Some(tail) = chain.last_mut() {
+            tail.min_confidence = Some(0.40);
+        }
+        let mut g = Gate::new(&cl, chain, 61_000);
+        let got = judge_n(&mut g, 4).await;
+        let fourth = got.get(3).expect("four verdicts");
+        assert_eq!(
+            (fourth.state, fourth.cause),
+            (GateState::Unfiltered, Some("transport"))
+        ); // [RD17-1] rustfmt layout
+        assert_eq!(
+            calls_of(&calls, "b"),
+            SERVER_FAILURE_LIMIT,
+            "dropped after three"
+        );
+    }
+
     #[tokio::test]
     async fn a_merged_finding_is_filtered_only_when_every_constituent_is() {
         // [CP2 MS2 cierre (sin MAGI)] RV-S31 meets the gate: each constituent goes in the calibration's single-finding shape.
