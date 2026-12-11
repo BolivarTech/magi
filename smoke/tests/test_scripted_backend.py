@@ -3,6 +3,7 @@
 import json
 import socket
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 from unittest import mock
@@ -37,7 +38,8 @@ def _post(url, path, body):
         with support.loopback_open(request) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        with error:
+            return error.code, error.read()
 
 
 class ScriptedBackendTests(unittest.TestCase):
