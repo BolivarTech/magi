@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use magi_core::consensus::{ConsensusResult, DedupFinding};
 use magi_core::reporting::{MagiReport, ReportFormatter};
-use magi_core::schema::AgentOutput;
+use magi_core::schema::{AgentName, AgentOutput};
 use serde_json::{json, Map, Value};
 
 use super::consolidate::{Consolidated, ConsolidatedFinding};
@@ -22,6 +22,7 @@ use super::error::MAX_OMISSIONS_SHOWN;
 use super::filter::{Masked, Skipped};
 use super::gate::{DroppedModel, GateVerdict};
 use super::rag::ContextKind;
+use super::rules::{SuppressedFinding, UnusedSuppression, VerdictOnSuppressed};
 use super::secrets::{escape_controls, mask_secrets};
 use super::validate::Discarded;
 use crate::redact::redact_foreign_text;
@@ -127,6 +128,22 @@ pub struct ReviewSummary {
     pub gate_stopped: Option<String>,
     /// Gate models dropped for server failures in this review, in the order they were dropped.
     pub gate_dropped: Vec<DroppedModel>,
+    /// The review's context file as shown (REQ-C19), `None` without one.
+    pub context_file: Option<String>,
+    /// The review's suppressions file as shown (REQ-C19), `None` without one.
+    pub suppress_file: Option<String>,
+    /// Findings a suppression entry removed from the main list before the gate (REQ-C06).
+    pub suppressed: Vec<SuppressedFinding>,
+    /// Suppression entries that suppressed nothing (REQ-C07).
+    pub suppressions_unused: Vec<UnusedSuppression>,
+    /// Per mage, how many suppressed findings it reported despite the list (REQ-C16).
+    pub suppressed_reported_by: BTreeMap<AgentName, usize>,
+    /// Mages whose non-approving verdict may rest on suppressed findings (REQ-C16).
+    pub verdict_may_rest_on_suppressed: Vec<VerdictOnSuppressed>,
+    /// Rules files in use that are part of the reviewed change (REQ-C14).
+    pub rules_files_in_change: Vec<String>,
+    /// Rules files in use with uncommitted changes or untracked (REQ-C17).
+    pub rules_files_uncommitted: Vec<String>,
     /// Whether the symbol check was off because the lexical index hit its cap.
     pub symbol_check_skipped: bool,
     /// Critical findings whose only failed check was the symbol one; they reached the gate.
@@ -244,6 +261,14 @@ impl Default for ReviewSummary {
             failed_batches: Vec::new(),
             gate_stopped: None,
             gate_dropped: Vec::new(),
+            context_file: None,
+            suppress_file: None,
+            suppressed: Vec::new(),
+            suppressions_unused: Vec::new(),
+            suppressed_reported_by: BTreeMap::new(),
+            verdict_may_rest_on_suppressed: Vec::new(),
+            rules_files_in_change: Vec::new(),
+            rules_files_uncommitted: Vec::new(),
             symbol_check_skipped: false,
             symbol_unverified: Vec::new(),
             ungrouped_unlocated: 0,
@@ -1522,6 +1547,119 @@ mod tests {
         for k in fields.keys() {
             assert!(v.get(k).is_some(), "missing {k}: {v}");
         }
+    }
+
+    #[test]
+    fn the_review_rules_keys_are_present_and_empty_without_the_feature() {
+        // C-S8 (JSON) / §2.G
+        let v = summary_json(&ReviewSummary::default());
+        assert_eq!(v["context_file"], Value::Null);
+        assert_eq!(v["suppress_file"], Value::Null);
+        for k in [
+            "suppressed",
+            "suppressions_unused",
+            "verdict_may_rest_on_suppressed",
+            "rules_files_in_change",
+            "rules_files_uncommitted",
+        ] {
+            assert_eq!(v[k], json!([]), "{k}");
+        }
+        assert_eq!(v["suppressed_reported_by"], json!({}));
+    }
+
+    #[test]
+    fn the_review_rules_keys_carry_their_published_shapes_redacted() {
+        use magi_core::schema::Verdict;
+
+        use crate::review::rules::{SuppressedFinding, UnusedSuppression, VerdictOnSuppressed};
+        let key = concat!("sk-ant-", "api03-AAAAAAAAAAAAAAAAAAAA"); // allow-secret-scan
+        let s = ReviewSummary {
+            context_file: Some("docs/review-context.md".into()),
+            suppress_file: Some("rules/suppress.toml".into()),
+            suppressed: vec![SuppressedFinding {
+                finding: ConsolidatedFinding {
+                    file: Some("config.py".into()),
+                    line: Some(135),
+                    severity: Severity::Info,
+                    reported_severity: Severity::Warning,
+                    titles: vec!["A".into(), format!("leaks {key}")],
+                    details: vec!["d".into()],
+                    categories: vec![Category::LogicError],
+                    sources: vec![AgentName::Melchior, AgentName::Caspar],
+                    marks: vec![],
+                    batches: vec![0],
+                },
+                entry: 2,
+                reason: format!("Ratified; old {key}"),
+                suppress_file: "rules/suppress.toml".into(),
+            }],
+            suppressions_unused: vec![UnusedSuppression {
+                entry: 1,
+                file: "app.py".into(),
+                suppress_file: "rules/suppress.toml".into(),
+            }],
+            suppressed_reported_by: BTreeMap::from([
+                (AgentName::Melchior, 1),
+                (AgentName::Caspar, 1),
+            ]),
+            verdict_may_rest_on_suppressed: vec![VerdictOnSuppressed {
+                mage: AgentName::Melchior,
+                verdict: Verdict::Reject,
+                entries: vec![0],
+            }],
+            rules_files_in_change: vec!["rules/suppress.toml".into()],
+            rules_files_uncommitted: vec!["docs/review-context.md".into()],
+            ..ReviewSummary::default()
+        };
+        let v = summary_json(&s);
+        let sup = &v["suppressed"][0];
+        let keys: BTreeSet<&str> = sup
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from([
+                "file",
+                "line",
+                "severity",
+                "titles",
+                "categories",
+                "reason",
+                "entry",
+                "suppress_file",
+                "reported_by",
+            ])
+        );
+        assert_eq!(sup["file"], "config.py");
+        assert_eq!(sup["line"], 135);
+        assert_eq!(sup["severity"], "warning", "the reported severity");
+        assert_eq!(sup["categories"], json!(["logic-error"]));
+        assert_eq!(sup["entry"], 2);
+        assert_eq!(sup["suppress_file"], "rules/suppress.toml");
+        assert_eq!(sup["reported_by"], json!(["melchior", "caspar"]));
+        assert!(!v.to_string().contains(key), "{v}");
+        assert_eq!(v["context_file"], "docs/review-context.md");
+        assert_eq!(v["suppress_file"], "rules/suppress.toml");
+        assert_eq!(
+            v["suppressions_unused"],
+            json!([{"entry": 1, "file": "app.py", "suppress_file": "rules/suppress.toml"}])
+        );
+        assert_eq!(
+            v["suppressed_reported_by"],
+            json!({"caspar": 1, "melchior": 1})
+        );
+        assert_eq!(
+            v["verdict_may_rest_on_suppressed"],
+            json!([{"mage": "melchior", "verdict": "reject", "entries": [0]}])
+        );
+        assert_eq!(v["rules_files_in_change"], json!(["rules/suppress.toml"]));
+        assert_eq!(
+            v["rules_files_uncommitted"],
+            json!(["docs/review-context.md"])
+        );
     }
 
     #[test]

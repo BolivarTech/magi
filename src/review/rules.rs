@@ -16,7 +16,7 @@
 use std::io::Read;
 use std::path::Path;
 
-use magi_core::schema::Category;
+use magi_core::schema::{AgentName, Category, Verdict};
 
 use super::consolidate::ConsolidatedFinding;
 use super::error::ReviewError;
@@ -483,6 +483,39 @@ pub struct SuppressedFinding {
     pub reason: String,
     /// The suppressions file, as shown.
     pub suppress_file: String,
+}
+
+impl serde::Serialize for SuppressedFinding {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        serializer.serialize_map(Some(0))?.end()
+    }
+}
+
+/// A suppression entry that suppressed nothing in this review (REQ-C07).
+///
+/// Lives for one review in a plain `Vec` (DD8).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnusedSuppression {
+    /// The entry's 1-based number in its file.
+    pub entry: usize,
+    /// The entry's `file`, as shown.
+    pub file: String,
+    /// The suppressions file, as shown.
+    pub suppress_file: String,
+}
+
+/// A mage whose verdict is not `approve` and that reported suppressed findings (REQ-C16).
+///
+/// Lives for one review in a plain `Vec` (DD8).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct VerdictOnSuppressed {
+    /// The mage.
+    pub mage: AgentName,
+    /// Its verdict, the worst over the batches.
+    pub verdict: Verdict,
+    /// 0-based positions in the review's `suppressed` list of the findings it reported.
+    pub entries: Vec<usize>,
 }
 
 /// The result of applying a suppressions file to the consolidated findings.
