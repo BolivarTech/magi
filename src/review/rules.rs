@@ -420,10 +420,28 @@ fn line_range(value: &toml::Value) -> Option<(u32, u32)> {
 /// everything else literal (no regex, no classes); case-sensitive; whole-text match.
 /// O(|text| · |pattern|), linear in the title for a pattern bounded by
 /// `MAX_TITLE_PATTERN_CHARS`; no backtracking blow-up.
+///
+/// Two cursors walk the pattern and the text by `char`; on a mismatch the pattern returns to
+/// just after the last `*` and that `*` absorbs one more character. Only the last `*` is ever
+/// revisited, which is what bounds the work.
+///
+/// # Arguments
+/// * `pattern` - The glob (a suppression's `title`).
+/// * `text` - The text to test (one title of a finding).
+///
+/// # Returns
+/// `true` when the whole `text` matches the whole `pattern`.
+///
+/// # Examples
+/// ```ignore
+/// assert!(glob_match("*root logger*", "Propagation of the root logger"));
+/// assert!(!glob_match("(a+)+$", "aaaa")); // literal, never a regex
+/// ```
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
     let (mut p, mut t) = (0usize, 0usize);
+    // The pattern position just after the last `*`, and the text position that `*` reaches.
     let mut star: Option<(usize, usize)> = None;
     while t < text.len() {
         match (pattern.get(p), text.get(t)) {
@@ -451,7 +469,9 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
         .is_some_and(|rest| rest.iter().all(|c| *c == '*'))
 }
 
-/// A finding a suppression entry removed from the main list.
+/// A finding a suppression entry removed from the main list (REQ-C06); never deleted.
+///
+/// Lives for one review in a plain `Vec` (DD8).
 #[derive(Debug, Clone)]
 pub struct SuppressedFinding {
     /// The suppressed finding, untouched.
@@ -465,6 +485,8 @@ pub struct SuppressedFinding {
 }
 
 /// The result of applying a suppressions file to the consolidated findings.
+///
+/// Lives for one review in plain `Vec`s (DD8); `unused` addresses entries by their 1-based number.
 #[derive(Debug)]
 pub struct Applied {
     /// The findings no entry matched, in input order.
@@ -477,6 +499,24 @@ pub struct Applied {
 
 impl SuppressionSet {
     /// Applies the entries to the consolidated findings (REQ-C06, C07, C13).
+    ///
+    /// O(h·s) (h ≤ hundreds of findings, s ≤ [`MAX_SUPPRESSION_ENTRIES`] entries), each test
+    /// O(|title| · |pattern|) per title. The lowest-numbered matching entry suppresses; `kept`
+    /// and `suppressed` keep input order; `unused` = every entry that suppressed nothing (also
+    /// one that matched but lost to a lower number). Paths are compared exactly, never
+    /// normalized on either side.
+    ///
+    /// # Arguments
+    /// * `findings` - The consolidated findings, before the gate.
+    ///
+    /// # Returns
+    /// The findings split into kept and suppressed, plus the unused entry numbers.
+    ///
+    /// # Examples
+    /// ```ignore
+    /// let applied = suppressions.apply(consolidated);
+    /// assert_eq!(applied.kept.len() + applied.suppressed.len(), total);
+    /// ```
     pub fn apply(&self, findings: Vec<ConsolidatedFinding>) -> Applied {
         let mut used = vec![false; self.entries.len()];
         let mut kept = Vec::new();
@@ -516,7 +556,10 @@ impl SuppressionSet {
     }
 }
 
-/// Whether `entry` matches `finding` (REQ-C13).
+/// Whether `entry` matches `finding` (REQ-C13): the same file, exactly and case-sensitively, and
+/// every criterion the entry declares holding for **any** of the finding's values. A finding
+/// without a file never matches; one without a line matches only an entry without
+/// `line`/`lines`.
 fn matches(entry: &Suppression, finding: &ConsolidatedFinding) -> bool {
     finding.file.as_deref() == Some(entry.file.as_str())
         && entry.line.is_none_or(|line| finding.line == Some(line))
