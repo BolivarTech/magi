@@ -64,6 +64,32 @@ ERROR_BACKEND_TIMEOUT_S = 5.0
 MAX_CONTENT_LENGTH_DIGITS = 19
 
 
+def _declared_body_length(headers) -> int | None:
+    """The request's ``Content-Length`` as a non-negative integer, or ``None`` when it is unusable.
+
+    An absent header is a length of 0. Anything other than ASCII digits, or
+    more than :data:`MAX_CONTENT_LENGTH_DIGITS` of them, is unusable: a value
+    past Python's integer-conversion limit would raise instead of answering.
+    Every loopback handler reads the length through here.
+
+    Args:
+        headers: The request's headers.
+
+    Returns:
+        int | None: The declared length, or ``None``.
+
+    Example:
+        >>> _declared_body_length({"Content-Length": " 12 "}), _declared_body_length({})
+        (12, 0)
+        >>> _declared_body_length({"Content-Length": "-1"}) is None
+        True
+    """
+    declared = (headers.get("Content-Length") or "0").strip()
+    if declared.isascii() and declared.isdigit() and len(declared) <= MAX_CONTENT_LENGTH_DIGITS:
+        return int(declared)
+    return None
+
+
 def _drain_body(rfile, headers) -> None:
     """Read and discard a request body, never holding more than one chunk.
 
@@ -83,16 +109,14 @@ def _drain_body(rfile, headers) -> None:
     Raises:
         OSError: When a read fails or times out.
     """
-    declared = (headers.get("Content-Length") or "").strip()
     # MAGI FIX (S6 loop 29): a decimal length past Python's integer-conversion
     # limit (4300 digits) raised ValueError, which neither handler catches, so
     # the request got a traceback instead of an answer (F1a1b-melchior,
     # F1a1b-caspar). A length longer than MAX_CONTENT_LENGTH_DIGITS counts as
     # no body like any other unusable value; both stand-ins answer HTTP/1.0
     # and close, so an undrained body never reaches a later request.
-    usable = (declared.isascii() and declared.isdigit()
-              and len(declared) <= MAX_CONTENT_LENGTH_DIGITS)
-    left = int(declared) if usable else 0
+    declared = _declared_body_length(headers)
+    left = declared if declared is not None else 0
     while left > 0:
         chunk = rfile.read(min(MODEL_COUNTER_CHUNK_BYTES, left))
         if not chunk:
@@ -827,17 +851,16 @@ class _RelayHandler(_RecordingHandler):
         marks the record incomplete and is not forwarded (R7a Caspar, Melchior).
         """
         rec = self.server.bodies
-        declared = (self.headers.get("Content-Length") or "0").strip()
-        usable = declared.isascii() and declared.isdigit() and len(declared) <= MAX_CONTENT_LENGTH_DIGITS
+        declared = _declared_body_length(self.headers)
         self.close_connection = True
         try:
-            if self.headers.get("Transfer-Encoding") or not usable or int(declared) > RELAY_MAX_BODY_BYTES:
+            if self.headers.get("Transfer-Encoding") or declared is None or declared > RELAY_MAX_BODY_BYTES:
                 rec.lose()
                 self.send_error(413)
                 return
             self.connection.settimeout(RELAY_BODY_TIMEOUT_S)
-            body = self.rfile.read(int(declared))
-            if len(body) != int(declared) or self._has_more():
+            body = self.rfile.read(declared)
+            if len(body) != declared or self._has_more():
                 rec.lose()
                 self.send_error(400)
                 return

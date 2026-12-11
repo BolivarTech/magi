@@ -31,17 +31,9 @@ import math
 import threading
 
 from smoke.errors import HarnessError
-from smoke.runs.loopback import (ERROR_BACKEND_TIMEOUT_S, MAX_CONTENT_LENGTH_DIGITS, MODEL_COUNTER_MAX_RECORDED,
-                                 PROBE_PATHS, RELAY_MAX_BODY_BYTES, _BoundedThreadingServer, _drain_backlog,
+from smoke.runs.loopback import (ERROR_BACKEND_TIMEOUT_S, MODEL_COUNTER_MAX_RECORDED, PROBE_PATHS,
+                                 RELAY_MAX_BODY_BYTES, _BoundedThreadingServer, _declared_body_length, _drain_backlog,
                                  _RecordingHandler)
-
-
-def declared_body_length(headers) -> int | None:
-    """The request's ``Content-Length`` as a non-negative integer, or ``None`` when unusable."""
-    declared = (headers.get("Content-Length") or "0").strip()
-    if declared.isascii() and declared.isdigit() and len(declared) <= MAX_CONTENT_LENGTH_DIGITS:
-        return int(declared)
-    return None
 
 #: The trio's seats, in the order magi-core names them.
 SEATS = ("melchior", "balthasar", "caspar")
@@ -220,7 +212,7 @@ class _Responder:
     Every method is O(1) in the script and O(bytes) in the request body.
     """
 
-    #: ``(status, content type, body)``, what every answer is.
+    #: The content types of a JSON answer and of the principal's event stream.
     JSON_TYPE, SSE_TYPE = "application/json", "text/event-stream"
 
     def __init__(self, script: Script, embedding_dim: int) -> None:
@@ -317,10 +309,9 @@ class _Responder:
         if self._tool_call is not None and not answered:
             call = {"index": 0, "id": SCRIPTED_TOOL_CALL_ID, "type": "function",
                     "function": {"name": self._tool_call.name, "arguments": self._tool_call.arguments}}
-            events = ({"tool_calls": [call]}, "tool_calls")
+            delta, finish = {"tool_calls": [call]}, "tool_calls"
         else:
-            events = ({"role": "assistant", "content": SCRIPTED_TEXT}, "stop")
-        delta, finish = events
+            delta, finish = {"role": "assistant", "content": SCRIPTED_TEXT}, "stop"
         frames = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
                   {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}]
         stream = "".join("data: %s\n\n" % json.dumps(frame) for frame in frames) + "data: [DONE]\n\n"
@@ -397,7 +388,7 @@ class _ScriptedHandler(_RecordingHandler):
         self._pending = None
         self.close_connection = True
         try:
-            declared = declared_body_length(self.headers)
+            declared = _declared_body_length(self.headers)
             usable = (declared is not None and declared <= RELAY_MAX_BODY_BYTES
                       and not self.headers.get("Transfer-Encoding"))
             body = self.rfile.read(declared) if usable else b""
