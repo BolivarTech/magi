@@ -134,6 +134,29 @@ class ConfigureGuardTests(unittest.TestCase):
         binary.invoke.assert_called_once()
 
 
+class FacadeStateTests(unittest.TestCase):
+    """The facade's module state follows configure and reset_for_test (no stale binding)."""
+
+    def setUp(self) -> None:
+        runs.reset_for_test()
+
+    def tearDown(self) -> None:
+        runs.reset_for_test()
+
+    def test_the_facade_state_follows_every_configure_and_reset(self) -> None:
+        # A stale facade binding would hand tests that read runs._binary a previous run's double.
+        for _ in range(2):
+            runs.reset_for_test()
+            binary, env = mock.Mock(spec=ReleaseBinary), mock.Mock(spec=Environment)
+            config = _config_double()
+            runs.configure(binary, env, config)
+            self.assertIs(binary, runs._binary)
+            self.assertIs(env, runs._env)
+            self.assertIs(config, runs._config)
+        runs.reset_for_test()
+        self.assertEqual((None, None, None), (runs._binary, runs._env, runs._config))
+
+
 class ArchiveTests(unittest.TestCase):
     """The returned capture is raw; only what reaches disk is scrubbed."""
 
