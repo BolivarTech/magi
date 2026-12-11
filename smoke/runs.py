@@ -866,11 +866,35 @@ GIT_ENV_PREFIX = "GIT_"
 #: ``GIT_LITERAL_PATHSPECS`` only reads a pathspec, which the query has none
 #: of, and ``GIT_GRAFT_FILE`` only changes commit ancestry, which a listing of
 #: the index and the working tree never reads. So :func:`git_env` drops them
-#: with the rest. ``test_rust_sync.py`` fails when the product's set moves, so
-#: a new variable is assessed here.
+#: with the rest. The operator's own configuration variables are a separate set
+#: (:data:`PRODUCT_OPERATOR_GIT_VARIABLES`), which :func:`git_env` forwards
+#: because the product does. ``test_rust_sync.py`` fails when the product's set
+#: moves, so a new variable is assessed here.
 PRODUCT_GIT_VARIABLES = frozenset({"GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
                                    "GIT_NO_LAZY_FETCH", "GIT_LITERAL_PATHSPECS",
                                    "GIT_GRAFT_FILE"})
+
+#: The ``GIT_*`` variables the product forwards from the operator's environment
+#: to the review's git (``OPERATOR_GIT_LOCATION_ENV``, ``src/system/review_git.rs``,
+#: since v0.27.0). They locate or add git configuration, so a
+#: ``core.excludesFile`` set through them changes what git lists; the harness
+#: forwards them too (REQ-T15 b) so its visibility check sees what the product
+#: sees. ``test_rust_sync.py`` fails when the product's list moves.
+PRODUCT_OPERATOR_GIT_VARIABLES = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                                            "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_PARAMETERS",
+                                            "GIT_CONFIG_COUNT"})
+
+#: The prefixes of the ``GIT_CONFIG_KEY_<n>`` / ``GIT_CONFIG_VALUE_<n>`` pairs
+#: the product forwards for each ``n`` below the count.
+PRODUCT_OPERATOR_GIT_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+#: The most config pairs the product forwards whatever the count says
+#: (``MAX_OPERATOR_GIT_CONFIG_ENTRIES``); copied, and checked by
+#: ``test_rust_sync.py``.
+PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES = 64
+
+#: The count variable whose value bounds the forwarded pairs.
+_GIT_CONFIG_COUNT_VARIABLE = "GIT_CONFIG_COUNT"
 
 
 def git_command(workspace, *args) -> list[str]:
@@ -895,14 +919,27 @@ def git_env() -> dict[str, str]:
 
     An inherited ``GIT_DIR`` or ``GIT_WORK_TREE`` would point git at another
     repository, so the visibility check could approve an input other than the
-    one the product sees, and ``git init`` could initialise somewhere else.
+    one the product sees, and ``git init`` could initialise somewhere else;
+    those stay out. The operator's configuration variables are the exception:
+    the product forwards them to the review's git (REQ-T15 b), so the harness
+    does too, or a ``core.excludesFile`` set there would make the two disagree
+    about what is visible. Entries follow the product's rule: the count is read
+    as ASCII digits only (else 0), capped at
+    :data:`PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES`.
 
     Returns:
         dict: ``os.environ`` without any variable starting with
-        :data:`GIT_ENV_PREFIX`.
+        :data:`GIT_ENV_PREFIX`, except :data:`PRODUCT_OPERATOR_GIT_VARIABLES`
+        and the ``GIT_CONFIG_KEY_<n>``/``GIT_CONFIG_VALUE_<n>`` pairs below
+        the count. ``XDG_CONFIG_HOME`` is not a ``GIT_*`` name and always stays.
     """
+    count_text = os.environ.get(_GIT_CONFIG_COUNT_VARIABLE, "")
+    count = int(count_text) if count_text.isascii() and count_text.isdigit() else 0
+    forwarded = set(PRODUCT_OPERATOR_GIT_VARIABLES)
+    for n in range(min(count, PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES)):
+        forwarded.update(prefix + str(n) for prefix in PRODUCT_OPERATOR_GIT_PREFIXES)
     return {name: value for name, value in os.environ.items()
-            if not name.upper().startswith(GIT_ENV_PREFIX)}
+            if name in forwarded or not name.upper().startswith(GIT_ENV_PREFIX)}
 
 #: Seconds the harness gives each git command it runs.
 GIT_TIMEOUT_S = 60
