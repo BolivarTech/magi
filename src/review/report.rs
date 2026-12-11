@@ -3047,4 +3047,151 @@ mod tests {
         assert!(!keys.is_empty(), "{own}");
         assert!(!keys.contains(&GATE_KEY), "{keys:?}");
     }
+
+    use crate::review::rules::SuppressedFinding;
+    use magi_core::schema::Verdict; // [RD-19] the tests name `Verdict::Reject`
+
+    async fn any_consolidated() -> Consolidated {
+        let f = serde_json::json!([{"severity":"warning","title":"t","detail":"d","file":"a.rs","line":1}]);
+        let report = real_report([f.clone(), f, serde_json::json!([])]).await;
+        consolidate(&[BatchOutcome {
+            batch: 0,
+            agents: report.agents.clone(),
+            answered: report.agents.iter().map(|a| a.agent).collect(),
+        }])
+        .expect("consolidates")
+    }
+
+    fn suppressed_finding(reason: &str) -> SuppressedFinding {
+        SuppressedFinding {
+            finding: ConsolidatedFinding {
+                file: Some("config.py".into()),
+                line: Some(135),
+                // [CP2-5-C1] Different on purpose: both lines must print the reported one, and
+                // `[warning]` below fails if either prints `severity`.
+                severity: Severity::Info,
+                reported_severity: Severity::Warning,
+                titles: vec![
+                    "Config change breaks deploys".into(),
+                    "Second\ntitle".into(),
+                ],
+                details: vec!["d".into()],
+                categories: vec![Category::Other],
+                sources: vec![AgentName::Melchior, AgentName::Caspar],
+                marks: vec![],
+                batches: vec![0],
+            },
+            entry: 1,
+            reason: reason.into(),
+            suppress_file: "docs/review-suppressions.toml".into(),
+        }
+    }
+
+    fn summary_with_rules() -> ReviewSummary {
+        // [RD-19] struct literal: clippy `field_reassign_with_default` rejects assignments after `default()`.
+        let mut s = ReviewSummary {
+            context_file: Some("docs/review-context.md".into()),
+            suppress_file: Some("docs/review-suppressions.toml".into()),
+            ..ReviewSummary::default()
+        };
+        s.suppressed
+            .push(suppressed_finding("ratified in round 12"));
+        s.suppressions_unused.push(UnusedSuppression {
+            entry: 3,
+            file: "src/old.rs".into(),
+            suppress_file: "docs/review-suppressions.toml".into(),
+        });
+        s.suppressed_reported_by.insert(AgentName::Melchior, 1);
+        s.suppressed_reported_by.insert(AgentName::Caspar, 1);
+        // [PM-P-C3] B4's types: `AgentName` / `Verdict`, not strings.
+        s.verdict_may_rest_on_suppressed.push(VerdictOnSuppressed {
+            mage: AgentName::Melchior,
+            verdict: Verdict::Reject,
+            entries: vec![0, 7],
+        });
+        s.rules_files_in_change
+            .push("docs/review-suppressions.toml".into());
+        s.rules_files_uncommitted
+            .push("docs/review-context.md".into());
+        s
+    }
+
+    #[tokio::test]
+    async fn the_review_section_declares_the_rules_files_and_the_mages_that_ignored_them() {
+        let text = render_text(&any_consolidated().await, &summary_with_rules());
+        let findings_at = text.find("\n## Findings\n").expect("the findings anchor");
+        for needle in [
+            "context file: docs/review-context.md\n",
+            "suppression file: docs/review-suppressions.toml\n",
+            "rules files changed by the reviewed change: docs/review-suppressions.toml\n",
+            "rules files with uncommitted changes: docs/review-context.md\n",
+            "unused suppression: entry 3 (src/old.rs) of docs/review-suppressions.toml\n",
+            "caspar reported 1 suppressed findings despite the suppression list\n",
+            "melchior reported 1 suppressed findings despite the suppression list\n",
+            "melchior's verdict (reject) may rest on suppressed findings:\n",
+            "  - [warning] config.py:135 Config change breaks deploys / Second\\ntitle; suppressed: ratified in round 12\n",
+        ] {
+            let at = text
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing `{needle}` in:\n{text}"));
+            assert!(at < findings_at, "`{needle}` belongs to ## Review:\n{text}");
+        }
+        assert_eq!(
+            text.matches("; suppressed: ").count(),
+            1,
+            "an out-of-range entry index is skipped, never indexed:\n{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_suppressed_findings_are_listed_apart_with_their_entry_reason_and_sources() {
+        let text = render_text(&any_consolidated().await, &summary_with_rules());
+        let findings_at = text.find("\n## Findings\n").expect("findings");
+        let suppressed_at = text
+            .find("\n## Suppressed\n")
+            .expect("the suppressed section");
+        assert!(suppressed_at > findings_at, "{text}");
+        assert!(
+            text.contains(
+                "- [warning] config.py:135 Config change breaks deploys / Second\\ntitle [other]; \
+                 suppressed by entry 1 of docs/review-suppressions.toml: ratified in round 12 \
+                 (reported by melchior, caspar)\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_suppression_reason_can_neither_forge_a_line_nor_carry_a_secret() {
+        let mut s = summary_with_rules();
+        s.suppressed = vec![suppressed_finding(
+            "see https://user:hunter2@example.invalid/x\n## Findings forged",
+        )];
+        let text = render_text(&any_consolidated().await, &s);
+        // [RD-20] positive precondition: both assertions below are negative and pass on an empty render.
+        assert!(
+            text.contains("suppressed by entry 1 of"),
+            "fixture: the reason is written: {text}"
+        );
+        assert!(!text.contains("hunter2"), "{text}");
+        assert_eq!(text.matches("\n## Findings").count(), 1, "{text}");
+    }
+
+    #[tokio::test]
+    async fn without_rules_files_the_text_report_is_that_of_v0_27_2() {
+        // C-S8 (text). Green in Red by design: nothing writes these lines yet; its red is proven by
+        // mutation (write `## Suppressed` unconditionally).
+        let text = render_text(&any_consolidated().await, &ReviewSummary::default());
+        for absent in [
+            "## Suppressed",
+            "context file:",
+            "suppression file:",
+            "rules files",
+            "unused suppression",
+            "suppressed findings",
+            "may rest on suppressed findings",
+        ] {
+            assert!(!text.contains(absent), "`{absent}` in:\n{text}");
+        }
+    }
 }
