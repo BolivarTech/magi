@@ -41,7 +41,9 @@ use magi_rs::review::pipeline::{
 use magi_rs::review::report::{
     distinct_key, failed_batch_lines, render_batch_reports, render_text, summary_json,
 };
-use magi_rs::review::rules::ReviewOptions;
+use magi_rs::review::rules::{
+    fixed_block, load_context, load_suppressions, ReviewContext, ReviewOptions, SuppressionSet,
+};
 use magi_rs::review::secrets::{
     is_hidden_format_char, mask_secrets, mask_secrets_in_views, views_hold_key_block,
     KEY_BLOCK_WITHHELD,
@@ -51,6 +53,7 @@ use magi_rs::review::source::{
 };
 use magi_rs::review::window::pool_window;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::memory::embedding::EmbeddingProvider;
@@ -1550,6 +1553,11 @@ pub(crate) struct ProductionReviewRunner {
     follow_up: Mutex<Vec<FollowUp>>,
 }
 
+/// Run-log message when a rules file cannot be read again before the run (REQ-C18): the run is
+/// refused as changed content and this entry keeps the cause.
+const RULES_RELOAD_FAILED: &str =
+    "a rules file could not be read again before the run; the approved plan is refused";
+
 impl ProductionReviewRunner {
     /// Builds the runner.
     ///
@@ -1775,6 +1783,90 @@ impl ProductionReviewRunner {
         review_path_guard(&self.guard, p)
     }
 
+    /// The SHA-256 that binds `options` to its rules files (REQ-C18): length-prefixed parts over
+    /// `fixed_block(options)` and, per rules file in use (context first), its shown path and its
+    /// raw bytes as read now through the workspace guard. All zero exactly when `options` is the
+    /// default, so a review without rules reads nothing.
+    ///
+    /// # Errors
+    /// Any guard error, or [`ReviewError::Io`] (redacted) when a rules file cannot be read.
+    ///
+    /// Complexity: O(size of the rules files).
+    fn rules_digest(&self, options: &ReviewOptions) -> Result<[u8; 32], ReviewError> {
+        if *options == ReviewOptions::default() {
+            return Ok([0; 32]);
+        }
+        let mut hash = Sha256::new();
+        let mut part = |bytes: &[u8]| {
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        part(fixed_block(options).as_bytes());
+        let shown = options
+            .context
+            .as_ref()
+            .map(ReviewContext::path)
+            .into_iter()
+            .chain(options.suppressions.as_ref().map(SuppressionSet::path));
+        for shown in shown {
+            let bytes = std::fs::read(self.guard(&self.workspace.join(shown))?)
+                .map_err(|e| ReviewError::Io(egress_text(&e.to_string())))?;
+            part(shown.as_bytes());
+            part(&bytes);
+        }
+        Ok(hash.finalize().into())
+    }
+
+    /// The approved options loaded again from disk, through the same loaders, at the shown paths
+    /// the plan kept: context first, then suppressions; the first failure ends the reload.
+    ///
+    /// # Errors
+    /// Any guard error or loader error ([`ReviewError::RulesFile`]).
+    fn reload_options(&self, approved: &ReviewOptions) -> Result<ReviewOptions, ReviewError> {
+        let context = match &approved.context {
+            Some(c) => load_context(&self.guard(&self.workspace.join(c.path()))?, c.path())?,
+            None => None,
+        };
+        let suppressions = match &approved.suppressions {
+            Some(s) => Some(load_suppressions(
+                &self.guard(&self.workspace.join(s.path()))?,
+                s.path(),
+            )?),
+            None => None,
+        };
+        Ok(ReviewOptions {
+            context,
+            suppressions,
+        })
+    }
+
+    /// Refuses a run whose rules files changed since the approval (REQ-C18, C-S19): reloads them
+    /// and compares the recomputed [`Self::rules_digest`] with the approved one. No re-plan: the
+    /// run keeps the approved options in memory, so no later edit reaches it.
+    ///
+    /// # Errors
+    /// [`ReviewError::ContentChanged`] when the digests differ, or when the reload or the digest
+    /// fails (fail closed); that failure's cause goes to the run log first, in one WARN entry.
+    fn check_rules(&self, approved: &ReviewOptions, digest: &[u8; 32]) -> Result<(), ReviewError> {
+        match self
+            .reload_options(approved)
+            .and_then(|now| self.rules_digest(&now))
+        {
+            Ok(now) if &now == digest => Ok(()),
+            Ok(_) => Err(ReviewError::ContentChanged),
+            Err(e) => {
+                let cause = egress_text(&e.to_string());
+                tracing::event!(
+                    target: REVIEW_LOG_TARGET,
+                    tracing::Level::WARN,
+                    error = cause.as_str(),
+                    "{RULES_RELOAD_FAILED}"
+                );
+                Err(ReviewError::ContentChanged)
+            }
+        }
+    }
+
     /// The paths `.gitignore` excludes that this input can reach.
     ///
     /// For a named file the set may hold that file: the plan then refuses it as `ignored`
@@ -1835,11 +1927,7 @@ impl CodeReviewRunner for ProductionReviewRunner {
         .await
         .map_err(|e| ReviewError::Io(egress_text(&e.to_string())))?
     }
-    fn plan(
-        &self,
-        input: &ReviewInput,
-        _options: ReviewOptions,
-    ) -> Result<ReviewPlan, ReviewError> {
+    fn plan(&self, input: &ReviewInput, options: ReviewOptions) -> Result<ReviewPlan, ReviewError> {
         let input = pin_refs(&path_input(&self.workspace, input.clone()), &self.git)?;
         let ignored = self.ignored(&input)?;
         let guard = |p: &Path| self.guard(p);
@@ -1860,14 +1948,15 @@ impl CodeReviewRunner for ProductionReviewRunner {
             &self.registry,
             &self.parts.pool,
             Some(&rag),
-            &ReviewOptions::default(),
+            &options,
         )?;
+        let rules_digest = self.rules_digest(&options)?;
         Ok(ReviewPlan {
             input,
             batches: planned.batches,
             digest: Some(Box::new(planned.digest)),
-            options: ReviewOptions::default(),
-            rules_digest: [0; 32],
+            options,
+            rules_digest,
             worst_case_secs: tui_worst_case_secs(
                 planned.batches,
                 self.parts.max_rotations,
@@ -1919,6 +2008,12 @@ impl CodeReviewRunner for ProductionReviewRunner {
             // run that gave no start. The re-check's re-plan is inside that span.
             // MAGI FIX (MS3 §6 loop5): the clock starts before the re-check, not after it.
             let docs_started = Instant::now();
+            // REQ-C18: the rules files are checked first and on their own, whatever the content
+            // digest or the batch count (PM-P-2): a plan with rules files is refused before the
+            // documentation and the embedder when their content moved since the approval.
+            if plan.options != ReviewOptions::default() {
+                self.check_rules(&plan.options, &plan.rules_digest)?;
+            }
             // MAGI FIX (MS3 §6 loop4): the approved plan is checked again here, before the
             // documentation indexing calls the embedder, so a review refused because its content
             // moved since the approval sends nothing out (`run_review` checks once more).
@@ -1995,7 +2090,7 @@ impl CodeReviewRunner for ProductionReviewRunner {
                     approved_batches: Some(plan.batches),
                     approved_digest: plan.digest.map(|d| *d),
                     prep_started: Some(prep_started),
-                    options: ReviewOptions::default(),
+                    options: plan.options,
                 },
                 ReviewDeps {
                     git: &self.git,
