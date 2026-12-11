@@ -806,6 +806,18 @@ impl<'a> Gate<'a> {
         self.dropped.iter().any(|d| d.model == model)
     }
 
+    /// Whether `model` can still be asked in this review: not rejected by a 400, not refused for
+    /// its credentials and not dropped for server failures. O(log r + log f + d).
+    fn is_eligible(&self, model: &str) -> bool {
+        !self.rejected.contains(model) && !self.refused.contains(model) && !self.is_dropped(model)
+    }
+
+    /// Whether any model of `chain` is still eligible ([`Gate::is_eligible`]). O(m * (log r +
+    /// log f + d)) for m <= 4 chain models, once per question that found no decisive answer.
+    fn has_eligible_model(&self, chain: &[ModelSpec]) -> bool {
+        chain.iter().any(|spec| self.is_eligible(&spec.model))
+    }
+
     /// Applies one attempt's `effect` to `model`'s run of server failures: the one place that
     /// applies the effect table. At [`SERVER_FAILURE_LIMIT`] the model is dropped for the rest of
     /// the review, with one WARN entry. O(log m) per attempt for m <= 4 chain models; a counted
@@ -893,7 +905,11 @@ impl<'a> Gate<'a> {
     /// 413/422 ends the chain, a 401/403 stops the gate, and a call cut by the review clock stops
     /// it as `timeout`. A 5xx, transport failure or call timeout rotates too, and the
     /// [`SERVER_FAILURE_LIMIT`]th in a row on one model drops it for the rest of the review: the
-    /// walk passes it by, as one that refused the credentials. A merged finding is `filtered` only when every pair was asked and judged a
+    /// walk passes it by, as one that refused the credentials. A walk that ends with no decisive
+    /// answer and no lean, while no model of the chain is left eligible (each dropped, rejected
+    /// or refused) and at least one is dropped, is `unfiltered` with
+    /// [`CAUSE_SERVER_FAILURES`], judged at the end of the walk (REQ-G07); with every model only
+    /// rejected it stays `chain exhausted`. A merged finding is `filtered` only when every pair was asked and judged a
     /// false positive; with pairs past the cap unasked it is `low_confidence` (`not every claim
     /// judged`). A walk that ends early (a pair kept, under every threshold, a critical, a stop)
     /// leaves the later pairs unasked: once the chain was asked about the finding, any unasked
@@ -1306,9 +1322,7 @@ impl<'a> Gate<'a> {
                 Err(DecisionError::Unauthorized { .. })
                     if is_ollama_cloud_model(&spec.model)
                         && chain.iter().skip(index + 1).any(|later| {
-                            later.model != spec.model
-                                && !self.rejected.contains(&later.model)
-                                && !self.refused.contains(&later.model)
+                            later.model != spec.model && self.is_eligible(&later.model)
                         }) =>
                 {
                     // A signed-out Ollama daemon refuses its cloud models and still serves the
@@ -1350,6 +1364,11 @@ impl<'a> Gate<'a> {
         }
         match lean {
             Some(lean) => lean,
+            // REQ-G07: evaluated at the end of the walk, so the finding during which the last
+            // eligible model fell already says it.
+            None if !self.dropped.is_empty() && !self.has_eligible_model(&chain) => {
+                Outcome::unfiltered(CAUSE_SERVER_FAILURES)
+            }
             None if called && all_transport => Outcome::unfiltered(CAUSE_TRANSPORT),
             None => Outcome::unfiltered(CAUSE_CHAIN_EXHAUSTED),
         }
