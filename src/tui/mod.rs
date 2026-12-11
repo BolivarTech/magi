@@ -1450,6 +1450,7 @@ mod no_memory_contract_tests {
         fn plan(
             &self,
             _input: &magi_rs::review::input::ReviewInput,
+            _options: magi_rs::review::rules::ReviewOptions,
         ) -> Result<crate::tools::code_review::ReviewPlan, magi_rs::review::error::ReviewError>
         {
             Err(magi_rs::review::error::ReviewError::Io("unused".into()))
@@ -2437,7 +2438,8 @@ pub(crate) struct PendingCodeReview {
 /// What [`App::answer_prompt_key`] did with a key.
 pub(crate) enum PromptKey {
     /// 'y' approved a `/code-review`: draw the screen, then run it.
-    RunCodeReview(ApprovedCodeReview),
+    /// Boxed: the approved plan carries the review's options, which make the variant large.
+    RunCodeReview(Box<ApprovedCodeReview>),
     /// A prompt took the key.
     Handled,
     /// No prompt waits for a key: the key is ordinary input.
@@ -2627,7 +2629,7 @@ impl App {
                 Some(true) => {
                     self.push_message("User: Approved".to_string());
                     if let Some(review) = self.approve_code_review() {
-                        return PromptKey::RunCodeReview(review);
+                        return PromptKey::RunCodeReview(Box::new(review));
                     }
                 }
                 Some(false) => {
@@ -2675,7 +2677,7 @@ impl App {
             KeyCode::Esc
         };
         if let PromptKey::RunCodeReview(review) = self.answer_prompt_key(key) {
-            self.run_approved_code_review(review).await;
+            self.run_approved_code_review(*review).await;
         }
     }
 
@@ -4467,7 +4469,7 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Re
                                 // Drawn after the notice and before the run: the review is
                                 // awaited in line and the screen does not move until it ends.
                                 terminal.draw(|f| ui(f, &mut app))?;
-                                let drain = app.run_review_only(review).await;
+                                let drain = app.run_review_only(*review).await;
                                 // The report is on screen before the bounded post-report wait.
                                 terminal.draw(|f| ui(f, &mut app))?;
                                 app.announce_code_review_follow_up(&drain);
@@ -4559,7 +4561,13 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Re
                                             match app.code_review_runner.clone() {
                                                 Some(runner) => {
                                                     match runner_for_command(&cmd, runner).and_then(
-                                                        |r| r.plan(&cmd.input).map(|p| (r, p)),
+                                                        |r| {
+                                                            r.plan(
+                                                                &cmd.input,
+                                                                magi_rs::review::rules::ReviewOptions::default(),
+                                                            )
+                                                            .map(|p| (r, p))
+                                                        },
                                                     ) {
                                                         Ok((runner, plan)) => app
                                                             .begin_code_review_confirmation(
@@ -9497,6 +9505,7 @@ end"
         fn plan(
             &self,
             _input: &magi_rs::review::input::ReviewInput,
+            _options: magi_rs::review::rules::ReviewOptions,
         ) -> Result<crate::tools::code_review::ReviewPlan, magi_rs::review::error::ReviewError>
         {
             Ok(crate::tools::code_review::ReviewPlan::unchecked_for_test(
@@ -9546,9 +9555,10 @@ end"
             fn plan(
                 &self,
                 input: &magi_rs::review::input::ReviewInput,
+                options: magi_rs::review::rules::ReviewOptions,
             ) -> Result<crate::tools::code_review::ReviewPlan, magi_rs::review::error::ReviewError>
             {
-                self.0.plan(input)
+                self.0.plan(input, options)
             }
             async fn run(
                 &self,
@@ -9601,9 +9611,10 @@ end"
             fn plan(
                 &self,
                 input: &magi_rs::review::input::ReviewInput,
+                options: magi_rs::review::rules::ReviewOptions,
             ) -> Result<crate::tools::code_review::ReviewPlan, magi_rs::review::error::ReviewError>
             {
-                self.0.plan(input)
+                self.0.plan(input, options)
             }
             async fn run(
                 &self,
@@ -9678,6 +9689,7 @@ end"
         fn plan(
             &self,
             _input: &magi_rs::review::input::ReviewInput,
+            _options: magi_rs::review::rules::ReviewOptions,
         ) -> Result<crate::tools::code_review::ReviewPlan, magi_rs::review::error::ReviewError>
         {
             Ok(shown_plan())

@@ -3000,6 +3000,7 @@ mod tests {
             fn plan(
                 &self,
                 _input: &magi_rs::review::input::ReviewInput,
+                _options: magi_rs::review::rules::ReviewOptions,
             ) -> Result<crate::tools::code_review::ReviewPlan, magi_rs::review::error::ReviewError>
             {
                 unimplemented!("not exercised by this test")

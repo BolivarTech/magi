@@ -142,7 +142,7 @@ const AUTO_APPROVED_NOTICE: &str =
 
 /// What a review was planned as, computed without any model call: the plan an approval shows
 /// and the one [`CodeReviewRunner::run`] runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReviewPlan {
     /// What to review, refs pinned to the commits they named when the plan was made.
     input: ReviewInput,
@@ -152,6 +152,18 @@ pub(crate) struct ReviewPlan {
     /// again before the first trio call; `None` skips that check (test doubles only). Boxed to
     /// keep the plan small where the TUI carries it in an enum variant.
     digest: Option<Box<[u8; 32]>>,
+    /// The context and suppressions the review runs with, as loaded for the approval (REQ-C18).
+    options: ReviewOptions,
+    /// SHA-256, length-prefixed parts, over `fixed_block(&options)` and, per rules file, its
+    /// shown path and raw bytes as read when the plan was made; all zero exactly when
+    /// `options == ReviewOptions::default()` (otherwise the hash covers `fixed_block(&options)`
+    /// even if no rules file is in use).
+    ///
+    /// `run` recomputes it before the first trio call. The `fixed_block` part is load-bearing:
+    /// under the digested-fields invariant it is redundant, but if a field ever reaches the block
+    /// without coming from a digested file, the reload's block differs and the run is refused;
+    /// never drop it as a "simplification".
+    rules_digest: [u8; 32],
     /// `batches × (1 + max_rotations) × 2 × agent_timeout_secs`: an upper bound, never the
     /// expected duration.
     worst_case_secs: u64,
@@ -177,6 +189,8 @@ impl ReviewPlan {
             input,
             batches,
             digest: None,
+            options: ReviewOptions::default(),
+            rules_digest: [0; 32],
             worst_case_secs: worst,
         }
     }
@@ -226,13 +240,15 @@ pub(crate) trait CodeReviewRunner: Send + Sync {
     ///
     /// # Arguments
     /// * `input` - What to review.
+    /// * `options` - The context and suppressions the review runs with (REQ-C18): the plan keeps
+    ///   them and binds the rules files' content to the approval.
     ///
     /// # Returns
     /// The batches and the worst case.
     ///
     /// # Errors
     /// Any [`ReviewError`] of the input, the filter or the batching.
-    fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError>;
+    fn plan(&self, input: &ReviewInput, options: ReviewOptions) -> Result<ReviewPlan, ReviewError>;
 
     /// [`Self::plan`] off the async runtime: the plan reads git and the filesystem, so a surface
     /// that awaits (the tool's execution, the runner's digest re-check) asks for it here and a
@@ -241,15 +257,20 @@ pub(crate) trait CodeReviewRunner: Send + Sync {
     ///
     /// # Arguments
     /// * `input` - What to review.
+    /// * `options` - As [`Self::plan`].
     ///
     /// # Returns
-    /// The plan.
+    /// The plan: by default, the result of `plan(input, options)`.
     ///
     /// # Errors
     /// As [`Self::plan`].
     // MAGI FIX (MS3 §6 loop13): both plans ran inline on the runtime.
-    async fn plan_blocking(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
-        self.plan(input)
+    async fn plan_blocking(
+        &self,
+        input: &ReviewInput,
+        options: ReviewOptions,
+    ) -> Result<ReviewPlan, ReviewError> {
+        self.plan(input, options)
     }
     /// Runs an approved plan until it ends or `cancel` fires.
     ///
@@ -1055,7 +1076,12 @@ impl CodeReviewTool {
     /// a fresh plan.
     // MAGI FIX (MS3 §6 loop3): a prompt for other arguments was dropped and a fresh plan run.
     // MAGI FIX (MS3 §6 loop7): a prompt whose plan failed let a later, unshown plan run.
-    async fn plan_for(&self, args: &Value, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+    async fn plan_for(
+        &self,
+        args: &Value,
+        input: &ReviewInput,
+        options: ReviewOptions,
+    ) -> Result<ReviewPlan, ReviewError> {
         let cached = self
             .approved
             .lock()
@@ -1064,11 +1090,11 @@ impl CodeReviewTool {
         match cached {
             Some((shown, Some(plan))) if &shown == args => Ok(plan),
             Some((shown, None)) if &shown == args => {
-                self.runner.plan_blocking(input).await?;
+                self.runner.plan_blocking(input, options).await?;
                 Err(ReviewError::ContentChanged)
             }
             Some(_) => Err(ReviewError::ContentChanged),
-            None => self.runner.plan_blocking(input).await,
+            None => self.runner.plan_blocking(input, options).await,
         }
     }
 
@@ -1257,6 +1283,7 @@ fn post_report_limit(left: Duration) -> Duration {
 /// # Arguments
 /// * `runner` - The runner.
 /// * `input` - What to review.
+/// * `options` - The context and suppressions the review runs with.
 ///
 /// # Returns
 /// The plan, or its error.
@@ -1264,12 +1291,13 @@ fn post_report_limit(left: Duration) -> Duration {
 fn plan_in_place(
     runner: &dyn CodeReviewRunner,
     input: &ReviewInput,
+    options: ReviewOptions,
 ) -> Result<ReviewPlan, ReviewError> {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| runner.plan(input))
+            tokio::task::block_in_place(|| runner.plan(input, options))
         }
-        _ => runner.plan(input),
+        _ => runner.plan(input, options),
     }
 }
 /// A review error as the tool's execution error, redacted.
@@ -1326,7 +1354,7 @@ impl Tool for CodeReviewTool {
         let input = parse_tool_input(&args)?;
         let budget = self.review_budget()?;
         let plan = self
-            .plan_for(&args, &input)
+            .plan_for(&args, &input, ReviewOptions::default())
             .await
             .map_err(|e| tool_error(&e))?;
         let ran = self.runner.run(plan, budget, cancel).await;
@@ -1389,7 +1417,7 @@ impl Tool for CodeReviewTool {
         let input = parse_tool_input(args).ok()?;
         // MAGI FIX (MS3 §6 loop13): the trait method is sync, so the plan is run where it frees
         // its worker (plan_in_place); a surface that awaits uses plan_blocking.
-        let plan = plan_in_place(self.runner.as_ref(), &input).ok();
+        let plan = plan_in_place(self.runner.as_ref(), &input, ReviewOptions::default()).ok();
         let detail = plan
             .as_ref()
             .map(|p| format!("{} batches; worst case {} s", p.batches, p.worst_case_secs));
@@ -1790,7 +1818,11 @@ impl ProductionReviewRunner {
 
 #[async_trait]
 impl CodeReviewRunner for ProductionReviewRunner {
-    async fn plan_blocking(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+    async fn plan_blocking(
+        &self,
+        input: &ReviewInput,
+        options: ReviewOptions,
+    ) -> Result<ReviewPlan, ReviewError> {
         // A snapshot built from the same parts (the guard is rebuilt, never shared): the plan
         // reads only them, never the follow-up queue.
         let parts = self.parts.clone();
@@ -1798,12 +1830,16 @@ impl CodeReviewRunner for ProductionReviewRunner {
         tokio::task::spawn_blocking(move || {
             let runner = ProductionReviewRunner::new(parts)
                 .map_err(|e| ReviewError::Io(egress_text(&e.to_string())))?;
-            runner.plan(&input)
+            runner.plan(&input, options)
         })
         .await
         .map_err(|e| ReviewError::Io(egress_text(&e.to_string())))?
     }
-    fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+    fn plan(
+        &self,
+        input: &ReviewInput,
+        _options: ReviewOptions,
+    ) -> Result<ReviewPlan, ReviewError> {
         let input = pin_refs(&path_input(&self.workspace, input.clone()), &self.git)?;
         let ignored = self.ignored(&input)?;
         let guard = |p: &Path| self.guard(p);
@@ -1830,6 +1866,8 @@ impl CodeReviewRunner for ProductionReviewRunner {
             input,
             batches: planned.batches,
             digest: Some(Box::new(planned.digest)),
+            options: ReviewOptions::default(),
+            rules_digest: [0; 32],
             worst_case_secs: tui_worst_case_secs(
                 planned.batches,
                 self.parts.max_rotations,
@@ -1892,7 +1930,9 @@ impl CodeReviewRunner for ProductionReviewRunner {
             // that window; a revision review reads git objects and has no such window.
             if plan.batches > 0 {
                 if let Some(approved) = plan.digest.as_deref() {
-                    let now = self.plan_blocking(&plan.input).await?;
+                    let now = self
+                        .plan_blocking(&plan.input, plan.options.clone())
+                        .await?;
                     if now.batches != plan.batches {
                         return Err(ReviewError::PlanChanged {
                             approved: plan.batches,
@@ -2348,7 +2388,11 @@ mod tests {
     }
     #[async_trait::async_trait]
     impl CodeReviewRunner for FakeRunner {
-        fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+        fn plan(
+            &self,
+            input: &ReviewInput,
+            _options: ReviewOptions,
+        ) -> Result<ReviewPlan, ReviewError> {
             if let (Some(ws), ReviewInput::File(p) | ReviewInput::Directory(p)) =
                 (&self.workspace, input)
             {
@@ -2361,6 +2405,8 @@ mod tests {
                 input: input.clone(),
                 batches: self.batches,
                 digest: None,
+                options: ReviewOptions::default(),
+                rules_digest: [0; 32],
                 worst_case_secs: self.worst_case_secs,
             })
         }
@@ -2497,8 +2543,12 @@ mod tests {
     struct HistoryFailingRunner(FakeRunner);
     #[async_trait::async_trait]
     impl CodeReviewRunner for HistoryFailingRunner {
-        fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
-            self.0.plan(input)
+        fn plan(
+            &self,
+            input: &ReviewInput,
+            options: ReviewOptions,
+        ) -> Result<ReviewPlan, ReviewError> {
+            self.0.plan(input, options)
         }
         async fn run(
             &self,
@@ -2519,8 +2569,12 @@ mod tests {
     struct FailingWithWork(Arc<std::sync::atomic::AtomicBool>);
     #[async_trait::async_trait]
     impl CodeReviewRunner for FailingWithWork {
-        fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
-            FakeRunner::default().plan(input)
+        fn plan(
+            &self,
+            input: &ReviewInput,
+            options: ReviewOptions,
+        ) -> Result<ReviewPlan, ReviewError> {
+            FakeRunner::default().plan(input, options)
         }
         async fn run(
             &self,
@@ -3139,12 +3193,18 @@ mod tests {
     }
     #[async_trait::async_trait]
     impl CodeReviewRunner for PlanCounter {
-        fn plan(&self, _input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+        fn plan(
+            &self,
+            _input: &ReviewInput,
+            _options: ReviewOptions,
+        ) -> Result<ReviewPlan, ReviewError> {
             let n = self.plans.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             Ok(ReviewPlan {
                 input: ReviewInput::Commit(Some(format!("sha-{n}"))),
                 batches: n,
                 digest: None,
+                options: ReviewOptions::default(),
+                rules_digest: [0; 32],
                 worst_case_secs: 9,
             })
         }
@@ -3228,11 +3288,15 @@ mod tests {
         struct FailsFirst(PlanCounter, std::sync::atomic::AtomicBool);
         #[async_trait::async_trait]
         impl CodeReviewRunner for FailsFirst {
-            fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+            fn plan(
+                &self,
+                input: &ReviewInput,
+                options: ReviewOptions,
+            ) -> Result<ReviewPlan, ReviewError> {
                 if !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     return Err(ReviewError::Git("not yet".into()));
                 }
-                self.0.plan(input)
+                self.0.plan(input, options)
             }
             async fn run(
                 &self,
@@ -3293,6 +3357,8 @@ mod tests {
             input,
             batches: 0,
             digest: None,
+            options: ReviewOptions::default(),
+            rules_digest: [0; 32],
             worst_case_secs: 0,
         }
     }
@@ -3415,7 +3481,9 @@ mod tests {
         runner: &ProductionReviewRunner,
         input: ReviewInput,
     ) -> (Rendered, Option<String>) {
-        let plan = runner.plan(&input).expect("plans");
+        let plan = runner
+            .plan(&input, ReviewOptions::default())
+            .expect("plans");
         let rendered = runner
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
             .await
@@ -3432,11 +3500,17 @@ mod tests {
     }
     #[async_trait::async_trait]
     impl CodeReviewRunner for HangingFollowUpRunner {
-        fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+        fn plan(
+            &self,
+            input: &ReviewInput,
+            _options: ReviewOptions,
+        ) -> Result<ReviewPlan, ReviewError> {
             Ok(ReviewPlan {
                 input: input.clone(),
                 batches: 1,
                 digest: None,
+                options: ReviewOptions::default(),
+                rules_digest: [0; 32],
                 worst_case_secs: 1,
             })
         }
@@ -3604,8 +3678,12 @@ mod tests {
     struct BoundSeen(Arc<std::sync::Mutex<Option<Duration>>>);
     #[async_trait::async_trait]
     impl CodeReviewRunner for BoundSeen {
-        fn plan(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
-            FakeRunner::default().plan(input)
+        fn plan(
+            &self,
+            input: &ReviewInput,
+            options: ReviewOptions,
+        ) -> Result<ReviewPlan, ReviewError> {
+            FakeRunner::default().plan(input, options)
         }
         async fn run(
             &self,
@@ -4345,7 +4423,9 @@ mod tests {
             .stateless()
             .expect("builds")
             .expect("a runner with stores has a stateless twin");
-        let plan = twin.plan(&ReviewInput::File("src".into())).expect("plans");
+        let plan = twin
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
+            .expect("plans");
         let rendered = twin
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
             .await
@@ -4441,7 +4521,11 @@ mod tests {
         struct Undeclared;
         #[async_trait::async_trait]
         impl CodeReviewRunner for Undeclared {
-            fn plan(&self, _: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+            fn plan(
+                &self,
+                _: &ReviewInput,
+                _options: ReviewOptions,
+            ) -> Result<ReviewPlan, ReviewError> {
                 Err(ReviewError::Cancelled)
             }
             async fn run(
@@ -4464,14 +4548,24 @@ mod tests {
         struct PlansOffRuntime;
         #[async_trait::async_trait]
         impl CodeReviewRunner for PlansOffRuntime {
-            fn plan(&self, _: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+            fn plan(
+                &self,
+                _: &ReviewInput,
+                _options: ReviewOptions,
+            ) -> Result<ReviewPlan, ReviewError> {
                 panic!("planned inline on the async worker")
             }
-            async fn plan_blocking(&self, input: &ReviewInput) -> Result<ReviewPlan, ReviewError> {
+            async fn plan_blocking(
+                &self,
+                input: &ReviewInput,
+                _options: ReviewOptions,
+            ) -> Result<ReviewPlan, ReviewError> {
                 Ok(ReviewPlan {
                     input: input.clone(),
                     batches: 1,
                     digest: None,
+                    options: ReviewOptions::default(),
+                    rules_digest: [0; 32],
                     worst_case_secs: 1,
                 })
             }
@@ -4499,6 +4593,257 @@ mod tests {
         assert!(out.is_ok(), "{:?}", out.err());
     }
 
+    /// The binary's guard over `ws`, as the surfaces build it.
+    fn rules_guard(ws: &Path) -> impl Fn(&Path) -> Result<PathBuf, ReviewError> + Sync {
+        let guard = PathGuard::new(ws.to_path_buf()).expect("guard");
+        move |p: &Path| review_path_guard(&guard, p)
+    }
+
+    const RULES_SUPPRESSIONS: &str =
+        "[[suppress]]\nfile = \"src/a.rs\"\nline = 1\nreason = \"ratified in round 12\"\n";
+
+    /// `guarded_workspace()` with `docs/s.toml`, and the options its toml key resolves to.
+    fn workspace_with_suppressions() -> (tempfile::TempDir, PathBuf, ReviewOptions) {
+        let (tmp, ws) = guarded_workspace();
+        std::fs::create_dir_all(ws.join("docs")).expect("docs");
+        std::fs::write(ws.join("docs").join("s.toml"), RULES_SUPPRESSIONS).expect("s.toml");
+        let options = rules_options(&ws);
+        // [RD-16] precondition: without it `the_plan_carries…` compares default == default and passes in Red.
+        assert!(
+            options.suppressions.is_some(),
+            "fixture: the toml key resolved"
+        );
+        (tmp, ws, options)
+    }
+
+    fn rules_options(ws: &Path) -> ReviewOptions {
+        let section: magi_rs::review::config::CodeReviewSection = toml::from_str(
+            "model = \"g\"\nmin_confidence = 0.5\nsuppress_file = \"docs/s.toml\"\n",
+        )
+        .expect("section");
+        let guard = rules_guard(ws);
+        // [CP2-13-C4] No `.gitignore` in this workspace: nothing is ignored (C4 wires the real query).
+        let nothing_ignored = |_: &str| -> Result<bool, ReviewError> { Ok(false) };
+        magi_rs::review::rules::resolve_review_options(
+            None,
+            None,
+            &section,
+            ws,
+            &guard,
+            &nothing_ignored,
+        )
+        .expect("resolves")
+    }
+
+    #[test]
+    fn the_plan_carries_the_options_it_was_made_with() {
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        let consult = Arc::new(CountingConsult::default());
+        let runner = production_runner(&ws, consult);
+        let plan = runner
+            .plan(&ReviewInput::File("src".into()), options.clone())
+            .expect("plans");
+        assert_eq!(plan.options, options);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rules_path_that_links_outside_the_workspace_is_refused() {
+        // [PM-P-C1] Review Focus 3, moved here from C2: only the binary's real guard resolves links;
+        // C2's lexical test guard cannot see one. Green in Red by design (C2 already resolves through
+        // the guard); its red is proven by mutation: pass a lexical guard instead of `rules_guard`.
+        let (_tmp, ws) = guarded_workspace();
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::write(outside.path().join("s.toml"), RULES_SUPPRESSIONS).expect("outside s.toml");
+        std::fs::create_dir_all(ws.join("docs")).expect("docs");
+        std::os::unix::fs::symlink(
+            outside.path().join("s.toml"),
+            ws.join("docs").join("s.toml"),
+        )
+        .expect("symlink");
+        let section: magi_rs::review::config::CodeReviewSection = toml::from_str(
+            "model = \"g\"\nmin_confidence = 0.5\nsuppress_file = \"docs/s.toml\"\n",
+        )
+        .expect("section");
+        let guard = rules_guard(&ws);
+        let nothing_ignored = |_: &str| -> Result<bool, ReviewError> { Ok(false) }; // [CP2-13-C4]
+        match magi_rs::review::rules::resolve_review_options(
+            None,
+            None,
+            &section,
+            &ws,
+            &guard,
+            &nothing_ignored,
+        ) {
+            Err(e @ ReviewError::RulesFile { .. }) => {
+                let m = e.to_string();
+                assert!(
+                    m.contains("is outside the workspace") && m.contains("suppress_file"),
+                    "{m}"
+                );
+            }
+            other => panic!("expected RulesFile, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rules_file_edited_after_the_approval_fails_the_run_before_any_trio_call() {
+        // C-S19 / REQ-C18. Mutation guardian: drop the rules_digest comparison in `run` and the
+        // trio is called (counter 1) with the approved, now stale, suppressions.
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        let consult = Arc::new(CountingConsult::default());
+        let runner = production_runner(&ws, consult.clone());
+        let plan = runner
+            .plan(&ReviewInput::File("src".into()), options)
+            .expect("plans");
+        std::fs::write(
+            ws.join("docs").join("s.toml"),
+            format!("{RULES_SUPPRESSIONS}[[suppress]]\nfile = \"src/a.rs\"\ntitle = \"*\"\nreason = \"late\"\n"),
+        )
+        .expect("edit");
+        let run = runner
+            .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(run, Err(ReviewError::ContentChanged)),
+            "{:?}",
+            run.err()
+        );
+        assert_eq!(
+            consult.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no trio call"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rules_file_removed_after_the_approval_fails_the_run_as_changed_content() {
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        let consult = Arc::new(CountingConsult::default());
+        let runner = production_runner(&ws, consult.clone());
+        let plan = runner
+            .plan(&ReviewInput::File("src".into()), options)
+            .expect("plans");
+        std::fs::remove_file(ws.join("docs").join("s.toml")).expect("remove");
+        let run = runner
+            .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(run, Err(ReviewError::ContentChanged)),
+            "{:?}",
+            run.err()
+        );
+        assert_eq!(
+            consult.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no trio call"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_rules_check_runs_even_when_the_plan_carries_no_content_digest() {
+        // [CP2-2-C4] PM-P-2: the rules re-check is not gated by the content digest. With `digest`
+        // gone, `run_review` has no content check either, so only the rules check can stop the trio.
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        let consult = Arc::new(CountingConsult::default());
+        let runner = production_runner(&ws, consult.clone());
+        let mut plan = runner
+            .plan(&ReviewInput::File("src".into()), options)
+            .expect("plans");
+        plan.digest = None;
+        std::fs::write(
+            ws.join("docs").join("s.toml"),
+            format!("{RULES_SUPPRESSIONS}[[suppress]]\nfile = \"src/a.rs\"\ntitle = \"*\"\nreason = \"late\"\n"),
+        )
+        .expect("edit");
+        let run = runner
+            .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(run, Err(ReviewError::ContentChanged)),
+            "{:?}",
+            run.err()
+        );
+        assert_eq!(
+            consult.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no trio call"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_untouched_rules_file_lets_the_approved_plan_reach_the_trio() {
+        // The false-positive side of the guardian above: no change, no refusal.
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        let consult = Arc::new(CountingConsult::default());
+        let runner = production_runner(&ws, consult.clone());
+        let plan = runner
+            .plan(&ReviewInput::File("src".into()), options)
+            .expect("plans");
+        let run = runner
+            .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
+            .await;
+        assert!(
+            !matches!(run, Err(ReviewError::ContentChanged)),
+            "{:?}",
+            run.err()
+        );
+        assert_eq!(
+            consult.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the trio was called"
+        );
+    }
+
+    #[test]
+    fn the_rules_digest_covers_bytes_the_fixed_block_does_not_show() {
+        // A TOML comment changes no entry, so it changes nothing the mages see, but it is a change
+        // of the approved file.
+        let (_tmp, ws, first) = workspace_with_suppressions();
+        let runner = production_runner(&ws, Arc::new(CountingConsult::default()));
+        let before = runner
+            .plan(&ReviewInput::File("src".into()), first.clone())
+            .expect("plans");
+        std::fs::write(
+            ws.join("docs").join("s.toml"),
+            format!("# a note\n{RULES_SUPPRESSIONS}"),
+        )
+        .expect("edit");
+        let second = rules_options(&ws);
+        assert_eq!(
+            magi_rs::review::rules::fixed_block(&first),
+            magi_rs::review::rules::fixed_block(&second)
+        );
+        let after = runner
+            .plan(&ReviewInput::File("src".into()), second)
+            .expect("plans");
+        assert_ne!(before.rules_digest, after.rules_digest);
+    }
+
+    #[test]
+    fn without_rules_files_the_rules_digest_is_all_zero() {
+        let (_tmp, ws) = guarded_workspace();
+        let runner = production_runner(&ws, Arc::new(CountingConsult::default()));
+        let plan = runner
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
+            .expect("plans");
+        assert_eq!(plan.rules_digest, [0u8; 32]);
+        assert_eq!(plan.options, ReviewOptions::default());
+    }
+
+    #[test]
+    fn every_review_options_field_comes_from_a_digested_rules_file() {
+        // [CP2-1-C15] REQ-C18: `run` trusts `plan.options` once `rules_digest` matches, which is sound
+        // only while every field is loaded from a file the digest covers (shown path + raw bytes). A
+        // new field breaks this exhaustive pattern at compile time, a tripwire that forces a visit
+        // here, not a proof [CP2-3-C7]: add the field to the digest first, then to this pattern.
+        let ReviewOptions {
+            context,
+            suppressions,
+        } = ReviewOptions::default();
+        assert!(context.is_none() && suppressions.is_none());
+    }
+
     #[tokio::test]
     async fn plan_blocking_gives_the_plan_of_plan() {
         // [MAGI S6 MS3 loop13, R5] The off-runtime plan is the same plan: the digest re-check in
@@ -4506,8 +4851,13 @@ mod tests {
         let (_tmp, ws) = workspace_with_readme();
         let runner = production_runner_with_memory(&ws, None, None);
         let input = ReviewInput::File("src".into());
-        let inline = runner.plan(&input).expect("plans");
-        let blocking = runner.plan_blocking(&input).await.expect("plans");
+        let inline = runner
+            .plan(&input, ReviewOptions::default())
+            .expect("plans");
+        let blocking = runner
+            .plan_blocking(&input, ReviewOptions::default())
+            .await
+            .expect("plans");
         assert_eq!(
             (inline.batches, inline.digest.as_deref()),
             (blocking.batches, blocking.digest.as_deref())
@@ -4524,7 +4874,7 @@ mod tests {
         let embedder: Arc<dyn EmbeddingProvider> = fake.clone();
         let runner = production_runner_with_memory(&ws, Some(memory), Some(embedder));
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         let run = runner
             .run(
@@ -4658,7 +5008,7 @@ mod tests {
         let runner = production_runner_with_memory(&ws, Some(memory), Some(embedder));
         for total in [Duration::ZERO, Duration::from_millis(500)] {
             let plan = runner
-                .plan(&ReviewInput::File("src".into()))
+                .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
                 .expect("plans");
             let run = runner
                 .run(plan, ReviewBudget::Total(total), &CancellationToken::new())
@@ -4704,7 +5054,7 @@ mod tests {
         let embedder: Arc<dyn EmbeddingProvider> = fake.clone();
         let runner = production_runner_with_memory(&ws, Some(memory), Some(embedder));
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         std::fs::write(ws.join("src").join("a.rs"), "fn a() { changed(); }\n").expect("edit");
         let run = runner
@@ -4728,7 +5078,7 @@ mod tests {
             Arc::new(crate::memory::review_docs::test_embedder::FakeEmbedder::new(3));
         let runner = production_runner_with_memory(&ws, None, Some(embedder));
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         runner
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
@@ -4807,6 +5157,8 @@ mod tests {
             input: ReviewInput::File("src".into()),
             batches: 0,
             digest: None,
+            options: ReviewOptions::default(),
+            rules_digest: [0; 32],
             worst_case_secs: 0,
         };
         let run = runner
@@ -4831,7 +5183,7 @@ mod tests {
         let embedder: Arc<dyn EmbeddingProvider> = fake.clone();
         let runner = production_runner_with_memory(&ws, Some(memory), Some(embedder));
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         assert!(plan.batches > 0, "a real plan, not an empty one");
         assert_eq!(fake.calls(), 0, "planning never embeds");
@@ -4847,7 +5199,7 @@ mod tests {
         let embedder: Arc<dyn EmbeddingProvider> = Arc::new(ProbedEmbedder(probing.clone()));
         let runner = production_runner_with_memory(&ws, Some(memory), Some(embedder));
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         let run = runner
             .run(
@@ -4939,7 +5291,7 @@ mod tests {
         let embedder: Arc<dyn EmbeddingProvider> = fake.clone();
         let runner = production_runner_with_memory(&ws, Some(memory), Some(embedder));
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         assert_eq!(plan.batches, 1, "precondition: one batch");
         let one_batch = magi_rs::magi::headless_consult_timeout_secs(
@@ -5134,7 +5486,7 @@ mod tests {
         let embedder: Arc<dyn EmbeddingProvider> = fake.clone();
         let runner = production_runner_with_memory(&ws, Some(memory), Some(embedder));
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         let run = runner
             .run(
@@ -5245,7 +5597,10 @@ mod tests {
         let runner = production_runner(&ws, Arc::clone(&consult));
         let hostile = ReviewInput::File("../fuera/x.rs".into());
         assert!(
-            matches!(runner.plan(&hostile), Err(ReviewError::OutsideWorkspace(_))),
+            matches!(
+                runner.plan(&hostile, ReviewOptions::default()),
+                Err(ReviewError::OutsideWorkspace(_))
+            ),
             "plan"
         );
         let run = runner
@@ -5268,7 +5623,10 @@ mod tests {
         let (_tmp, ws) = guarded_workspace();
         let runner = production_runner(&ws, Arc::new(CountingConsult::default()));
         let plan = runner
-            .plan(&ReviewInput::File("src/a.rs".into()))
+            .plan(
+                &ReviewInput::File("src/a.rs".into()),
+                ReviewOptions::default(),
+            )
             .expect("plans");
         assert_eq!(plan.batches, 1);
         assert_eq!(plan.worst_case_secs, 240, "1 × (1 + 0) × 2 × 120");
@@ -5370,7 +5728,9 @@ mod tests {
         );
         let consult = Arc::new(RecordingConsult::default());
         let runner = production_runner_with(&ws, consult.clone(), pool);
-        let plan = runner.plan(&ReviewInput::Commit(None)).expect("plans");
+        let plan = runner
+            .plan(&ReviewInput::Commit(None), ReviewOptions::default())
+            .expect("plans");
         assert_eq!(plan.batches, 1);
         let run = runner
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
@@ -5425,7 +5785,9 @@ mod tests {
         );
         let consult = Arc::new(RecordingConsult::default());
         let runner = production_runner_with(&ws, consult.clone(), pool);
-        let plan = runner.plan(&ReviewInput::Commit(None)).expect("plans");
+        let plan = runner
+            .plan(&ReviewInput::Commit(None), ReviewOptions::default())
+            .expect("plans");
         assert_eq!(
             plan.batches, 2,
             "fixture: the modified function opens a second batch"
@@ -5490,7 +5852,9 @@ mod tests {
         let approved = git_in(&ws, &["rev-parse", "HEAD"]);
         let consult = Arc::new(RecordingConsult::default());
         let runner = production_runner_with(&ws, consult.clone(), vec![("m".into(), None)]);
-        let plan = runner.plan(&ReviewInput::Commit(None)).expect("plans");
+        let plan = runner
+            .plan(&ReviewInput::Commit(None), ReviewOptions::default())
+            .expect("plans");
         assert_eq!(plan.input, ReviewInput::Commit(Some(approved)));
         std::fs::write(ws.join("src").join("lib.rs"), "fn moved_sentinel() {}\n").expect("v2");
         git_in(&ws, &["commit", "-q", "-am", "v2"]);
@@ -5527,7 +5891,7 @@ mod tests {
         // T3.7: 400 before the lines were numbered; the numbers and the legend need more room.
         let runner = production_runner_with(&ws, consult.clone(), vec![("m".into(), Some(700))]);
         let plan = runner
-            .plan(&ReviewInput::File("src".into()))
+            .plan(&ReviewInput::File("src".into()), ReviewOptions::default())
             .expect("plans");
         assert_eq!(plan.batches, 1);
         std::fs::write(ws.join("src").join("b.rs"), forty_functions("b")).expect("b.rs");
@@ -5558,7 +5922,7 @@ mod tests {
         let runner = production_runner(&ws, Arc::clone(&consult));
         let link = ReviewInput::File("link".into());
         assert!(matches!(
-            runner.plan(&link),
+            runner.plan(&link, ReviewOptions::default()),
             Err(ReviewError::OutsideWorkspace(_))
         ));
         assert!(matches!(
@@ -5589,7 +5953,10 @@ mod tests {
         for escaping in ["link", "link/x.rs"] {
             let input = ReviewInput::File(escaping.into());
             assert!(
-                matches!(runner.plan(&input), Err(ReviewError::OutsideWorkspace(_))),
+                matches!(
+                    runner.plan(&input, ReviewOptions::default()),
+                    Err(ReviewError::OutsideWorkspace(_))
+                ),
                 "plan {escaping}"
             );
             assert!(
@@ -5675,7 +6042,10 @@ mod tests {
             vec![("m".into(), None)],
         );
         let plan = runner
-            .plan(&ReviewInput::Directory(".".into()))
+            .plan(
+                &ReviewInput::Directory(".".into()),
+                ReviewOptions::default(),
+            )
             .expect("plans");
         let rendered = runner
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
@@ -5701,7 +6071,9 @@ mod tests {
             Arc::new(RecordingConsult::default()),
             vec![("m".into(), None)],
         );
-        let plan = runner.plan(&ReviewInput::Uncommitted).expect("plans");
+        let plan = runner
+            .plan(&ReviewInput::Uncommitted, ReviewOptions::default())
+            .expect("plans");
         let rendered = runner
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
             .await
@@ -5744,7 +6116,10 @@ mod tests {
             Arc::new(RecordingConsult::default()),
             vec![("m".into(), None)],
         );
-        let outcome = match runner.plan(&ReviewInput::Directory(".".into())) {
+        let outcome = match runner.plan(
+            &ReviewInput::Directory(".".into()),
+            ReviewOptions::default(),
+        ) {
             Err(e) => Err(e.to_string()),
             Ok(plan) => runner
                 .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
@@ -5801,7 +6176,10 @@ mod tests {
             vec![("m".into(), None)],
         );
         let plan = runner
-            .plan(&ReviewInput::Directory(".".into()))
+            .plan(
+                &ReviewInput::Directory(".".into()),
+                ReviewOptions::default(),
+            )
             .expect("plans");
         let rendered = runner
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
@@ -5833,7 +6211,7 @@ mod tests {
         junction(&ws.join("link"), &ws.join("src"));
         let runner = production_runner(&ws, Arc::new(CountingConsult::default()));
         let plan = runner
-            .plan(&ReviewInput::File("link".into()))
+            .plan(&ReviewInput::File("link".into()), ReviewOptions::default())
             .expect("plans");
         assert_eq!(plan.input, ReviewInput::Directory("link".into()));
         assert_eq!(plan.batches, 1);
@@ -5847,7 +6225,7 @@ mod tests {
         std::os::unix::fs::symlink("src", ws.join("link")).expect("dir link");
         let runner = production_runner(&ws, Arc::new(CountingConsult::default()));
         let plan = runner
-            .plan(&ReviewInput::File("link".into()))
+            .plan(&ReviewInput::File("link".into()), ReviewOptions::default())
             .expect("plans");
         assert_eq!(plan.input, ReviewInput::Directory("link".into()));
         assert_eq!(plan.batches, 1);
@@ -6014,7 +6392,10 @@ mod tests {
         std::fs::write(ws.join("local.rs"), "fn local() {}\n").expect("local.rs");
         let consult = Arc::new(CountingConsult::default());
         let runner = production_runner(&ws, consult);
-        let plan = runner.plan(&ReviewInput::File("local.rs".into()));
+        let plan = runner.plan(
+            &ReviewInput::File("local.rs".into()),
+            ReviewOptions::default(),
+        );
         assert!(
             matches!(
                 plan,
@@ -6068,7 +6449,9 @@ mod tests {
         // [PM-P-C13] `Rendered` is the real `Ok` type
         let consult = Arc::new(RecordingConsult::default());
         let runner = production_runner_with(ws, consult.clone(), pool);
-        let plan = runner.plan(&input).expect("plans");
+        let plan = runner
+            .plan(&input, ReviewOptions::default())
+            .expect("plans");
         let run = runner
             .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
             .await;
@@ -7851,7 +8234,7 @@ mod tests {
         let window = |w: usize| vec![("m".to_string(), Some(w))];
         let plans = |w: usize| {
             production_runner_with(&ws, Arc::new(RecordingConsult::default()), window(w))
-                .plan(&ReviewInput::Commit(None))
+                .plan(&ReviewInput::Commit(None), ReviewOptions::default())
                 .is_ok()
         };
         let (mut lo, mut hi) = (1_000usize, 400_000usize);
@@ -7918,7 +8301,10 @@ mod tests {
         let window = |w: usize| vec![("m".to_string(), Some(w))];
         let one_batch = |w: usize| {
             production_runner_with(&ws, Arc::new(RecordingConsult::default()), window(w))
-                .plan(&ReviewInput::File("src/app.py".into()))
+                .plan(
+                    &ReviewInput::File("src/app.py".into()),
+                    ReviewOptions::default(),
+                )
                 .is_ok_and(|p| p.batches() == 1)
         };
         let hi = WHOLE_FILE_WINDOW;

@@ -5328,7 +5328,7 @@ async fn run_code_review_subcommand(
     // default signal handler. `--timeout` is the review's total (RV06), which delivers what
     // finished instead of cancelling.
     let cancel = tokio_util::sync::CancellationToken::new();
-    let plan = match runner.plan(&input) {
+    let plan = match runner.plan(&input, magi_rs::review::rules::ReviewOptions::default()) {
         Ok(plan) => plan,
         Err(e) => {
             emit_review_error(&e);
@@ -23121,6 +23121,7 @@ mod code_review_surface_tests {
             fn plan(
                 &self,
                 _i: &ReviewInput,
+                _o: magi_rs::review::rules::ReviewOptions,
             ) -> Result<crate::tools::code_review::ReviewPlan, ReviewError> {
                 Err(ReviewError::NothingToReview {
                     skipped: Vec::new(),
