@@ -217,7 +217,7 @@ class ReviewRunDefinitionTests(unittest.TestCase):
             yield "http://127.0.0.1:1/v1"
 
         executor = runs.RunExecutor(None, None, None)
-        with mock.patch.object(runs, "embedder_pointed_away", pointed):
+        with mock.patch.object(runs.core, "embedder_pointed_away", pointed):
             with executor._embedder_away(runs.DEFINITIONS["R17"], pathlib.Path("workspace")):
                 pass
         self.assertEqual(2, sum(executor._reached))
@@ -477,7 +477,7 @@ class ReviewWorkspaceTests(unittest.TestCase):
             logs_dir.mkdir(parents=True)
             (logs_dir / "magi-locked.log").write_bytes(b"x")
             unreadable = []
-            with mock.patch.object(runs, "_open_listed", side_effect=PermissionError("locked")):
+            with mock.patch.object(runs.capture, "_open_listed", side_effect=PermissionError("locked")):
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertEqual((), captured)
             self.assertEqual(1, len(unreadable))
@@ -527,7 +527,7 @@ class ReviewWorkspaceTests(unittest.TestCase):
             outside = root / "elsewhere"
             outside.mkdir()
             (outside / "keep.txt").write_text("x", encoding="utf-8")
-            with mock.patch.object(runs, "REVIEW_WORKSPACE_DIR", "../elsewhere"):
+            with mock.patch.object(runs.core, "REVIEW_WORKSPACE_DIR", "../elsewhere"):
                 with self.assertRaises(HarnessError):
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertTrue((outside / "keep.txt").is_file())
@@ -540,7 +540,7 @@ class ReviewWorkspaceTests(unittest.TestCase):
             executor = _executor(root)
             (root / "scratch").mkdir()
             outside = root / "elsewhere-new"
-            with mock.patch.object(runs, "REVIEW_WORKSPACE_DIR", "../elsewhere-new"):
+            with mock.patch.object(runs.core, "REVIEW_WORKSPACE_DIR", "../elsewhere-new"):
                 with self.assertRaises(HarnessError):
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertFalse(outside.exists())
@@ -560,7 +560,7 @@ class RelayBeforeSetupTests(unittest.TestCase):
             executor = _executor(pathlib.Path(tmp))
             spent = []
             with mock.patch.object(executor, "_invoke", lambda d, s: spent.append(d)), \
-                    mock.patch.object(runs, "relay_upstream",
+                    mock.patch.object(runs.core, "relay_upstream",
                                       side_effect=runs.RelayUnavailable("two endpoints")):
                 executor._unrunnable_cause = ""
                 executor._prepare_review_workspace(definition)
@@ -579,8 +579,8 @@ class RelayBeforeSetupTests(unittest.TestCase):
             executor = _executor(pathlib.Path(tmp))
             spent = []
             with mock.patch.object(executor, "_invoke", lambda d, s: spent.append(d)), \
-                    mock.patch.object(runs, "relay_upstream", return_value="http://a/v1"), \
-                    mock.patch.object(runs, "relay_staging_problems", return_value=["off the relay"]):
+                    mock.patch.object(runs.core, "relay_upstream", return_value="http://a/v1"), \
+                    mock.patch.object(runs.core, "relay_staging_problems", return_value=["off the relay"]):
                 executor._unrunnable_cause = ""
                 executor._prepare_review_workspace(definition)
         self.assertEqual([], spent)
@@ -592,10 +592,10 @@ class RelayBeforeSetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = pathlib.Path(tmp) / "magi.toml"
             config.write_text('base_url = "http://a/v1"\n', encoding="utf-8")
-            with mock.patch.object(runs, "_staging_problems", side_effect=HarnessError("defect")):
+            with mock.patch.object(runs.config_surgery, "_staging_problems", side_effect=HarnessError("defect")):
                 with self.assertRaises(HarnessError):
                     runs.relay_staging_problems(config)
-            with mock.patch.object(runs, "_staging_problems",
+            with mock.patch.object(runs.config_surgery, "_staging_problems",
                                    side_effect=runs.RelayUnavailable("two endpoints")):
                 self.assertEqual(1, len(runs.relay_staging_problems(config)))
 
@@ -676,7 +676,7 @@ class ReviewWorkspaceLinkTests(unittest.TestCase):
             keep = copy / runs.REVIEW_WORKSPACE_DIR / "keep.txt"
             keep.write_text("x", encoding="utf-8")
             _make_directory_link(copy, root / "scratch" / "mirror")
-            with mock.patch.object(runs, "REVIEW_WORKSPACE_DIR", "mirror/" + runs.REVIEW_WORKSPACE_DIR):
+            with mock.patch.object(runs.core, "REVIEW_WORKSPACE_DIR", "mirror/" + runs.REVIEW_WORKSPACE_DIR):
                 with self.assertRaises(HarnessError) as caught:
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertIn("mirror", str(caught.exception))
@@ -743,7 +743,7 @@ class ReviewWorkspaceLinkTests(unittest.TestCase):
         error = PermissionError(13, "access denied")
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "x"
-            with mock.patch.object(runs, "_is_link", return_value=True), \
+            with mock.patch.object(runs.workspace, "_is_link", return_value=True), \
                     mock.patch.object(runs.os, "chmod") as chmod:
                 with self.assertRaises(PermissionError):
                     runs._retry_writable(os.unlink, str(path), error)
@@ -756,7 +756,7 @@ class ReviewWorkspaceLinkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = pathlib.Path(tmp) / "d"
             directory.mkdir()
-            with mock.patch.object(runs, "_set_mode") as set_mode:
+            with mock.patch.object(runs.workspace, "_set_mode") as set_mode:
                 runs._retry_writable(os.rmdir, str(directory), PermissionError(13, "access denied"))
             self.assertFalse(directory.exists())
         set_mode.assert_called_once_with(str(directory), stat.S_IRWXU)
@@ -837,7 +837,7 @@ class ReviewWorkspaceLinkTests(unittest.TestCase):
         # HarnessError, so a raised OSError escaped the executor as a traceback instead of exit 3.
         with tempfile.TemporaryDirectory() as tmp:
             executor = _executor(pathlib.Path(tmp))
-            with mock.patch.object(runs, "_is_link", side_effect=PermissionError(13, "locked")):
+            with mock.patch.object(runs.workspace, "_is_link", side_effect=PermissionError(13, "locked")):
                 with self.assertRaises(HarnessError) as caught:
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertIn("locked", str(caught.exception))
@@ -869,7 +869,7 @@ class ReviewWorkspaceLinkTests(unittest.TestCase):
             _make_directory_link(outside, env_dir / ".magi")
             env = types.SimpleNamespace(root=env_dir, magi_dir=env_dir / ".magi", scratch_dir=root / "scratch")
             executor = runs.RunExecutor(binary=None, env=env, config=None)
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root):
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root):
                 with self.assertRaises(HarnessError) as caught:
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertIn(".magi", str(caught.exception))
@@ -887,7 +887,7 @@ class ReviewWorkspaceLinkTests(unittest.TestCase):
             env = types.SimpleNamespace(root=root / "env", magi_dir=root / "env" / ".magi",
                                         scratch_dir=root / "scratch")
             executor = runs.RunExecutor(binary=None, env=env, config=None)
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root):
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root):
                 with self.assertRaises(HarnessError) as caught:
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertIn("env", str(caught.exception))
@@ -982,7 +982,7 @@ class ReviewLogCaptureTests(unittest.TestCase):
             self.assertEqual(["sub/linked (%s)" % runs.LINK_NOT_FOLLOWED], unreadable)
             (nested / "magi-locked.log").write_bytes(b"x")
             unreadable = []
-            with mock.patch.object(runs, "_open_listed", side_effect=PermissionError("locked")):
+            with mock.patch.object(runs.capture, "_open_listed", side_effect=PermissionError("locked")):
                 executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertIn("sub/magi-locked.log (locked)", unreadable)
 
@@ -1054,7 +1054,7 @@ class ProductSpellingTests(unittest.TestCase):
     def test_protected_candidates_match_the_magi_directory_whatever_its_spelling(self) -> None:
         listed = frozenset({".MAGI/a.toml", ".magi./b", ".Magi /c", ".magi/d",
                             ".magic/e", "src/.magi/f", "src/a.rs"})
-        with mock.patch.object(runs, "visible_paths", return_value=listed):
+        with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
             self.assertEqual((".MAGI/a.toml", ".Magi /c", ".magi./b", ".magi/d", "src/.magi/f"),
                              runs.protected_candidates(pathlib.Path(".")))
 
@@ -1064,7 +1064,7 @@ class ProductSpellingTests(unittest.TestCase):
         # The backslash path holds on POSIX too: is_never_reviewed splits on '/' and '\\' on every platform
         # (pinned by test_the_name_folding_is_the_one_is_never_reviewed_applies), and so does the harness.
         listed = frozenset({"a/b/.MAGI./x.toml", "a\\.magi\\y", "a/.magic/z", "a/magi/w", "a/b.magi/v"})
-        with mock.patch.object(runs, "visible_paths", return_value=listed):
+        with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
             self.assertEqual(("a/b/.MAGI./x.toml", "a\\.magi\\y"),
                              runs.protected_candidates(pathlib.Path(".")))
 
@@ -1073,14 +1073,14 @@ class ProductSpellingTests(unittest.TestCase):
         # hash seed, and expect one fixed tuple: they rely on the sort. The sort is pinned here on an
         # ordered listing, reversed, so dropping it fails every time rather than under some seeds.
         listed = (".magi/z", "src/.magi/y", ".MAGI/b", ".magi/a")
-        with mock.patch.object(runs, "visible_paths", return_value=listed):
+        with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
             self.assertEqual((".MAGI/b", ".magi/a", ".magi/z", "src/.magi/y"),
                              runs.protected_candidates(pathlib.Path(".")))
 
     def test_protected_candidates_never_fold_a_non_ascii_letter(self) -> None:
         # The product folds ASCII only: a dotted or dotless I is not the "i" of ".magi".
         listed = frozenset({".magİ/a", ".MAGı/b"})
-        with mock.patch.object(runs, "visible_paths", return_value=listed):
+        with mock.patch.object(runs.workspace, "visible_paths", return_value=listed):
             self.assertEqual((), runs.protected_candidates(pathlib.Path(".")))
 
     def test_the_copy_leaves_out_the_log_directory_whatever_its_spelling(self) -> None:
@@ -1107,8 +1107,8 @@ class ReviewLogBoundTests(unittest.TestCase):
             (logs_dir / "a.log").write_bytes(b"1234")
             (logs_dir / "b.log").write_bytes(b"12345")
             unreadable = []
-            with mock.patch.object(runs, "MAX_REVIEW_LOG_FILE_BYTES", 4), \
-                    mock.patch.object(runs, "_open_listed",
+            with mock.patch.object(runs.capture, "MAX_REVIEW_LOG_FILE_BYTES", 4), \
+                    mock.patch.object(runs.capture, "_open_listed",
                                       side_effect=runs._open_listed) as read:
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertEqual((b"1234",), captured)
@@ -1127,8 +1127,8 @@ class ReviewLogBoundTests(unittest.TestCase):
             unreadable = []
             # [MAGI F1b1b] the file past the total cap must never be opened, not only left out of the capture:
             # without the pre-open total check it was opened and read one byte past the cap, then named alike.
-            with mock.patch.object(runs, "MAX_REVIEW_LOG_TOTAL_BYTES", 6), \
-                    mock.patch.object(runs, "_open_listed",
+            with mock.patch.object(runs.capture, "MAX_REVIEW_LOG_TOTAL_BYTES", 6), \
+                    mock.patch.object(runs.capture, "_open_listed",
                                       side_effect=runs._open_listed) as read:
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertEqual((b"123", b"123"), captured)
@@ -1143,8 +1143,8 @@ class ReviewLogBoundTests(unittest.TestCase):
             logs_dir = self._logs_dir(root)
             (logs_dir / "a.log").write_bytes(b"12")
             unreadable = []
-            with mock.patch.object(runs, "MAX_REVIEW_LOG_FILE_BYTES", 4), \
-                    mock.patch.object(runs, "_open_listed", return_value=io.BytesIO(b"123456")):
+            with mock.patch.object(runs.capture, "MAX_REVIEW_LOG_FILE_BYTES", 4), \
+                    mock.patch.object(runs.capture, "_open_listed", return_value=io.BytesIO(b"123456")):
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertEqual((), captured)
             self.assertEqual(1, len(unreadable))
@@ -1189,9 +1189,9 @@ class ReviewLogBoundTests(unittest.TestCase):
             def open_(listed, expected):
                 return growing if pathlib.Path(listed) == path else real_open(listed, expected)
 
-            with mock.patch.object(runs, "MAX_REVIEW_LOG_FILE_BYTES", 4), \
-                    mock.patch.object(runs, "MAX_REVIEW_LOG_TOTAL_BYTES", 6), \
-                    mock.patch.object(runs, "_open_listed", open_):
+            with mock.patch.object(runs.capture, "MAX_REVIEW_LOG_FILE_BYTES", 4), \
+                    mock.patch.object(runs.capture, "MAX_REVIEW_LOG_TOTAL_BYTES", 6), \
+                    mock.patch.object(runs.capture, "_open_listed", open_):
                 kept = runs._read_bounded(tmp, filler + [path], refused)
         return kept, refused, growing.handed_out
 
@@ -1299,7 +1299,7 @@ class ReviewLogBoundTests(unittest.TestCase):
                     self._listing.close()
 
             unreadable = []
-            with mock.patch.object(runs, "MAX_REVIEW_LOG_ENTRIES", 3), \
+            with mock.patch.object(runs.capture, "MAX_REVIEW_LOG_ENTRIES", 3), \
                     mock.patch.object(runs.os, "scandir", side_effect=lambda arg: Counting(real_scandir(arg))):
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertLessEqual(len(pulled), 3 + 1)
@@ -1347,7 +1347,7 @@ class ReviewLogSwapTests(unittest.TestCase):
                 return files
 
             unreadable = []
-            with mock.patch.object(runs, "_regular_files_without_links", side_effect=walk_then_swap):
+            with mock.patch.object(runs.core, "_regular_files_without_links", side_effect=walk_then_swap):
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
         return captured, unreadable
 
@@ -1432,8 +1432,10 @@ class ReviewNestedLogDirectorySwapTests(unittest.TestCase):
                 return found
 
             unreadable = []
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root), \
-                    mock.patch.object(runs, "_is_link", side_effect=test_then_swap):
+            # The walk tests entries in capture and lists directories in workspace: both are patched.
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
+                    mock.patch.object(runs.capture, "_is_link", side_effect=test_then_swap), \
+                    mock.patch.object(runs.workspace, "_is_link", side_effect=test_then_swap):
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertTrue(swapped, "the walk never tested the nested directory")
             self.assertNotIn(self._OUTSIDE, b"".join(captured or ()))
@@ -1484,7 +1486,7 @@ class ReviewChainLinkTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             executor = _executor(root)
             outside, keep = self._linked_scratch(root, make_link)
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root):
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root):
                 with self.assertRaises(HarnessError) as caught:
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertIn("scratch", str(caught.exception))
@@ -1513,7 +1515,7 @@ class ReviewChainLinkTests(unittest.TestCase):
             env = types.SimpleNamespace(root=root / "smoke" / "env", magi_dir=magi,
                                         scratch_dir=root / "smoke" / "scratch")
             executor = runs.RunExecutor(binary=None, env=env, config=None)
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root):
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root):
                 with self.assertRaises(HarnessError) as caught:
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             # [MAGI §6 MS2 loop 29, F1b1b-melchior] "smoke" alone is in any error naming a path through the
@@ -1537,7 +1539,7 @@ class ReviewLogChainTests(unittest.TestCase):
         """Capture R15's log with the repository root at *root*; return the capture and what was refused."""
         executor = _executor(root)
         unreadable = []
-        with mock.patch.object(runs, "REPOSITORY_ROOT", root):
+        with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root):
             captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
         return captured, unreadable
 
@@ -1594,7 +1596,7 @@ class ReviewLogChainTests(unittest.TestCase):
                 _make_directory_link(outside, workspace)
                 return runs.ProductOutput(stdout=b"", stderr=b"", exit_code=2, command=["magi-rs"])
 
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root), \
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
                     mock.patch.object(executor, "_invoke", side_effect=swap):
                 result = executor.execute(runs.DEFINITIONS["R15"])
             self.assertEqual((), result.review_log)
@@ -1623,7 +1625,7 @@ class ReviewLogChainTests(unittest.TestCase):
                 return found
 
             unreadable = []
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root), \
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
                     mock.patch.object(executor, "_first_link_down_to", side_effect=check_then_swap):
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertNotIn(b"not this run's log", b"".join(captured or ()))
@@ -1660,9 +1662,9 @@ class ReviewLogChainTests(unittest.TestCase):
                 read.extend(captured)
                 return captured
 
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root), \
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
                     mock.patch.object(executor, "_first_link_down_to", side_effect=check_then_swap), \
-                    mock.patch.object(runs, "_read_bounded", side_effect=recording_read):
+                    mock.patch.object(runs.core, "_read_bounded", side_effect=recording_read):
                 executor._capture_review_log(runs.DEFINITIONS["R15"], [])
             self.assertNotIn(b"not this run's log", b"".join(read))
 
@@ -1697,9 +1699,9 @@ class ReviewLogChainTests(unittest.TestCase):
                 return captured
 
             unreadable = []
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root), \
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
                     mock.patch.object(executor, "_first_link_down_to", side_effect=check_then_swap), \
-                    mock.patch.object(runs, "_read_bounded", side_effect=recording_read):
+                    mock.patch.object(runs.core, "_read_bounded", side_effect=recording_read):
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
             self.assertNotIn(b"not this run's log", b"".join(read))
             self.assertEqual((), captured)
@@ -1893,7 +1895,7 @@ class RefusalRunModelCallTests(unittest.TestCase):
             text = pathlib.Path(path).read_text(encoding="utf-8")
             pathlib.Path(path).write_text(text.replace('"m"', '"drifted"'), encoding="utf-8")
 
-        with mock.patch.object(runs, "point_config_at", rewrite_and_drift):
+        with mock.patch.object(runs.core, "point_config_at", rewrite_and_drift):
             with self.assertRaises(HarnessError):
                 self._execute("R13", ())
         self.assertEqual([], self.invocations)
@@ -1988,7 +1990,7 @@ class RefusalRunModelCallTests(unittest.TestCase):
 
     @unittest.skipUnless(_git_available(), "git is required")
     def test_a_refusal_run_flooding_the_counter_still_names_the_request_past_the_cap(self) -> None:
-        with mock.patch.object(runs, "MODEL_COUNTER_MAX_RECORDED", 2):
+        with mock.patch.object(runs.loopback, "MODEL_COUNTER_MAX_RECORDED", 2):
             result, _, _ = self._execute("R15", ("/api/show",) * 3 + ("/api/chat",))
         self.assertEqual(1, len(result.model_requests))
         self.assertIn("1 request past the probe", result.model_requests[0])
@@ -2156,7 +2158,7 @@ class ModelCounterShutdownTests(unittest.TestCase):
                     time.sleep(0.01)
             exited.set()
 
-        with mock.patch.object(runs, "MODEL_COUNTER_CONNECTION_DEADLINE_S", 0.5):
+        with mock.patch.object(runs.loopback, "MODEL_COUNTER_CONNECTION_DEADLINE_S", 0.5):
             threading.Thread(target=serve, daemon=True).start()
             finished = exited.wait(30)
         stop.set()
@@ -2217,7 +2219,7 @@ class ErrorBackendBodyTests(unittest.TestCase):
                     return rfile.read(size)
             return real_drain(Reader(), headers)
 
-        with mock.patch.object(runs, "_drain_body", side_effect=recording):
+        with mock.patch.object(runs.loopback, "_drain_body", side_effect=recording):
             answer = self._answer(b"1000000000000000", half_close=True)
         self.assertTrue(answer.startswith(b"HTTP/1.0 401"), answer)
         self.assertTrue(reads)

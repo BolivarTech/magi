@@ -153,7 +153,7 @@ class CopyWithoutLinksTests(unittest.TestCase):
             def swapped(path, expected):
                 return real_open(path, (expected[0], expected[1] + 1))
 
-            with mock.patch.object(runs, "_open_listed", swapped):
+            with mock.patch.object(runs.workspace, "_open_listed", swapped):
                 with self.assertRaises(HarnessError) as caught:
                     self._copy(magi, destination)
             self.assertIn(runs.CHANGED_AFTER_LISTING, str(caught.exception))
@@ -163,7 +163,7 @@ class CopyWithoutLinksTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             magi, _ = _environment(root)
             destination = root / "copy"
-            with mock.patch.object(runs, "MAX_COPIED_MAGI_ENTRIES", 2):
+            with mock.patch.object(runs.workspace, "MAX_COPIED_MAGI_ENTRIES", 2):
                 with self.assertRaises(HarnessError) as caught:
                     self._copy(magi, destination)
             self.assertIn("entries", str(caught.exception))
@@ -195,7 +195,7 @@ class CopyWithoutLinksTests(unittest.TestCase):
                 seen.append(pathlib.Path(path))
                 real_set_mode(path, mode)
 
-            with mock.patch.object(runs, "_set_mode", spy):
+            with mock.patch.object(runs.workspace, "_set_mode", spy):
                 self._copy(magi, destination)
             expected = {destination, destination / "magi.toml", destination / "nested",
                         destination / "nested" / "kept.bin"}
@@ -240,7 +240,7 @@ class PreflightHardLinkTests(unittest.TestCase):
             (workspace / "marker").write_text("x", encoding="utf-8")
             env = types.SimpleNamespace(root=root / "env", magi_dir=magi, scratch_dir=root / "scratch")
             executor = runs.RunExecutor(binary=None, env=env, config=None)
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root):
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root):
                 with self.assertRaises(HarnessError):
                     executor._prepare_review_workspace(runs.DEFINITIONS["R14"])
             self.assertTrue((workspace / "marker").is_file())
@@ -254,8 +254,8 @@ class PreflightHardLinkTests(unittest.TestCase):
             magi, _ = _environment(root)
             env = types.SimpleNamespace(root=root / "env", magi_dir=magi, scratch_dir=root / "scratch")
             executor = runs.RunExecutor(binary=None, env=env, config=None)
-            with mock.patch.object(runs, "REPOSITORY_ROOT", root), \
-                    mock.patch.object(runs, "_copy_tree_without_links",
+            with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
+                    mock.patch.object(runs.core, "_copy_tree_without_links",
                                       wraps=runs._copy_tree_without_links) as copied, \
                     mock.patch.object(runs.shutil, "copytree", side_effect=AssertionError("copytree")):
                 workspace = executor._prepare_review_workspace(runs.DEFINITIONS["R14"])

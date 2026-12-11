@@ -302,7 +302,7 @@ class HandlerThreadBoundTests(unittest.TestCase):
 
     def test_past_the_cap_a_request_is_still_answered_and_counted_without_a_thread(self) -> None:
         import socketserver
-        with mock.patch.object(runs, "MAX_LOOPBACK_HANDLER_THREADS", 0), \
+        with mock.patch.object(runs.loopback, "MAX_LOOPBACK_HANDLER_THREADS", 0), \
                 mock.patch.object(socketserver.ThreadingMixIn, "process_request",
                                   side_effect=AssertionError("a thread was spawned past the cap")):
             with runs.model_counter() as (url, log):
@@ -312,7 +312,7 @@ class HandlerThreadBoundTests(unittest.TestCase):
 
     def test_a_finished_thread_gives_its_slot_back(self) -> None:
         import socketserver
-        with mock.patch.object(runs, "MAX_LOOPBACK_HANDLER_THREADS", 1):
+        with mock.patch.object(runs.loopback, "MAX_LOOPBACK_HANDLER_THREADS", 1):
             server = runs._BoundedThreadingServer(("127.0.0.1", 0), runs._CountingHandler)
         try:
             with mock.patch.object(socketserver.ThreadingMixIn, "process_request"):

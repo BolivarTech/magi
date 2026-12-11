@@ -52,7 +52,7 @@ class ReadLogFilesBoundTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = self._logs(tmp)
             unreadable = []
-            with mock.patch.object(runs, "MAX_ENVIRONMENT_LOG_FILE_BYTES", 4):
+            with mock.patch.object(runs.capture, "MAX_ENVIRONMENT_LOG_FILE_BYTES", 4):
                 data = list(runs.read_log_files(directory, unreadable))
             self.assertEqual([b"12", b"34"], data)
             self.assertEqual(["b.log (%s)" % (runs.OVER_FILE_CAP % 4)], unreadable)
@@ -61,7 +61,7 @@ class ReadLogFilesBoundTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = self._logs(tmp)
             unreadable = []
-            with mock.patch.object(runs, "MAX_ENVIRONMENT_LOG_TOTAL_BYTES", 9):
+            with mock.patch.object(runs.capture, "MAX_ENVIRONMENT_LOG_TOTAL_BYTES", 9):
                 data = list(runs.read_log_files(directory, unreadable))
             self.assertEqual([b"12", b"123456"], data)
             self.assertEqual(["c.log (%s)" % (runs.OVER_TOTAL_CAP % 9)], unreadable)
@@ -70,7 +70,7 @@ class ReadLogFilesBoundTests(unittest.TestCase):
         # Mutation guard for the bounded read: an unbounded handle.read() asks for everything at once.
         with tempfile.TemporaryDirectory() as tmp:
             directory = self._logs(tmp)
-            with mock.patch.object(runs, "_read_at_most", wraps=runs._read_at_most) as bounded:
+            with mock.patch.object(runs.capture, "_read_at_most", wraps=runs._read_at_most) as bounded:
                 list(runs.read_log_files(directory, []))
             self.assertEqual(3, bounded.call_count)
 
@@ -97,8 +97,8 @@ class ReadLogFilesBoundTests(unittest.TestCase):
             def ancestor(path):
                 return pathlib.Path(tmp) if swapped else real_ancestor(path)
 
-            with mock.patch.object(runs, "_open_listed", opening), \
-                    mock.patch.object(runs, "_linked_ancestor", ancestor):
+            with mock.patch.object(runs.capture, "_open_listed", opening), \
+                    mock.patch.object(runs.capture, "_linked_ancestor", ancestor):
                 data = list(runs.read_log_files(directory, unreadable))
             self.assertEqual([], data)
             self.assertTrue(any(runs.LINK_NOT_FOLLOWED in entry for entry in unreadable), unreadable)
@@ -130,9 +130,9 @@ class AnchoredOpenDescriptorTests(unittest.TestCase):
                 raise OSError("close failed")
 
         fake_os = types.SimpleNamespace(open=fake_open, close=fake_close, O_RDONLY=0, O_DIRECTORY=0)
-        with mock.patch.object(runs, "_chain_from_repository",
+        with mock.patch.object(runs.workspace, "_chain_from_repository",
                                return_value=(pathlib.Path("base"), pathlib.PurePosixPath("a/b/c"))), \
-                mock.patch.object(runs, "os", fake_os):
+                mock.patch.object(runs.workspace, "os", fake_os):
             with self.assertRaises(OSError):
                 runs._open_anchored("base/a/b/c", 0)
         # The base (100) and the first child (101) were opened; each is closed exactly once.

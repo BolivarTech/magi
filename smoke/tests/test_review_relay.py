@@ -156,7 +156,7 @@ class RelayTests(unittest.TestCase):
                         left[0] -= 1
                         raise HarnessError("disk full")
                     real(p, data, what)
-                with self.subTest(failures=failures), unittest.mock.patch.object(runs, "_replace_bytes", flaky):
+                with self.subTest(failures=failures), unittest.mock.patch.object(runs.config_surgery, "_replace_bytes", flaky):
                     if raises:
                         with self.assertRaisesRegex(HarnessError, "reset-env"):
                             with runs.embedder_pointed_away(path):
@@ -259,7 +259,7 @@ class RelayTests(unittest.TestCase):
                 raise HarnessError("locked")
             real(p, data, what)
         with tempfile.TemporaryDirectory() as tmp, \
-                unittest.mock.patch.object(runs, "_replace_bytes", flaky), \
+                unittest.mock.patch.object(runs.config_surgery, "_replace_bytes", flaky), \
                 unittest.mock.patch.object(runs.time, "sleep") as slept:
             path = pathlib.Path(tmp) / "magi.toml"
             path.write_bytes(b"rewritten")
@@ -374,7 +374,7 @@ class LoopSixteenRelayTests(unittest.TestCase):
             (ws / ".magi" / "magi.toml").write_text('base_url = "http://a/v1"\n', encoding="utf-8")
             executor = runs.RunExecutor(None, None, None)
             executor._unrunnable_cause = "the relay cannot be staged: off the relay"
-            with unittest.mock.patch.object(runs, "recording_relay",
+            with unittest.mock.patch.object(runs.core, "recording_relay",
                                             side_effect=AssertionError("staged a refused relay")):
                 with executor._recorded_requests(self._definition(), ws, []) as runnable:
                     self.assertIsNone(runnable)
@@ -396,7 +396,7 @@ class LoopSixteenRelayTests(unittest.TestCase):
         self.assertEqual(((("/a", b"x"),), (b"H: 1\n",), False), rec.snapshot())
 
     def test_the_result_is_built_from_the_snapshot_alone(self) -> None:
-        source = pathlib.Path(runs.__file__).read_text(encoding="utf-8").replace("\r", "")
+        source = pathlib.Path(runs.core.__file__).read_text(encoding="utf-8").replace("\r", "")
         execute = source.split("    def execute(", 1)[1].split("    def _recorded_requests(", 1)[0]
         self.assertIn(".snapshot()", execute)
         for forbidden in (".recorded", ".complete", ".headers"):
@@ -489,7 +489,7 @@ class LoopSixteenRelayTests(unittest.TestCase):
                 self.assertEqual(want, rc._chunk_sent((_chunk(text, prefix=""),), doc, code))
 
     def test_the_readme_and_docstring_declare_what_the_scenarios_leave_open(self) -> None:
-        root = pathlib.Path(runs.__file__).parent
+        root = pathlib.Path(runs.__file__).parent.parent
         readme = (root / "README.md").read_text(encoding="utf-8")
         self.assertIn("RV-S37", readme)
         self.assertIn("RV-S39", readme)
@@ -498,7 +498,7 @@ class LoopSixteenRelayTests(unittest.TestCase):
     def test_the_forbidden_docs_are_forbidden_as_chunks_not_as_the_reviewed_diff(self) -> None:
         # RV21 sends the old side of a replaced hunk; the fixture says so instead of forbidding it.
         doc = runs.REVIEW_PARENT_DOC.decode()
-        source = pathlib.Path(runs.__file__).read_text(encoding="utf-8").replace("\r", "")
+        source = pathlib.Path(runs.core.__file__).read_text(encoding="utf-8").replace("\r", "")
         constants = source.split("#: The doc comment of R18's file", 1)[1].split("REVIEW_DOCREV_FILE", 1)[0]
         constants = " ".join(constants.replace("#:", " ").split())
         self.assertIn("old side", constants)
@@ -743,7 +743,7 @@ class LoopSeventeenClockTests(unittest.TestCase):
                 _executor._run_setup(d, pathlib.Path("."))
 
             with unittest.mock.patch.object(runs.time, "monotonic", lambda _clock=clock: _clock[0]), \
-                    unittest.mock.patch.object(runs, "commit_files"), \
+                    unittest.mock.patch.object(runs.core, "commit_files"), \
                     unittest.mock.patch.object(executor, "_prepare_review_workspace", prepare), \
                     unittest.mock.patch.object(executor, "_stdin_for", return_value=b""), \
                     unittest.mock.patch.object(executor, "_capture_review_log", return_value=None), \
@@ -792,8 +792,8 @@ class LoopSeventeenRelayTests(unittest.TestCase):
     def test_a_request_in_flight_when_the_relay_closes_marks_the_record_incomplete(self) -> None:
         # A body still arriving when the run ends was neither recorded nor lost by the snapshot.
         upstream = self._upstream(_Echo)
-        with unittest.mock.patch.object(runs, "RELAY_SETTLE_TIMEOUT_S", 0.5), \
-                unittest.mock.patch.object(runs, "RELAY_BODY_TIMEOUT_S", 120), \
+        with unittest.mock.patch.object(runs.loopback, "RELAY_SETTLE_TIMEOUT_S", 0.5), \
+                unittest.mock.patch.object(runs.loopback, "RELAY_BODY_TIMEOUT_S", 120), \
                 runs.recording_relay(upstream) as (url, rec):
             client = socket.create_connection(("127.0.0.1", urllib.parse.urlsplit(url).port), timeout=5)
             self.addCleanup(client.close)
@@ -829,7 +829,10 @@ class LoopSeventeenRelayTests(unittest.TestCase):
         def spy(original_text, config, url):
             calls.append(url)
             return ["off: spied"]
-        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(runs, "_staging_problems", spy):
+        # The dry run looks the checks up in config_surgery, the live staging in core: both are patched.
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(runs.config_surgery, "_staging_problems", spy), \
+                unittest.mock.patch.object(runs.core, "_staging_problems", spy):
             ws = pathlib.Path(tmp)
             (ws / ".magi").mkdir()
             config = ws / ".magi" / "magi.toml"

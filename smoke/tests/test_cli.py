@@ -240,13 +240,13 @@ class ImportTimeFailureTests(unittest.TestCase):
         product verdict."""
         root = support.scratch_dir(self)
         shutil.copytree(pathlib.Path(main.__file__).parent, root / "smoke")
-        target = root / "smoke" / "runs.py"
+        target = root / "smoke" / "runs" / "core.py"
         source = target.read_text(encoding="utf-8").replace("\r", "")
         # [MAGI §6 MS2 loop 28, F1b2b-balthasar] the rewrite matched one exact spelling of the line; it now
         # takes any value and spacing, and still insists on exactly one definition to rewrite.
         definition = re.compile(r"^REVIEW_FILE_BYTES[ \t]*=[ \t]*[\d_]+[ \t]*$", re.M)
         self.assertEqual(1, len(definition.findall(source)),
-                         "smoke/runs.py must define REVIEW_FILE_BYTES once, as an integer literal")
+                         "smoke/runs/core.py must define REVIEW_FILE_BYTES once, as an integer literal")
         target.write_text(definition.sub("REVIEW_FILE_BYTES = 1000", source), encoding="utf-8")
         code, stderr = self._exit_code(root)
         self.assertEqual(EXIT_HARNESS, code,
