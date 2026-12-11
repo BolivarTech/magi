@@ -2,7 +2,7 @@
 // Version: 0.27.2
 // Date: 2026-12-09
 
-//! Review rules: the round's context file and the suppressions file (REQ-C01–C08, C13).
+//! Review rules: the round's context file and the suppressions file (REQ-C01â€“C08, C13).
 //!
 //! Both files are user input bound for the trio, so each loader validates them completely
 //! before any spend: a bounded read, UTF-8, a private-key block refused whole, and (for the
@@ -143,7 +143,7 @@ pub struct ReviewOptions {
 /// `is not a regular file`, `is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)`,
 /// `is not UTF-8`, `holds a private-key block`.
 ///
-/// Complexity: O(n) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`].
+/// Complexity: O(n) in the file's bytes, n â‰¤ [`MAX_CONTEXT_FILE_BYTES`].
 pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
     let fail = |cause: String| rules_error(CONTEXT_KEY, shown, cause);
     let text = read_text(
@@ -207,7 +207,7 @@ pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, R
 /// | a bad `title` | ``entry {n}: key `title` must be a non-empty pattern of at most 256 characters`` |
 /// | only `file` and `reason` | ``entry {n}: too broad: declare `line`, `lines`, `category` or `title` `` |
 ///
-/// Complexity: O(n) in the file's bytes, n ≤ 65 536.
+/// Complexity: O(n) in the file's bytes, n â‰¤ 65 536.
 pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
     let fail = |cause: String| rules_error(SUPPRESS_KEY, shown, cause);
     let text = read_text(
@@ -418,11 +418,37 @@ fn line_range(value: &toml::Value) -> Option<(u32, u32)> {
 
 /// Matches `text` against a title glob: `*` any sequence (empty too), `?` exactly one char;
 /// everything else literal (no regex, no classes); case-sensitive; whole-text match.
-/// O(|text| · |pattern|), linear in the title for a pattern bounded by
+/// O(|text| Â· |pattern|), linear in the title for a pattern bounded by
 /// `MAX_TITLE_PATTERN_CHARS`; no backtracking blow-up.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let _ = (pattern, text);
-    false
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match (pattern.get(p), text.get(t)) {
+            (Some('*'), _) => {
+                star = Some((p.saturating_add(1), t));
+                p = p.saturating_add(1);
+            }
+            (Some(&want), Some(&got)) if want == '?' || want == got => {
+                p = p.saturating_add(1);
+                t = t.saturating_add(1);
+            }
+            _ => match star {
+                Some((after_star, from)) => {
+                    let from = from.saturating_add(1);
+                    star = Some((after_star, from));
+                    p = after_star;
+                    t = from;
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern
+        .get(p..)
+        .is_some_and(|rest| rest.iter().all(|c| *c == '*'))
 }
 
 /// A finding a suppression entry removed from the main list.
@@ -452,12 +478,61 @@ pub struct Applied {
 impl SuppressionSet {
     /// Applies the entries to the consolidated findings (REQ-C06, C07, C13).
     pub fn apply(&self, findings: Vec<ConsolidatedFinding>) -> Applied {
+        let mut used = vec![false; self.entries.len()];
+        let mut kept = Vec::new();
+        let mut suppressed = Vec::new();
+        for finding in findings {
+            let hit = self
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| matches(entry, &finding));
+            match hit {
+                Some((index, entry)) => {
+                    if let Some(flag) = used.get_mut(index) {
+                        *flag = true;
+                    }
+                    suppressed.push(SuppressedFinding {
+                        finding,
+                        entry: index.saturating_add(1),
+                        reason: entry.reason.clone(),
+                        suppress_file: self.path.clone(),
+                    });
+                }
+                None => kept.push(finding),
+            }
+        }
+        let unused = used
+            .iter()
+            .enumerate()
+            .filter(|(_, flag)| !**flag)
+            .map(|(index, _)| index.saturating_add(1))
+            .collect();
         Applied {
-            kept: findings,
-            suppressed: vec![],
-            unused: vec![],
+            kept,
+            suppressed,
+            unused,
         }
     }
+}
+
+/// Whether `entry` matches `finding` (REQ-C13).
+fn matches(entry: &Suppression, finding: &ConsolidatedFinding) -> bool {
+    finding.file.as_deref() == Some(entry.file.as_str())
+        && entry.line.is_none_or(|line| finding.line == Some(line))
+        && entry
+            .lines
+            .is_none_or(|(a, b)| finding.line.is_some_and(|line| (a..=b).contains(&line)))
+        && entry
+            .category
+            .as_ref()
+            .is_none_or(|category| finding.categories.contains(category))
+        && entry.title.as_deref().is_none_or(|pattern| {
+            finding
+                .titles
+                .iter()
+                .any(|title| glob_match(pattern, title))
+        })
 }
 
 #[cfg(test)]
@@ -717,7 +792,7 @@ mod tests {
         let set = load_suppressions(&path, "rules/s.toml").expect("loads");
         assert!(set.entries().is_empty());
         // [CP2-11-C1] `suppress = []` is a file with no entries (REQ-C05), not the
-        // «not an array of tables» row.
+        // Â«not an array of tablesÂ» row.
         let path = write(dir.path(), "e.toml", b"suppress = []\n");
         let set = load_suppressions(&path, "rules/e.toml").expect("an empty array loads");
         assert!(set.entries().is_empty());
