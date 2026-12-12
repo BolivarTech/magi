@@ -116,7 +116,7 @@ DECLARED_SCENARIO_COUNT = 60
 #: cause for its history layer, and still delivers its findings list), RV07/RV-S38, MAGI
 #: §6 MS3 loop 15, v0.25.0. The scenario count goes 57 -> 58.
 #:
-#: 182 on 2026-12-12: S59 and S60 add 8 assertions (5+3: a gate model failing on the
+#: 182 on 2026-12-11: S59 and S60 add 8 assertions (5+3: a gate model failing on the
 #: server is asked three times, then dropped and reported in JSON, text and the run log;
 #: dropping the only one leaves the rest unfiltered with cause server failures), REQ-G01/G03/
 #: G07, v0.28.0. The scenario count goes 58 -> 60.
