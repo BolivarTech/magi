@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While the version is `0.x`, the **minor** position signals significant or breaking
 changes and the **patch** position signals backward-compatible fixes.
 
+## [0.28.0] - Unreleased
+
+**Upgrading from 0.27:** the `code-review` JSON report only gains keys: `gate_dropped`, `context_file`, `suppress_file`, `suppressed`, `suppressions_unused`, `suppressed_reported_by`, `verdict_may_rest_on_suppressed`, `rules_files_in_change` and `rules_files_uncommitted`. No existing key changes or goes away. Without a context file or a suppression file, the report and the prompts are those of 0.27.2, and the new keys are empty or `null`. **For users of the `magi_rs` library:** `review::pipeline::plan_review` takes a new last argument, `options: &ReviewOptions`, and `ReviewRequest` has a new public field, `options`. Pass `ReviewOptions::default()` (from `review::rules`) to keep the 0.27.2 behavior. Code that calls `plan_review` or builds `ReviewRequest` with a struct literal stops compiling until it adds them, a breaking change that semver allows in a 0.x minor release.
+
+### Added
+
+- **A review can carry what earlier rounds settled.** A context file is free Markdown with the decisions you ratified and the false positives you dismissed; it goes to the trio with every batch. A suppression file lists findings that should stay out of the main list. Both are optional. Name them with `--context <file>` and `--suppress <file>`, on `magi code-review` and on `/code-review` in the TUI, or set `context_file` and `suppress_file` in `[code_review]` of `.magi/magi.toml` (paths relative to the workspace root). An option replaces the key for that run: CLI first, then the toml, then nothing. `magi init` and `docs/magi.toml.example` show both keys commented out. [`docs/code-review.md`](docs/code-review.md) describes the full contract.
+- **The suppression file format.** It is TOML with one `[[suppress]]` table per entry, at most 100 entries (`MAX_SUPPRESSION_ENTRIES`). Each entry needs `file` and a non-empty `reason`, plus at least one of `line`, `lines = [a, b]`, `category` and `title`. `title` is a glob (`*` and `?`), never a regular expression. An entry with only `file` and `reason` is refused as too broad. An unknown key, an unknown category, an inverted range or `line` together with `lines` is a load error that names the entry; invalid TOML fails the load too.
+- **The context file** is UTF-8 text of at most 8 192 bytes (`MAX_CONTEXT_FILE_BYTES`); a larger one is refused with an error that names the limit. One-line secrets in it are masked like any other text sent to the trio. A multi-line private-key block refuses the whole file. An empty or whitespace-only file counts as no context.
+- **A "Suppressed" list.** A finding that matches an entry leaves the main list before the gate, so it costs no gate call, and it is never deleted: the text lists it under `## Suppressed` and the JSON under `suppressed`, with its reason, the entry's number, the suppression file and the mages that reported it. An entry that suppressed nothing is listed too (`suppressions_unused`), so a stale entry does not go quiet.
+- **A check that the trio honored the list.** The suppressions are sent to the mages with every batch, as findings already settled. A mage that reports one anyway is named (`<mage> reported N suppressed findings despite the suppression list`, and `suppressed_reported_by` in the JSON). When that mage's verdict does not approve, the report warns that the verdict may rest on suppressed findings and lists them (`verdict_may_rest_on_suppressed`). Verdicts and consensus are never recomputed or hidden.
+- **Warnings about the rules files themselves.** The report says when the context or suppression file in use is part of the reviewed change (`rules_files_in_change`), and when it has uncommitted changes or is untracked (`rules_files_uncommitted`). Neither warning stops the review.
+- **The `code-review` agent tool takes an optional `context` path.** Its suppressions come only from `suppress_file` in the toml, so the agent cannot choose what is suppressed in its own code; a `suppress` field in its input is refused as unknown.
+
+### Changed
+
+- **The gate stops asking a model that keeps failing on the server side.** After 3 failures in a row from one gate model (`SERVER_FAILURE_LIMIT`: an HTTP 5xx, a failed connection or a call that times out), the gate skips it for the rest of that review and the next model in the chain decides. This reverses the earlier rule that a 5xx was never remembered. A single failure does not drop a model: any answer from it starts the count over. A 429, a 404 and the cut of the review's own `--timeout` neither count nor reset the count, and a 400 still skips the model at once with `rejected`. The next review tries the model again. A dropped model gets one line in `## Review` (`gate dropped: <model> (<n> server failures: <causes>)`), an entry in `gate_dropped` and one warning in the run log. If no model is left to ask, the remaining findings pass `unfiltered` with the cause `server failures`. On a machine where `clef-flash` cannot load, this caps its cost at about 3 failures per review instead of one per finding; `clef-flash` stays in the chain `magi init` writes, and the known issue in [`docs/code-review.md`](docs/code-review.md) still applies.
+- **The context and the suppressions count against every batch.** Both are part of each batch's prompt, so a review that carries them can need more batches. When they leave no room for a file a batch must hold alone, the review fails before anything is sent.
+- **The rules files are read from the working tree** in every kind of review, a commit or a range included, so you can edit them between rounds without committing. An approved review is bound to their content: if either file changes between the approval and the run, the run is refused before anything is sent, as it already is when the reviewed content changes.
+- **A rules file path is checked like any other path.** It must name a readable regular file inside the workspace. A path the review never sends (under `.git/` or `.magi/`, or the memory database) and a path `.gitignore` excludes are refused too, with an error that names the key or option, before the file is read.
+
+### Fixed
+
+- **The test suite and clippy are clean on Linux.** Two `tools::bash` sandbox tests used Windows paths, and a Windows-only test fixture raised a `dead_code` warning on Unix.
+
+### Internal
+
+- **CI now runs on Linux as well.** A blocking `ubuntu-latest` job runs clippy, `cargo nextest run` and the smoke harness self-tests, and the release workflow requires it before building or publishing.
+- **The review's file cache no longer copies a file on every hit.** On the workload of the earlier allocation audit (a review of `v0.25.0..v0.26.0` with `--no-memory`), total allocation fell by 99.8 MB, with output byte-identical.
+
 ## [0.27.2] - 2026-12-08
 
 ### Security
