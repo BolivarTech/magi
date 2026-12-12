@@ -1692,10 +1692,10 @@ class ReportKeyTests(unittest.TestCase):
         scenario = _source("smoke/scenarios/review_rules.py")
         _require_one_summary_binding(scenario)
         read = _summary_keys_read(scenario)
-        # D11-D15 widen this set in their Red, each with the keys its scenarios start reading.
+        # D11-D15 widened this set in their Red, each with the keys its scenarios started reading.
         self.assertEqual({"batches_planned", "failed_batches", "context_file", "suppressed", "suppressions_unused",
                           "findings", "suppressed_reported_by", "verdict_may_rest_on_suppressed",
-                          "rules_files_in_change", "rules_files_uncommitted"}, read)
+                          "rules_files_in_change", "rules_files_uncommitted", "gate_dropped", "suppress_file"}, read)
         self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
 
     def test_every_summary_key_the_agent_tool_scenario_reads_is_one_the_report_pins(self) -> None:

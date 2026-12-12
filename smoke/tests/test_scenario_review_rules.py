@@ -745,6 +745,83 @@ class S70Tests(unittest.TestCase):
         self.assertEqual(Outcome.PASS, self._outcomes(r40=r40)[rules.S70_ASSERTIONS[3]])
 
 
+class S72Tests(unittest.TestCase):
+    DOCUMENT = _summary(response="## Review\n\n## Findings\n- config.py:135\n- app.py:151\n",
+                        findings=[KEPT_135, KEPT_151], suppressed=[], suppressions_unused=[],
+                        suppressed_reported_by={}, verdict_may_rest_on_suppressed=[], rules_files_in_change=[],
+                        rules_files_uncommitted=[], gate_dropped=[], context_file=None, suppress_file=None)
+
+    def _outcomes(self, document=DOCUMENT):
+        return support.scenario_outcomes("S72", _result("R47", document, [_chat("review")]))
+
+    def _with(self, **section):
+        document = dict(self.DOCUMENT)
+        document["code_review"] = dict(document["code_review"], **section)
+        return document
+
+    def test_a_review_without_options_keeps_the_v0_27_2_report(self) -> None:
+        self.assertEqual({a: Outcome.PASS for a in rules.S72_ASSERTIONS}, self._outcomes())
+
+    def test_a_suppressed_finding_without_options_fails(self) -> None:
+        outcomes = self._outcomes(self._with(suppressed=[SUPPRESSED_135]))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S72_ASSERTIONS[0]])
+
+    def test_a_missing_new_key_fails(self) -> None:
+        document = self._with()
+        del document["code_review"]["gate_dropped"]
+        self.assertEqual(Outcome.FAIL, self._outcomes(document)[rules.S72_ASSERTIONS[0]])
+
+    def test_a_rules_path_reported_without_options_fails(self) -> None:
+        # [CP2-4-C14] S72.1 "with value null": present but non-null is a FAIL too, not only absent.
+        for key in ("context_file", "suppress_file"):
+            with self.subTest(key=key):
+                outcomes = self._outcomes(self._with(**{key: "docs/rules.md"}))
+                self.assertEqual(Outcome.FAIL, outcomes[rules.S72_ASSERTIONS[0]])
+
+    def test_a_suppressed_section_in_the_text_fails(self) -> None:
+        document = dict(self.DOCUMENT, response=self.DOCUMENT["response"] + "\n## Suppressed\n")
+        self.assertEqual(Outcome.FAIL, self._outcomes(document)[rules.S72_ASSERTIONS[1]])
+
+    def test_a_finding_lost_from_the_main_list_fails(self) -> None:
+        outcomes = self._outcomes(self._with(findings=[KEPT_151]))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S72_ASSERTIONS[1]])
+
+    def test_a_finding_swapped_for_another_fails_even_with_two_findings(self) -> None:
+        # [CP2-1-C24] Membership, not count: F135 lost and another finding gained is still a FAIL.
+        swapped = dict(KEPT_135, line=KEPT_135["line"] + 1)
+        outcomes = self._outcomes(self._with(findings=[swapped, KEPT_151]))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S72_ASSERTIONS[1]])
+
+    def test_an_extra_finding_beside_both_expected_ones_fails(self) -> None:
+        # [CP2-2-C14] "Exactly": both expected locations present plus a third is still a FAIL.
+        extra = {"file": "scripted/other.py", "line": 7, "title": "Unexpected"}
+        outcomes = self._outcomes(self._with(findings=[KEPT_135, KEPT_151, extra]))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S72_ASSERTIONS[1]])
+
+    def test_each_new_key_is_judged_present_and_empty_on_its_own(self) -> None:
+        # [CP2-8-C7] S72.1 clause by clause: every list or map key, absent or non-empty, is a FAIL alone.
+        non_empty = {"suppressed": [SUPPRESSED_135], "suppressions_unused": [UNUSED],
+                     "suppressed_reported_by": {"melchior": 1},
+                     "verdict_may_rest_on_suppressed": [{"mage": "melchior", "verdict": "reject", "entries": [0]}],
+                     "rules_files_in_change": ["rules/a.toml"], "rules_files_uncommitted": ["rules/a.toml"],
+                     "gate_dropped": [{"model": "gate-b", "causes": ["http_5xx"] * 3}]}
+        for key, value in non_empty.items():
+            with self.subTest(key=key, case="non-empty"):
+                outcomes = self._outcomes(self._with(**{key: value}))
+                self.assertEqual(Outcome.FAIL, outcomes[rules.S72_ASSERTIONS[0]])
+            with self.subTest(key=key, case="absent"):
+                document = self._with()
+                del document["code_review"][key]
+                self.assertEqual(Outcome.FAIL, self._outcomes(document)[rules.S72_ASSERTIONS[0]])
+
+    def test_an_absent_rules_path_key_fails_rather_than_reading_as_null(self) -> None:
+        # [CP2-1-C23] 2.G fixes `null`, present: an absent key is a wire change.
+        for key in ("context_file", "suppress_file"):
+            with self.subTest(key=key):
+                document = self._with()
+                del document["code_review"][key]
+                self.assertEqual(Outcome.FAIL, self._outcomes(document)[rules.S72_ASSERTIONS[0]])
+
 class RulesDefinitionTests(unittest.TestCase):
 
     @staticmethod
