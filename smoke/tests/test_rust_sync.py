@@ -1681,6 +1681,29 @@ class ReportKeyTests(unittest.TestCase):
         for key in code_review.CONSENSUS_TEXT_KEYS:
             one_definition(consult, re.escape('"%s": c.%s,' % (key, key)), "src/tools/consult.rs")
 
+    def test_every_summary_key_the_gate_drop_scenarios_read_is_one_the_report_pins(self) -> None:
+        scenario = _source("smoke/scenarios/review_gate_drop.py")
+        _require_one_summary_binding(scenario)
+        read = _summary_keys_read(scenario)
+        self.assertEqual({"gate_causes", "gate_dropped"}, read)
+        self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
+
+
+class GateDropSyncTests(unittest.TestCase):
+    """S59/S60's copies of the gate's drop contract match src/review/gate.rs."""
+
+    def test_the_limit_the_cause_and_the_log_phrase_are_the_products(self) -> None:
+        # Imported here: at module level, the Red's missing module would take every test of this file down.
+        from smoke.scenarios import review_gate_drop as drop  # [RD-P11]
+        gate = without_comments(_source("src/review/gate.rs"))
+        self.assertEqual(drop.SERVER_FAILURE_LIMIT,
+                         int(one_definition(gate, r"pub const SERVER_FAILURE_LIMIT: usize = (\d+);",
+                                            "SERVER_FAILURE_LIMIT").group(1)))
+        self.assertEqual(drop.CAUSE_SERVER_FAILURES,
+                         one_definition(gate, r'pub const CAUSE_SERVER_FAILURES: &str = "([^"]*)";',
+                                        "CAUSE_SERVER_FAILURES").group(1))
+        self.assertIn(drop.DROP_LOG_PHRASE, gate)
+
 
 class GitConfigTests(unittest.TestCase):
     """The harness's git settings are a subset of the product's."""
