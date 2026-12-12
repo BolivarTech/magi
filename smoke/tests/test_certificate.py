@@ -160,6 +160,16 @@ class CertificateRenderingTests(unittest.TestCase):
         self.assertIn("contract coverage:", rendered)
         self.assertIn(OUT_OF_SCOPE_DECLARATION, rendered)
 
+    def test_it_declares_what_v0_28_0_leaves_to_the_suites(self) -> None:
+        """REQ-S02: what smoke cannot observe is named, so a green is not read as covering it."""
+        from smoke.certificate import NOT_SMOKE_COVERED_DECLARATION  # [RD-P12] local: see below
+        rendered = self._certificate().render()
+        self.assertIn(NOT_SMOKE_COVERED_DECLARATION, rendered)
+        # [CP2-3-C16] "C1 (" and not "C1": a bare "C1" is also a prefix of "C10"/"C11".
+        # [CP2-10-C2] "C-S12 (": S61.4 passes vacuously (no gate request in R25), so the certificate names it.
+        for item in ("C1 (", "non_blank", "runs split", "Linux CI", "TUI /code-review", "C-S12 ("):
+            self.assertIn(item, NOT_SMOKE_COVERED_DECLARATION)
+
     def test_it_reports_what_the_run_really_cost(self) -> None:
         self.assertIn("- real cost: 8 backend run(s) in 912s",
                       self._certificate().render())
