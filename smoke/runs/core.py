@@ -1427,6 +1427,9 @@ def scripted_edited_source_files() -> tuple[tuple[str, bytes], ...]:
 _TOOL_REVIEW_ARGV = ("query",) + REVIEW_FLAGS + ("--auto",)
 _TOOL_REVIEW_STDIN = b"Review the scripted directory.\n"
 
+#: The wall clock of an agent-tool run: the whole script answers in local, so it only bounds a hang.
+_TOOL_RUN_TIMEOUT_S = 300
+
 #: The tool's ``context`` argument in R45 (a path that leaves the workspace and does not exist) and in R45b
 #: (the product's own configuration, a file the review never sends).
 _TOOL_OUTSIDE_CONTEXT = "../outside.md"
@@ -1449,7 +1452,7 @@ def _tool_review_definition(run_id: str, arguments: dict, keys: tuple = ()) -> "
         run_id=run_id,
         argv=_TOOL_REVIEW_ARGV,
         stdin=_TOOL_REVIEW_STDIN,
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_TOOL_RUN_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),),
         scripted=dataclasses.replace(_suppression_script(keys),
                                      tool_call=ToolCall("code-review", json.dumps(arguments))))
