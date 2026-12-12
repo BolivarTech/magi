@@ -44,7 +44,7 @@ PRODUCT_DEFAULTS = "product defaults (no --profile)"
 CONTRACT_COVERAGE = (
     "StructuredVerdicts v0.14.3 (6/6 REQ-EA); "
     "Vault v0.9.0, Headless v0.10.0, MagiCore MS1-MS3, "
-    "OperationBudget -- partial"
+    "OperationBudget, CodeReviewRounds v0.28.0 (U1, U2) -- partial"
 )
 
 #: What no invocation of this harness can reach, named so a green cannot be
@@ -53,6 +53,17 @@ CONTRACT_COVERAGE = (
 OUT_OF_SCOPE_DECLARATION = (
     "[OUT_OF_SCOPE] - cross-OS linkage and the published crate "
     "(REQ-S26, REQ-S27)"
+)
+
+#: What the v0.28.0 smoke scenarios cannot observe, named so a green is not
+#: read as covering it (REQ-S02). C1 and the two refactors change no output,
+#: the Linux job is CI itself, the TUI surface needs a TTY, and C-S12 has no
+#: observation when the gate chain is empty (S61.4 passes vacuously).
+NOT_SMOKE_COVERED_DECLARATION = (
+    "[NOT_COVERED] v0.28.0 - C1 (no output change), non_blank and the runs "
+    "split (refactors), Linux CI (the job itself), TUI /code-review (no "
+    "TTY), C-S12 (the gate never sees the context: S61.4 passes vacuously, "
+    "R25 sends no gate request): covered by the suites (REQ-S02)"
 )
 
 #: The file the round counter lives in, inside the environment. It is not in
@@ -223,6 +234,7 @@ class Certificate:
         lines.append("")
         lines.extend(render_finding(one) for one in self.findings)
         lines.append(OUT_OF_SCOPE_DECLARATION)
+        lines.append(NOT_SMOKE_COVERED_DECLARATION)
         return "\n".join(lines) + "\n"
 
     def write(self, path) -> None:
