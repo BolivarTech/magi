@@ -738,6 +738,17 @@ def rewrite_code_review(config_path, chain: tuple[GateModel, ...], keys: tuple[t
     _replace_bytes(config_path, rewritten.encode("utf-8"), "rewrite %s's [code_review]" % config_path)
 
 
+AUTODETECT_EMBEDDING_DIM = 768
+"""Vector size a scripted embedder answers with when ``[embedding].dim`` is 0.
+
+``dim = 0`` makes the product take the size from the first response (``src/memory/embedding.rs``), so
+any positive size works there; 768 is the size the product documents as its default
+(``src/memory/config.rs``, "documented default dim = 768") and the one the default embedder
+``nomic-embed-text-v2-moe`` (``DEFAULT_EMBEDDING_MODEL``) produces, so vectors already stored by a
+real embedder in the copied ``.magi`` database keep matching.
+"""
+
+
 def embedding_dim(config_path) -> int:
     """The ``[embedding].dim`` of the ``magi.toml`` at *config_path*.
 
@@ -745,17 +756,20 @@ def embedding_dim(config_path) -> int:
         config_path: The configuration to read.
 
     Returns:
-        int: The embedder's vector dimension, at least 1.
+        int: The embedder's vector dimension, at least 1. A positive ``dim``
+        is returned as written; ``dim = 0`` (the product's autodetect
+        setting, which ``magi init`` writes) gives
+        :data:`AUTODETECT_EMBEDDING_DIM`.
 
     Raises:
         HarnessError: When the file cannot be read or parsed, or ``dim`` is
-            absent or not a positive integer.
+            absent, negative, a boolean or not an integer.
     """
     table = _parsed_config(config_path).get("embedding")
     dim = table.get("dim") if isinstance(table, dict) else None
-    if isinstance(dim, bool) or not isinstance(dim, int) or dim < 1:
-        raise HarnessError("%s has no positive integer [embedding].dim, only %r" % (config_path, dim))
-    return dim
+    if isinstance(dim, bool) or not isinstance(dim, int) or dim < 0:
+        raise HarnessError("%s has no non-negative integer [embedding].dim, only %r" % (config_path, dim))
+    return dim or AUTODETECT_EMBEDDING_DIM
 
 
 
