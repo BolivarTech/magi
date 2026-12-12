@@ -56,8 +56,8 @@ class DegradedHistoryScenarioTests(unittest.TestCase):
     def test_the_scenario_is_registered_and_counted(self) -> None:
         self.assertEqual(3, len(rc.S58_ASSERTIONS))
         self.assertIn("S58", DEFAULT_REGISTRY.registered_ids())
-        self.assertEqual(63, DECLARED_SCENARIO_COUNT)
-        self.assertEqual(192, DECLARED_ASSERTION_COUNT)
+        self.assertEqual(66, DECLARED_SCENARIO_COUNT)
+        self.assertEqual(205, DECLARED_ASSERTION_COUNT)
 
     def test_a_degraded_review_that_reports_passes(self) -> None:
         self.assertEqual([P, P, P], _judged(_run(_degraded())))

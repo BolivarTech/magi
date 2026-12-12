@@ -1,4 +1,4 @@
-"""Scenarios S61-S63: the context file of a code review (U2, REQ-C01-C04, C11, C12).
+"""Scenarios S61-S68: the context and suppression files of a code review (U2, REQ-C01-C08, C11-C13, C15).
 
 Every run is answered by the scripted backend (``runs.ScriptedBackend``), whose
 record holds every request the review sent, so what reached the trio, the gate
@@ -12,11 +12,22 @@ or nothing at all is read off the bytes that left the process:
   model call, naming ``--context``.
 * S63 (R28, C-S3): a context one byte over :data:`MAX_CONTEXT_FILE_BYTES` is
   refused before any model call, naming the limit.
+* S64 (R29-R32, C-S9): the toml's ``suppress_file`` applies, ``--suppress``
+  replaces it for the run, and a ``--suppress`` outside the workspace or a
+  missing ``context_file`` is refused before any model call, naming it.
+* S65 (R29, C-S5, C-S6, C-S15): the suppressed finding leaves the main list
+  for ``suppressed`` and the text's ``## Suppressed``, never reaches the gate,
+  the entry that matched nothing is reported, and every entry reaches the
+  trio's prompt.
+* S68 (R36-R38, C-S7): an unknown key, an empty reason and an entry with only
+  ``file`` and ``reason`` are each refused before any model call, naming the
+  file.
 
 A refusal is one definition here (:func:`_refused`): the misuse exit **and** no
-model call, so a crash before the first request never reads as one.
+model call, so a crash before the first request never reads as one. A review is
+read once per run (:func:`_reviewed`), whatever the scenario that judges it.
 
-The copy of the product's limit below is pinned against
+The copies of the product's limit and cause are pinned against
 ``src/review/rules.rs`` by ``smoke/tests/test_rust_sync.py``
 (``ReviewRulesSyncTests``), and the summary keys read here by
 ``ReportKeyTests``.
@@ -43,12 +54,32 @@ S63_ASSERTIONS = (
     "a context over MAX_CONTEXT_FILE_BYTES is refused before any model call",
     "the size refusal names the limit",
 )
+S64_ASSERTIONS = (
+    "the suppress_file of the toml applies when no option is given",
+    "--suppress replaces the toml's suppress_file for the run",
+    "a --suppress path outside the workspace is refused before any model call, naming --suppress",
+    "a context_file that does not exist is refused before any model call, naming context_file",
+)
+S65_ASSERTIONS = (
+    "the suppressed finding is listed under code_review.suppressed with its reason, entry and suppress_file",
+    "the suppressed finding is not in the main findings list",
+    "the suppressed finding never reaches the gate",
+    "an entry that suppressed nothing is listed under code_review.suppressions_unused",
+    "the text report lists the suppressed finding with its reason",
+    "the suppression entries reach the batch prompt",
+)
+S68_ASSERTIONS = (
+    "a suppression entry with an unknown key is a load error before any model call",
+    "a suppression entry with an empty reason is a load error before any model call",
+    "an entry with only file and reason is refused as too broad before any model call",
+)
 
 #: Copy of MAX_CONTEXT_FILE_BYTES (B); test_rust_sync.py fails on drift.
 MAX_CONTEXT_FILE_BYTES = 8192
 
-#: The envelope's key for the code review summary.
+#: The envelope's key for the code review summary, and for the text report.
 CODE_REVIEW_KEY = "code_review"
+RESPONSE_KEY = "response"
 
 #: The product's exit codes: a review that completed, and one refused for what the caller asked
 #: (``review_error_exit`` in ``src/main.rs``; ``RulesFile`` is one of them).
@@ -73,6 +104,21 @@ MIN_MASKED_TRIO_REQUESTS = 1
 #: The context file's mark in a request body, and R26's toy key.
 SENTINEL = runs.CONTEXT_SENTINEL.encode("utf-8")
 MASKED_KEY = runs.REVIEW_MASKED_KEY
+
+#: The option and the key a rules-file refusal names (``SUPPRESS_OPTION`` and ``CONTEXT_FILE_KEY``
+#: in ``src/review/rules.rs``): the product's ``RulesFile`` error starts with the one in use.
+SUPPRESS_OPTION = "--suppress"
+CONTEXT_FILE_KEY = "context_file"
+
+#: The heading of the text report's suppressed list (``write_suppressed`` in ``src/review/report.rs``).
+SUPPRESSED_HEADING = "## Suppressed"
+
+#: R29's and R30's two findings, F135 (suppressed by ``RULES_A``) and F151 (by ``RULES_B`` only).
+F135, F151 = runs.SUPPRESSION_FINDINGS
+
+#: The reasons of ``RULES_A``'s two entries, as they reach a prompt or the report.
+APPLIED_REASON = runs.REASON_SENTINEL
+STALE_REASON = runs.STALE_REASON
 
 
 def _finding(texts, index, outcome, run_id, detail=""):
@@ -188,9 +234,10 @@ def _judge(texts, run):
     """Hand *run* to the checks of the scenario *texts* names.
 
     Args:
-        texts: :data:`S61_ASSERTIONS`, :data:`S62_ASSERTIONS` or :data:`S63_ASSERTIONS`.
-        run: R25's or R28's ``RunResult``, or ``{"R26": ..., "R27": ...}`` for S62; ``None``
-            (or a ``None`` entry) when a run produced no capture.
+        texts: One of the module's ``S6n_ASSERTIONS`` tuples.
+        run: R25's or R28's ``RunResult``, or a dict of them by run id for a scenario that
+            declares several runs (S62, S64, S68); ``None`` (or a ``None`` entry) when a run
+            produced no capture.
 
     Returns:
         list: One :class:`Finding` per entry of *texts*, in order.
@@ -199,42 +246,77 @@ def _judge(texts, run):
         HarnessError: When a run carries no scripted record.
     """
     if texts is S61_ASSERTIONS:
-        return _check_s61(run)
+        return _reviewed(texts, range(len(texts)), "R25", run)
     if texts is S62_ASSERTIONS:
         return _check_s62(run)
-    return _check_s63(run)
+    if texts is S63_ASSERTIONS:
+        return _check_s63(run)
+    if texts is S64_ASSERTIONS:
+        return _check_s64(run)
+    if texts is S65_ASSERTIONS:
+        return _reviewed(texts, range(len(texts)), "R29", run)
+    return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD,))
+            for index, run_id in zip(range(len(texts)), ("R36", "R37", "R38"))]
 
 
-def _check_s61(run):
-    """Judge S61 over R25.
+def _reviewed(texts, indexes, run_id, run):
+    """Read the review *run* once and judge the assertions *indexes* of *texts* over it.
+
+    The one place the summary and the text report are read: every scenario that judges a
+    completed review (S61 over R25, S64 over R29 and R30, S65 over R29) goes through here.
 
     Args:
-        run: R25's ``RunResult``, or ``None``.
+        texts: The scenario's assertion texts.
+        indexes: The positions in *texts* this run feeds.
+        run_id: The run (``R25``, ``R29`` or ``R30``); with *texts*, picks the checks.
+        run: Its ``RunResult``, or ``None``.
 
     Returns:
-        list: One :class:`Finding` per entry of :data:`S61_ASSERTIONS`, in order: every one
-        ``CANNOT_TEST`` without a capture, every one ``FAIL`` when the review did not exit 0 or
-        its stdout is not JSON.
+        list: One :class:`Finding` per entry of *indexes*, in order: every one ``CANNOT_TEST``
+        without a capture, every one ``FAIL`` when the review did not exit 0 or its stdout is
+        not JSON.
 
     Raises:
-        HarnessError: When R25 carries no scripted record.
+        HarnessError: When the run carries no scripted record.
     """
-    texts, run_id = S61_ASSERTIONS, "R25"
     if run is None:
-        return _no_capture(texts, range(len(texts)), run_id)
+        return _no_capture(texts, indexes, run_id)
     requests = _requests(run, run_id)
     code = run.output.exit_code
     try:
         document = run.output.json()
     except ProductOutputError as exc:
         return [_finding(texts, index, Outcome.FAIL, run_id,
-                         "exited %d; stdout is not a JSON document: %s" % (code, exc)) for index in range(len(texts))]
+                         "exited %d; stdout is not a JSON document: %s" % (code, exc)) for index in indexes]
     if code != EXIT_OK:
         return [_finding(texts, index, Outcome.FAIL, run_id, "exited %d, expected %d" % (code, EXIT_OK))
-                for index in range(len(texts))]
+                for index in indexes]
     section = document.get(CODE_REVIEW_KEY)
     if not isinstance(section, dict):
         section = {}
+    text = document.get(RESPONSE_KEY)
+    if not isinstance(text, str):
+        text = ""
+    if texts is S61_ASSERTIONS:
+        return _check_s61(section, requests)
+    if texts is S65_ASSERTIONS:
+        return _check_s65(section, text, requests)
+    if run_id == "R29":
+        return [_check_s64_toml(section)]
+    return [_check_s64_option(section)]
+
+
+def _check_s61(section, requests):
+    """Judge S61 over R25's summary and scripted record.
+
+    Args:
+        section: The ``code_review`` summary (``{}`` when absent).
+        requests: R25's scripted record.
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S61_ASSERTIONS`, in order.
+    """
+    texts, run_id = S61_ASSERTIONS, "R25"
     trio = _bodies(requests, TRIO_PATH_SUFFIX)
     without = len([body for body in trio if SENTINEL not in body])
     planned = section.get("batches_planned")
@@ -338,6 +420,173 @@ def _check_s63(run):
     ]
 
 
+def _refusal(texts, index, run_id, run, needles):
+    """Judge one refusal assertion: *run* refused before any model call, its stderr naming *needles*.
+
+    Args:
+        texts: The scenario's assertion texts.
+        index: Position in *texts*.
+        run_id: The run.
+        run: Its ``RunResult``, or ``None``.
+        needles: The texts its stderr must all carry (the option or key, the file, the cause).
+
+    Returns:
+        Finding: ``CANNOT_TEST`` without a capture; ``PASS`` when it was refused (:func:`_refused`)
+        and its stderr carries every needle; ``FAIL`` otherwise, naming each half that broke.
+
+    Raises:
+        HarnessError: When the run carries no scripted record.
+    """
+    if run is None:
+        return _no_capture(texts, (index,), run_id)[0]
+    requests = _requests(run, run_id)
+    missing = [needle for needle in needles if needle.encode("utf-8") not in run.output.stderr]
+    refused = _refused(run, requests)
+    problems = ([] if refused else [_refusal_detail(run, requests)]) + (
+        ["stderr does not name %s" % ", ".join(missing)] if missing else [])
+    return _verdict(texts, index, run_id, refused and not missing, "; ".join(problems))
+
+
+def _entries(value):
+    """The elements of a summary list, ``[]`` when *value* is not a list.
+
+    Args:
+        value: What the summary holds under a list key.
+
+    Returns:
+        list: Its elements, whatever their type.
+    """
+    return value if isinstance(value, list) else []
+
+
+def _field(entry, key):
+    """The value *entry* holds under *key*, ``None`` when *entry* is not a dict.
+
+    Args:
+        entry: One element of a summary list.
+        key: The field.
+
+    Returns:
+        object: The value, or ``None``.
+    """
+    return entry.get(key) if isinstance(entry, dict) else None
+
+
+def _at(entry, finding):
+    """Whether *entry* sits at the file and line of the scripted *finding*.
+
+    Args:
+        entry: One element of ``findings``, ``suppressed`` or the like.
+        finding: :data:`F135` or :data:`F151`.
+
+    Returns:
+        bool: ``True`` when both its ``file`` and its ``line`` are the finding's.
+    """
+    return _field(entry, "file") == finding.get("file") and _field(entry, "line") == finding.get("line")
+
+
+def _check_s64_toml(section):
+    """Judge S64.1 over R29: a suppression attributed to the toml's file applied.
+
+    Args:
+        section: R29's ``code_review`` summary (``{}`` when absent).
+
+    Returns:
+        Finding: S64.1's.
+    """
+    suppressed = _entries(section.get("suppressed"))
+    held = any(_field(entry, "suppress_file") == runs.RULES_A for entry in suppressed)
+    return _verdict(S64_ASSERTIONS, 0, "R29", held,
+                    "code_review.suppressed holds no finding suppressed by %s: %r" % (runs.RULES_A, suppressed))
+
+
+def _check_s64_option(section):
+    """Judge S64.2 over R30: ``--suppress`` replaced the toml's file.
+
+    Every suppressed finding is attributed to ``RULES_B``, there is at least one and one is F151;
+    F135 (``RULES_A``'s, unapplied) stays in ``findings`` and F151 is not there.
+
+    Args:
+        section: R30's ``code_review`` summary (``{}`` when absent).
+
+    Returns:
+        Finding: S64.2's.
+    """
+    suppressed = _entries(section.get("suppressed"))
+    findings = _entries(section.get("findings"))
+    only_b = bool(suppressed) and all(_field(entry, "suppress_file") == runs.RULES_B for entry in suppressed)
+    held = (only_b and any(_at(entry, F151) for entry in suppressed)
+            and any(_at(entry, F135) for entry in findings) and not any(_at(entry, F151) for entry in findings))
+    return _verdict(S64_ASSERTIONS, 1, "R30", held,
+                    "expected only %s's suppression of F151 and F135 kept; suppressed is %r, findings %r"
+                    % (runs.RULES_B, suppressed, findings))
+
+
+def _check_s64(pair):
+    """Judge S64 over R29-R32.
+
+    Args:
+        pair: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ...}``, a ``None`` entry for a run
+            without a capture.
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S64_ASSERTIONS`, in order.
+
+    Raises:
+        HarnessError: When a run carries no scripted record.
+    """
+    texts = S64_ASSERTIONS
+    return (_reviewed(texts, (0,), "R29", pair.get("R29")) + _reviewed(texts, (1,), "R30", pair.get("R30"))
+            + [_refusal(texts, 2, "R31", pair.get("R31"), (SUPPRESS_OPTION, runs.RULES_OUTSIDE_CAUSE)),
+               _refusal(texts, 3, "R32", pair.get("R32"), (CONTEXT_FILE_KEY,))])
+
+
+def _check_s65(section, text, requests):
+    """Judge S65 over R29's summary, text report and scripted record.
+
+    Args:
+        section: The ``code_review`` summary (``{}`` when absent).
+        text: The text report (``""`` when absent).
+        requests: R29's scripted record.
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S65_ASSERTIONS`, in order.
+    """
+    texts, run_id = S65_ASSERTIONS, "R29"
+    suppressed = _entries(section.get("suppressed"))
+    unused = _entries(section.get("suppressions_unused"))
+    listed = any(_at(entry, F135) and _field(entry, "reason") == APPLIED_REASON
+                 and isinstance(_field(entry, "entry"), int) and not isinstance(_field(entry, "entry"), bool)
+                 and _field(entry, "suppress_file") == runs.RULES_A for entry in suppressed)
+    kept = [entry for entry in _entries(section.get("findings")) if _at(entry, F135)]
+    gate = _bodies(requests, GATE_PATH_SUFFIX)
+    leaked = len([body for body in gate if F135.get("title").encode("utf-8") in body])
+    judged = len([body for body in gate if F151.get("title").encode("utf-8") in body])
+    reviewing = [body for body in _bodies(requests, TRIO_PATH_SUFFIX) if F135.get("file").encode("utf-8") in body]
+    without = len([body for body in reviewing
+                   if APPLIED_REASON.encode("utf-8") not in body or STALE_REASON.encode("utf-8") not in body])
+    return [
+        _verdict(texts, 0, run_id, listed,
+                 "code_review.suppressed holds no entry for %s:%s with reason %r, an entry number and "
+                 "suppress_file %s: %r" % (F135.get("file"), F135.get("line"), APPLIED_REASON, runs.RULES_A,
+                                           suppressed)),
+        _verdict(texts, 1, run_id, not kept, "the suppressed finding is still in findings: %r" % kept),
+        _verdict(texts, 2, run_id, leaked == 0 and judged > 0,
+                 "%d of %d gate requests carry the suppressed finding's title, %d the kept one's (at least 1 "
+                 "expected)" % (leaked, len(gate), judged)),
+        _verdict(texts, 3, run_id,
+                 any(_field(entry, "file") == runs.UNUSED_SUPPRESSION_FILE
+                     and _field(entry, "suppress_file") == runs.RULES_A for entry in unused),
+                 "code_review.suppressions_unused holds no entry for %s of %s: %r"
+                 % (runs.UNUSED_SUPPRESSION_FILE, runs.RULES_A, unused)),
+        _verdict(texts, 4, run_id, SUPPRESSED_HEADING in text and APPLIED_REASON in text,
+                 "the text report lacks %s or the reason %r" % (SUPPRESSED_HEADING, APPLIED_REASON)),
+        _verdict(texts, 5, run_id, len(reviewing) > 0 and without == 0,
+                 "%d trio requests review %s (at least 1 expected), %d of them without both entries' reasons"
+                 % (len(reviewing), F135.get("file"), without)),
+    ]
+
+
 @scenario("S61", assertions=S61_ASSERTIONS, run="R25")
 def the_context_file_reaches_every_batch(run):
     """Check that the context file reaches every trio request of a multi-batch review and no gate request.
@@ -375,3 +624,42 @@ def an_oversized_context_is_refused(run):
         Finding: One per entry of :data:`S63_ASSERTIONS`, in that order.
     """
     yield from _judge(S63_ASSERTIONS, run)
+
+
+@scenario("S64", assertions=S64_ASSERTIONS, run=("R29", "R30", "R31", "R32"))
+def the_suppression_file_follows_cli_over_toml(run):
+    """Check the suppression file's precedence and the refusal of an outside or missing rules path.
+
+    Args:
+        run: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ...}``, each a ``RunResult`` or ``None``.
+
+    Yields:
+        Finding: One per entry of :data:`S64_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S64_ASSERTIONS, run)
+
+
+@scenario("S65", assertions=S65_ASSERTIONS, run="R29")
+def a_suppressed_finding_is_reported_apart_and_skips_the_gate(run):
+    """Check that a covered finding is listed apart, skips the gate, and every entry reaches the trio.
+
+    Args:
+        run: R29's ``RunResult``, or ``None`` when the run produced no capture.
+
+    Yields:
+        Finding: One per entry of :data:`S65_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S65_ASSERTIONS, run)
+
+
+@scenario("S68", assertions=S68_ASSERTIONS, run=("R36", "R37", "R38"))
+def an_invalid_suppression_entry_is_a_load_error(run):
+    """Check that an unknown key, an empty reason and a too broad entry are refused before any model call.
+
+    Args:
+        run: ``{"R36": ..., "R37": ..., "R38": ...}``, each a ``RunResult`` or ``None``.
+
+    Yields:
+        Finding: One per entry of :data:`S68_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S68_ASSERTIONS, run)

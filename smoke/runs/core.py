@@ -1344,6 +1344,79 @@ _APPROVING_MAGES = tuple((seat, MageReply("approve")) for seat in SEATS)
 _CONTEXT_RUN_TIMEOUT_S = 600
 _CONTEXT_REFUSED_TIMEOUT_S = 60
 
+#: The suppression files of R29-R38 (S64, S65, S68), workspace-relative: R29 declares
+#: :data:`RULES_A` in the toml, R30 overrides it with ``--suppress`` :data:`RULES_B`, and R36-R38
+#: pass ``--suppress`` :data:`RULES_BAD`, one invalid entry each.
+RULES_A, RULES_B, RULES_BAD = "rules/a.toml", "rules/b.toml", "rules/bad.toml"
+
+#: The reason of :data:`RULES_A`'s applied entry: a word no fixed product text holds, so its
+#: presence in a request or the report is the entry's.
+REASON_SENTINEL = "ratified-on-round-12"
+
+#: Copy of CAUSE_OUTSIDE (src/review/rules.rs, C2); test_rust_sync.py fails on drift.
+RULES_OUTSIDE_CAUSE = "is outside the workspace"
+
+#: The file and the reason of :data:`RULES_A`'s second entry, which matches no finding (REQ-C07).
+UNUSED_SUPPRESSION_FILE = "%s/nothing.py" % SCRIPTED_DIR
+STALE_REASON = "stale entry"
+
+#: R31's ``--suppress``: a path that leaves the workspace and does not exist, so only the
+#: containment check can name it outside (``PathGuard::validate`` resolves a missing tail).
+_RULES_OUTSIDE_PATH = "../outside.toml"
+
+#: R32's ``context_file`` in the toml: a workspace path no run writes.
+_MISSING_CONTEXT_PATH = "docs/missing.md"
+
+#: The two findings every seat of a suppression run reports, F135 then F151: F135 is covered by
+#: :data:`RULES_A`'s first entry, F151 by :data:`RULES_B` only. S64 and S65 read their file, line
+#: and title from here.
+SUPPRESSION_FINDINGS = (
+    scripted_finding("%s/config.py" % SCRIPTED_DIR, 135, "Config change breaks deployments"),
+    scripted_finding("%s/app.py" % SCRIPTED_DIR, 151, "Root logger propagation", "error-handling"),
+)
+
+#: :data:`RULES_A`: suppresses F135, plus an entry that matches nothing (REQ-C07).
+_RULES_A_BODY = (b'[[suppress]]\nfile = "scripted/config.py"\nlines = [130, 140]\ntitle = "Config change*"\n'
+                 b'reason = "' + REASON_SENTINEL.encode("ascii") + b'"\n'
+                 b'[[suppress]]\nfile = "' + UNUSED_SUPPRESSION_FILE.encode("ascii") + b'"\ncategory = "style"\n'
+                 b'reason = "' + STALE_REASON.encode("ascii") + b'"\n')
+
+#: :data:`RULES_B`: suppresses F151 only.
+_RULES_B_BODY = (b'[[suppress]]\nfile = "scripted/app.py"\nline = 151\ncategory = "error-handling"\n'
+                 b'reason = "b-only"\n')
+
+#: The invalid suppression files of R36-R38 (C-S7): an unknown key, an empty reason, and an
+#: entry with only ``file`` and ``reason`` (too broad). Each is valid TOML; the product refuses it.
+_RULES_BAD_KEY_BODY = (b'[[suppress]]\nfile = "scripted/config.py"\nline = 135\nreason = "bad key"\n'
+                       b'colour = "red"\n')
+_RULES_EMPTY_REASON_BODY = b'[[suppress]]\nfile = "scripted/config.py"\nline = 135\nreason = ""\n'
+_RULES_TOO_BROAD_BODY = b'[[suppress]]\nfile = "scripted/config.py"\nreason = "too broad"\n'
+
+
+def _suppress_argv(path: str) -> tuple:
+    """The review of :data:`SCRIPTED_DIR` with ``--suppress`` *path*.
+
+    Args:
+        path: The suppression file's workspace-relative path.
+
+    Returns:
+        tuple: The argv.
+    """
+    return ("code-review",) + REVIEW_FLAGS + ("--suppress", path, SCRIPTED_DIR)
+
+
+def _suppression_script(keys: tuple = ()) -> Script:
+    """The script of a suppression run: every seat reports both findings, the gate keeps.
+
+    Args:
+        keys: ``(key, value)`` pairs set in ``[code_review]``.
+
+    Returns:
+        Script: The script.
+    """
+    return Script(mages=tuple((seat, MageReply("approve", SUPPRESSION_FINDINGS)) for seat in SEATS),
+                  gate_chain=(GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP),), toml_keys=keys)
+
 
 def _envelope(prompt: str, system: str) -> bytes:
     """Serialise a ``{prompt, system}`` request envelope.
@@ -1641,6 +1714,58 @@ DEFINITIONS: dict[str, RunDefinition] = {
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_oversized_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
+    # R29-R32 feed S64 (C-S9): the toml's suppress_file applies (R29, also S65: C-S5, C-S6,
+    # C-S15), --suppress replaces it (R30), a --suppress outside the workspace (R31) and a missing
+    # context_file (R32) are refused. R36-R38 feed S68 (C-S7): three invalid entries refused.
+    "R29": RunDefinition(
+        run_id="R29",
+        argv=SCRIPTED_REVIEW_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),),
+        scripted=_suppression_script((("suppress_file", RULES_A),))),
+    "R30": RunDefinition(
+        run_id="R30",
+        argv=_suppress_argv(RULES_B),
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_A, _RULES_A_BODY), (RULES_B, _RULES_B_BODY)),
+        scripted=_suppression_script((("suppress_file", RULES_A),))),
+    "R31": RunDefinition(
+        run_id="R31",
+        argv=_suppress_argv(_RULES_OUTSIDE_PATH),
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        files=scripted_source_files(),
+        scripted=_suppression_script()),
+    "R32": RunDefinition(
+        run_id="R32",
+        argv=SCRIPTED_REVIEW_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        files=scripted_source_files(),
+        scripted=_suppression_script((("context_file", _MISSING_CONTEXT_PATH),))),
+    "R36": RunDefinition(
+        run_id="R36",
+        argv=_suppress_argv(RULES_BAD),
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_BAD, _RULES_BAD_KEY_BODY),),
+        scripted=_suppression_script()),
+    "R37": RunDefinition(
+        run_id="R37",
+        argv=_suppress_argv(RULES_BAD),
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_BAD, _RULES_EMPTY_REASON_BODY),),
+        scripted=_suppression_script()),
+    "R38": RunDefinition(
+        run_id="R38",
+        argv=_suppress_argv(RULES_BAD),
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_BAD, _RULES_TOO_BROAD_BODY),),
+        scripted=_suppression_script()),
 }
 
 
