@@ -164,9 +164,14 @@ class RewriteCodeReviewTests(unittest.TestCase):
 
     def test_the_embedding_dimension_is_read_and_validated(self) -> None:
         self.assertEqual(4, runs.embedding_dim(self._config()))
-        for text in ('[embedding]\nmodel = "m"\n', '[embedding]\ndim = 0\n', '[embedding]\ndim = "4"\n'):
+        for text in ('[embedding]\nmodel = "m"\n', '[embedding]\ndim = -1\n', '[embedding]\ndim = "4"\n',
+                     '[embedding]\ndim = true\n', '[embedding]\ndim = 1.5\n'):
             with self.subTest(text=text), self.assertRaises(HarnessError):
                 runs.embedding_dim(self._config(text))
+
+    def test_an_autodetect_dimension_of_zero_answers_with_the_default_embedders_size(self) -> None:
+        # `dim = 0` is a valid product setting (autodetect), and `magi init` writes it.
+        self.assertEqual(768, runs.embedding_dim(self._config('[embedding]\ndim = 0\n')))
 
 
 class ScriptedExecutionTests(unittest.TestCase):
