@@ -5267,6 +5267,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_untracked_rules_file_is_declared_uncommitted_by_a_branch_review_through_real_git() {
+        // C-S18 / REQ-C17 through the production git runner (E9a real measurement): the pipeline
+        // tests script git's answer, so they never saw what `ScrubbedGit` really returns for the
+        // status query. A branch review with an untracked, non-ignored suppressions file at the
+        // workspace root must name it under `rules_files_uncommitted`.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = dunce::canonicalize(tmp.path()).expect("canonical");
+        std::fs::create_dir_all(ws.join("src")).expect("src");
+        git_in(&ws, &["init", "-q"]);
+        std::fs::write(ws.join("src").join("a.rs"), "fn a() {}\n").expect("a.rs");
+        git_in(&ws, &["add", "."]);
+        git_in(&ws, &["commit", "-q", "-m", "one"]);
+        git_in(&ws, &["branch", "base"]);
+        std::fs::write(ws.join("src").join("a.rs"), "fn a() {\n    let x = 1;\n}\n").expect("a.rs");
+        git_in(&ws, &["commit", "-q", "-am", "two"]);
+        std::fs::write(ws.join("suppress.toml"), RULES_SUPPRESSIONS).expect("suppress.toml");
+        let section: magi_rs::review::config::CodeReviewSection = toml::from_str(
+            "model = \"g\"\nmin_confidence = 0.5\nsuppress_file = \"suppress.toml\"\n",
+        )
+        .expect("section");
+        let guard = rules_guard(&ws);
+        let nothing_ignored = |_: &str| -> Result<bool, ReviewError> { Ok(false) };
+        let options = magi_rs::review::rules::resolve_review_options(
+            None,
+            None,
+            &section,
+            &ws,
+            &guard,
+            &nothing_ignored,
+        )
+        .expect("resolves");
+        let runner = production_runner_with(
+            &ws,
+            Arc::new(RecordingConsult::default()),
+            vec![("m".into(), None)],
+        );
+        let input = ReviewInput::Branches {
+            base: "base".into(),
+            head: "HEAD".into(),
+        };
+        let plan = runner.plan(&input, options).expect("plans");
+        let rendered = runner
+            .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
+            .await
+            .expect("the review runs");
+        assert_eq!(
+            rendered.json["suppress_file"], "suppress.toml",
+            "{}",
+            rendered.json
+        );
+        assert_eq!(
+            rendered.json["rules_files_uncommitted"],
+            serde_json::json!(["suppress.toml"]),
+            "{}",
+            rendered.json
+        );
+    }
+
+    #[tokio::test]
     async fn the_rules_check_runs_even_when_the_plan_carries_no_content_digest() {
         // [CP2-2-C4] PM-P-2: the rules re-check is not gated by the content digest. With `digest`
         // gone, `run_review` has no content check either, so only the rules check can stop the trio.
