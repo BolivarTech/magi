@@ -33,7 +33,7 @@ Most AI coding agents are SaaS-bound and tied to a single vendor. Magi is built 
 | **Provider** | Anthropic **Messages API** with SSE streaming + `tool_use` assembly and 429 retry; `StaticProvider` fallback when no key is configured |
 | **Sandboxed tools** | `ls`, `view`, `edit`, `grep`, `bash` (strict allowlist), `project_knowledge` (persistent facts), `consult` (MAGI multi-perspective consensus) |
 | **MAGI consult** | The agent can escalate hard, trade-off-heavy decisions to a 3-perspective consensus (Melchior / Balthasar / Caspar) via the `magi-core` crate. It is invoked autonomously through the tool loop (each call passes the approval gate) or forced with `/consult` |
-| **Code review** | `magi-rs code-review`, `/code-review` and the `code-review` tool review a file, a directory, a commit, a range, a branch or the uncommitted changes with the MAGI trio, batch by batch, check every finding against the reviewed code, filter false positives with a decision model and print one report. A diff review keeps each changed unit together with the tests that exercise it. It also reads the conventional test paths of the changed files and sends the tests it finds there to the trio as context, from the same side as the review: the revision for a commit, range or branch, the working tree for `--uncommitted`, a file or a directory. See [Code review](#code-review-magi-rs-code-review) |
+| **Code review** | `magi-rs code-review`, `/code-review` and the `code-review` tool review a file, a directory, a commit, a range, a branch or the uncommitted changes with the MAGI trio, batch by batch, check every finding against the reviewed code, filter false positives with a decision model and print one report. A diff review keeps each changed unit together with the tests that exercise it. It also reads the conventional test paths of the changed files and sends the tests it finds there to the trio as context, from the same side as the review: the revision for a commit, range or branch, the working tree for `--uncommitted`, a file or a directory. A review can carry what earlier rounds settled: a context file for the trio and a suppression file that moves settled findings to a separate list. See [Code review](#code-review-magi-rs-code-review) |
 | **Tiered memory (RAG)** | Embedding-indexed vector store (any openai-compat endpoint, default Ollama + `nomic-embed-text-v2-moe`), composite reranker (similarity + recency + salience), decay/eviction, always-injected preference profile, hard token-budget assembler. Context stays bounded regardless of history depth |
 | **Encrypted memory** | SQLite (WAL) with **one cached key derivation per session** (Argon2id + per-DB salt), AES-256-GCM-SIV, Reed-Solomon FEC; text **and** embedding vectors encrypted at rest |
 | **OAuth login** | PKCE flow against the Anthropic Console (`/login` in the TUI); the minted key is stored in the vault |
@@ -119,7 +119,16 @@ See [docs/decide.md](https://github.com/BolivarTech/magi/blob/main/docs/decide.m
 
 ### Code review: `magi-rs code-review`
 
-See [docs/code-review.md](https://github.com/BolivarTech/magi/blob/main/docs/code-review.md).
+When you review the same work round after round, two optional files carry what earlier rounds settled:
+
+- A **context file** (`--context <file>`): free Markdown with the decisions you ratified and the false positives you dismissed. It goes to the trio with every batch.
+- A **suppression file** (`--suppress <file>`): TOML, one `[[suppress]]` entry per finding. A matching finding leaves the main list and is listed under `## Suppressed` with its reason. It is never deleted.
+
+Both options work on `magi-rs code-review` and on `/code-review` in the TUI. To set them for the whole project, use `context_file` and `suppress_file` in `[code_review]` of `.magi/magi.toml`; an option on the command line replaces the key for that run (CLI > toml). The `code-review` agent tool takes a `context` path only, and its suppressions come only from the toml.
+
+The false-positive gate also stops asking a model after 3 consecutive server failures within one review. The report names the model under `gate_dropped`, and the next review tries it again.
+
+See [docs/code-review.md](https://github.com/BolivarTech/magi/blob/main/docs/code-review.md) for the file formats, the limits and the full report.
 
 ---
 

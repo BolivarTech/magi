@@ -27,15 +27,12 @@ changes and the **patch** position signals backward-compatible fixes.
 - **The context and the suppressions count against every batch.** Both are part of each batch's prompt, so a review that carries them can need more batches. When they leave no room for a file a batch must hold alone, the review fails before anything is sent.
 - **The rules files are read from the working tree** in every kind of review, a commit or a range included, so you can edit them between rounds without committing. An approved review is bound to their content: if either file changes between the approval and the run, the run is refused before anything is sent, as it already is when the reviewed content changes.
 - **A rules file path is checked like any other path.** It must name a readable regular file inside the workspace. A path the review never sends (under `.git/` or `.magi/`, or the memory database) and a path `.gitignore` excludes are refused too, with an error that names the key or option, before the file is read.
+- **CI now runs on Linux as well.** A blocking `ubuntu-latest` job runs clippy, `cargo nextest run` and the smoke harness self-tests, and the release workflow requires it before building or publishing.
+- **The review's file cache no longer copies a file on every hit.** On the workload of the earlier allocation audit (a review of `v0.25.0..v0.26.0` with `--no-memory`), total allocation fell by 99.8 MB, with output byte-identical.
 
 ### Fixed
 
 - **The test suite and clippy are clean on Linux.** Two `tools::bash` sandbox tests used Windows paths, and a Windows-only test fixture raised a `dead_code` warning on Unix.
-
-### Internal
-
-- **CI now runs on Linux as well.** A blocking `ubuntu-latest` job runs clippy, `cargo nextest run` and the smoke harness self-tests, and the release workflow requires it before building or publishing.
-- **The review's file cache no longer copies a file on every hit.** On the workload of the earlier allocation audit (a review of `v0.25.0..v0.26.0` with `--no-memory`), total allocation fell by 99.8 MB, with output byte-identical.
 
 ## [0.27.2] - 2026-12-08
 
