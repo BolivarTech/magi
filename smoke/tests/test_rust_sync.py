@@ -1698,6 +1698,13 @@ class ReportKeyTests(unittest.TestCase):
                           "rules_files_in_change", "rules_files_uncommitted"}, read)
         self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
 
+    def test_every_summary_key_the_agent_tool_scenario_reads_is_one_the_report_pins(self) -> None:
+        scenario = _source("smoke/scenarios/review_rules_tool.py")
+        _require_one_summary_binding(scenario)
+        read = _summary_keys_read(scenario)
+        self.assertEqual({"suppressed"}, read)
+        self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
+
 
 class GateDropSyncTests(unittest.TestCase):
     """S59/S60's copies of the gate's drop contract match src/review/gate.rs."""
@@ -1732,6 +1739,14 @@ class ReviewRulesSyncTests(unittest.TestCase):
         # `pub` while C2's Red names it, private from its Green [RD-12]: either form is the product's.
         one_definition(source, r'(?:pub )?const CAUSE_OUTSIDE: &str = "' + re.escape(runs.RULES_OUTSIDE_CAUSE) + '";',
                        "CAUSE_OUTSIDE")
+
+    def test_the_never_sent_cause_is_the_products(self) -> None:
+        from smoke import runs
+        source = without_comments(_source("src/review/rules.rs"))
+        # `pub` while C2's Red names it, private from its Green [RD-12]: either form is the product's.
+        one_definition(source,
+                       r'(?:pub )?const CAUSE_NEVER_SENT: &str = "' + re.escape(runs.RULES_NEVER_SENT_CAUSE) + '";',
+                       "CAUSE_NEVER_SENT")
 
     def test_the_reported_despite_line_is_the_products(self) -> None:
         # Imported here: at module level, the Red's missing module would take every test of this file down.
