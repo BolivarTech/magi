@@ -6,6 +6,7 @@ import tempfile
 import tomllib
 import types
 import unittest
+import urllib.request
 from unittest import mock
 
 from smoke import runs
@@ -43,6 +44,25 @@ class ScriptedDefinitionTests(unittest.TestCase):
                           {"argv": ("code-review",)}):
             with self.subTest(overrides=overrides), self.assertRaises(HarnessError):
                 _definition(**overrides)
+
+    def test_each_refusal_names_its_combination(self) -> None:
+        # [D8 review I1] An Invocation setup step runs before the scripted backend is up, so it would
+        # reach the environment's real backend; a Commit step stays allowed.
+        cases = (({"records_requests": True}, "records_requests"),
+                 ({"forbids_model_calls": True}, "forbids_model_calls"),
+                 ({"unreachable_embedder": True}, "unreachable_embedder"),
+                 ({"needs_trio": True}, "trio"),
+                 ({"argv": ("code-review",)}, runs.REVIEW_WORKSPACE_TOKEN),
+                 ({"setup": (runs.Invocation(argv=("code-review",), timeout_s=1),)}, "Invocation"))
+        for overrides, named in cases:
+            with self.subTest(overrides=overrides), self.assertRaises(HarnessError) as caught:
+                _definition(**overrides)
+            self.assertIn("scripted", str(caught.exception))
+            self.assertIn(named, str(caught.exception))
+
+    def test_a_commit_setup_step_is_accepted(self) -> None:
+        commit = runs.Commit(files=(("a.txt", b"a"),), message="seed")
+        self.assertEqual((commit,), _definition(setup=(commit,)).setup)
 
 
 class RewriteCodeReviewTests(unittest.TestCase):
@@ -128,6 +148,16 @@ class RewriteCodeReviewTests(unittest.TestCase):
         self.assertNotIn("min_confidence", section)
         self.assertEqual([], section.get("fallback", []))
 
+    def test_a_non_numeric_threshold_is_a_harness_error_and_leaves_the_file(self) -> None:
+        # [D8 review m3] The script's threshold is refused by name, never a bare ValueError.
+        for chain in ((runs.GateModel("gate-a", runs.SCRIPTED_GATE_LEAN, "high"),),
+                      (runs.GateModel("gate-a", runs.SCRIPTED_GATE_LEAN),
+                       runs.GateModel("gate-b", runs.SCRIPTED_GATE_FAIL, "low"))):
+            path = self._config()
+            with self.subTest(chain=chain), self.assertRaises(HarnessError):
+                runs.rewrite_code_review(path, chain, ())
+            self.assertEqual(CONFIG, path.read_text(encoding="utf-8"))
+
     def test_the_embedding_dimension_is_read_and_validated(self) -> None:
         self.assertEqual(4, runs.embedding_dim(self._config()))
         for text in ('[embedding]\nmodel = "m"\n', '[embedding]\ndim = 0\n', '[embedding]\ndim = "4"\n'):
@@ -164,3 +194,49 @@ class ScriptedExecutionTests(unittest.TestCase):
         self.assertEqual("gate-a", seen["config"]["code_review"]["model"])
         self.assertEqual("", seen["env"].get("MAGI_PROVIDER"))
         self.assertEqual((), result.scripted_requests)
+
+
+class _ProductCrashed(Exception):
+    """What the stand-in product raises to leave the scripted block abnormally."""
+
+
+class ScriptedExecutionFailureTests(unittest.TestCase):
+    """What a scripted run leaves behind when it ends abnormally, or cannot be staged."""
+
+    def _execute(self, invoke, config: str = CONFIG):
+        """Execute the scripted definition with *invoke* as the product, in a temporary environment.
+
+        Returns:
+            tuple: The result or the exception that escaped, and the workspace ``magi.toml`` bytes after.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            magi = root / ".magi"
+            magi.mkdir()
+            (magi / "magi.toml").write_bytes(config.encode("utf-8"))
+            binary = mock.Mock()
+            binary.invoke.side_effect = invoke
+            env = types.SimpleNamespace(root=root, magi_dir=magi, scratch_dir=root / "scratch")
+            executor = runs.RunExecutor(binary=binary, env=env,
+                                        config=types.SimpleNamespace(passphrase="toy"))
+            try:
+                outcome = executor.execute(_definition())
+            except (HarnessError, _ProductCrashed) as exc:
+                outcome = exc
+            after = (root / "scratch" / runs.REVIEW_WORKSPACE_DIR / ".magi" / "magi.toml").read_bytes()
+        return outcome, after
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_an_escaping_failure_carries_the_requests_the_backend_saw(self) -> None:
+        # [D8 review m4] Like _counted_endpoints: the exit-3 report keeps what was asked.
+        def invoke(argv, stdin, env, timeout, cwd):
+            request = urllib.request.Request(env["OPENAI_BASE_URL"] + "/embeddings",
+                                             data=b'{"model": "nomic", "input": ["x"]}', method="POST")
+            support.loopback_open(request).close()
+            raise _ProductCrashed("the stand-in product crashed")
+
+        outcome, _ = self._execute(invoke)
+        self.assertIsInstance(outcome, _ProductCrashed)
+        self.assertTrue(any("/v1/embeddings" in note for note in getattr(outcome, "__notes__", ())),
+                        getattr(outcome, "__notes__", ()))
+
