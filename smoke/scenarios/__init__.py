@@ -37,3 +37,4 @@ from smoke.scenarios import review_context  # noqa: F401
 from smoke.scenarios import review_masking  # noqa: F401
 from smoke.scenarios import review_gate_drop  # noqa: F401
 from smoke.scenarios import review_rules  # noqa: F401
+from smoke.scenarios import review_rules_tool  # noqa: F401

@@ -43,7 +43,8 @@ from smoke.runs.config_surgery import (_restore, _staging_problems, changes_besi
                                        embedding_dim, endpoints_off_the_counter, point_config_at,
                                        relay_staging_problems, relay_upstream, rewrite_code_review)
 from smoke.runs.scripted import (GateModel, MageReply, SCRIPTED_GATE_FAIL, SCRIPTED_GATE_KEEP, SCRIPTED_GATE_LEAN,
-                                 SCRIPTED_WINDOW_TOKENS, SEATS, Script, ScriptedBackend, ScriptedRequest)
+                                 SCRIPTED_WINDOW_TOKENS, SEATS, Script, ScriptedBackend, ScriptedRequest,
+                                 ToolCall)
 
 
 #: How the passphrase reaches the product. Never ``-p``: that is a global flag,
@@ -1360,6 +1361,9 @@ REASON_SENTINEL = "ratified-on-round-12"
 #: Copy of CAUSE_OUTSIDE (src/review/rules.rs, C2); test_rust_sync.py fails on drift.
 RULES_OUTSIDE_CAUSE = "is outside the workspace"
 
+#: Copy of CAUSE_NEVER_SENT (src/review/rules.rs, C2); test_rust_sync.py fails on drift.
+RULES_NEVER_SENT_CAUSE = "is a path the review never sends"
+
 #: The file and the reason of :data:`RULES_A`'s second entry, which matches no finding (REQ-C07).
 UNUSED_SUPPRESSION_FILE = "%s/nothing.py" % SCRIPTED_DIR
 STALE_REASON = "stale entry"
@@ -1417,6 +1421,39 @@ def scripted_edited_source_files() -> tuple[tuple[str, bytes], ...]:
             lines[number - 1] = "value_%03d = %d\n" % (number, number * 10)
         edited.append((path, "".join(lines).encode("ascii")))
     return tuple(edited)
+
+#: The agent-tool runs R44-R46 and R45b (S71): ``query`` with the scripted principal asking for the
+#: ``code-review`` tool. ``--auto`` is required because the default tier denies the tool.
+_TOOL_REVIEW_ARGV = ("query",) + REVIEW_FLAGS + ("--auto",)
+_TOOL_REVIEW_STDIN = b"Review the scripted directory.\n"
+
+#: The tool's ``context`` argument in R45 (a path that leaves the workspace and does not exist) and in R45b
+#: (the product's own configuration, a file the review never sends).
+_TOOL_OUTSIDE_CONTEXT = "../outside.md"
+_TOOL_NEVER_SENT_CONTEXT = ".magi/magi.toml"
+
+
+def _tool_review_definition(run_id: str, arguments: dict, keys: tuple = ()) -> "RunDefinition":
+    """The definition of an agent-tool run: the scripted principal calls ``code-review`` with *arguments*.
+
+    Args:
+        run_id: ``R44``, ``R45``, ``R46`` or ``R45b``.
+        arguments: The tool's arguments, serialized as JSON for the call.
+        keys: ``(key, value)`` pairs set in ``[code_review]``.
+
+    Returns:
+        RunDefinition: A run of the scripted review workspace with :data:`RULES_A` on disk and the
+        suppression script of the subcommand runs, so what the tool does is told by the arguments alone.
+    """
+    return RunDefinition(
+        run_id=run_id,
+        argv=_TOOL_REVIEW_ARGV,
+        stdin=_TOOL_REVIEW_STDIN,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),),
+        scripted=dataclasses.replace(_suppression_script(keys),
+                                     tool_call=ToolCall("code-review", json.dumps(arguments))))
+
 
 #: The invalid suppression files of R36-R38 (C-S7): an unknown key, an empty reason, and an
 #: entry with only ``file`` and ``reason`` (too broad). Each is valid TOML; the product refuses it.
@@ -1860,6 +1897,13 @@ DEFINITIONS: dict[str, RunDefinition] = {
         files=((RULES_A, _RULES_A_BODY),),
         setup=(Commit(scripted_source_files()), Commit(scripted_edited_source_files())),
         scripted=_suppression_script((("suppress_file", RULES_A),))),
+    # R44-R46 and R45b feed S71 (C-S10, C-S20): the scripted principal calls the agent's code-review tool.
+    # R44 passes a suppress field, R45 a context outside the workspace, R45b a context the review never
+    # sends; R46 passes only the path, with suppress_file in the toml. R33 and R43 stay unassigned.
+    "R44": _tool_review_definition("R44", {"path": SCRIPTED_DIR, "suppress": RULES_A}),
+    "R45": _tool_review_definition("R45", {"path": SCRIPTED_DIR, "context": _TOOL_OUTSIDE_CONTEXT}),
+    "R46": _tool_review_definition("R46", {"path": SCRIPTED_DIR}, (("suppress_file", RULES_A),)),
+    "R45b": _tool_review_definition("R45b", {"path": SCRIPTED_DIR, "context": _TOOL_NEVER_SENT_CONTEXT}),
 }
 
 

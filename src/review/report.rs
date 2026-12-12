@@ -1409,6 +1409,7 @@ mod tests {
             "gate_dropped",
             // The review rules' file in use (REQ-C19), read by the smoke harness's S61.
             "context_file",
+            "suppress_file",
             // The suppressed findings and the unused entries (REQ-C06, C07), read by S64/S65.
             "suppressed",
             "suppressions_unused",
