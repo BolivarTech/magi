@@ -196,10 +196,39 @@ jobs:
       # test_runner` (src/logging/mod.rs) fails loudly if this line is ever changed.
       - run: cargo nextest run --locked
 
+  # The Linux half of the suite (REQ-L03), mirroring ci.yml's `linux` job. It
+  # shares `ci`'s gate and condition, and build / build-macos / publish list it
+  # in `needs`, so a red on Linux blocks every artifact, the publish and the tag.
+  ci-linux:
+    name: CI (Linux)
+    needs: gate
+    if: needs.gate.outputs.should_release == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Same pin as `ci`; the MSRV equality check lives in ci.yml's Windows job.
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: clippy
+      # The `proc_group` tests and the harness self-tests invoke `python`.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # nextest, never `cargo test`: see the `ci` job above.
+      - run: cargo nextest run --locked
+      # Some harness self-tests run `cargo metadata --offline`, which needs every
+      # locked dependency already in the local registry.
+      - run: cargo fetch --locked
+      - run: python -m unittest discover -s smoke/tests -t .
+
   # Native per-platform builds for Windows, Linux x64 and Raspberry Pi 5 (aarch64).
   build:
     name: Build ${{ matrix.name }}
-    needs: [gate, ci]
+    needs: [gate, ci, ci-linux]
     # Builds run for a real release AND for a manual dry-run — the whole point of
     # the dry-run is to exercise them.
     if: needs.gate.outputs.should_release == 'true' || github.event_name == 'workflow_dispatch'
@@ -343,7 +372,7 @@ jobs:
   # one download that runs natively on any modern Mac.
   build-macos:
     name: Build macos-universal2
-    needs: [gate, ci]
+    needs: [gate, ci, ci-linux]
     if: needs.gate.outputs.should_release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
@@ -388,7 +417,7 @@ jobs:
   # the bump can simply be re-pushed.
   publish:
     name: Publish to crates.io
-    needs: [gate, ci, build, build-macos]
+    needs: [gate, ci, ci-linux, build, build-macos]
     if: needs.gate.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:

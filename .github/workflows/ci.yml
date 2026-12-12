@@ -63,6 +63,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
 
+  # Blocking from day one (REQ-L03): the Windows jobs above cannot see a
+  # `#[cfg(unix)]` break, a Unix-only dead_code warning or a harness test that
+  # assumes Windows paths. `smoke/tests/test_ci_workflows.py` guards this job's
+  # commands and the absence of `continue-on-error`.
+  linux:
+    name: Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Same pin as the Windows jobs; the MSRV equality check lives there.
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: clippy
+      # The `proc_group` tests and the harness self-tests invoke `python`.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # nextest, never `cargo test`: see the Windows `test` job above.
+      - run: cargo nextest run --locked
+      # Some harness self-tests run `cargo metadata --offline`, which needs every
+      # locked dependency already in the local registry.
+      - run: cargo fetch --locked
+      - run: python -m unittest discover -s smoke/tests -t .
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
