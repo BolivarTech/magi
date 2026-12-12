@@ -197,6 +197,15 @@ class DropDefinitionTests(unittest.TestCase):
         self.assertEqual({s: findings for s in runs.SEATS},
                          {s: r.findings for s, r in runs.DEFINITIONS["R23"].scripted.mages})
 
+    def test_r24_scripts_five_findings_reported_by_every_seat(self) -> None:
+        # S60.2 expects LAST_ELIGIBLE_FINDING_COUNT - (SERVER_FAILURE_LIMIT - 1) = 3 server-failure findings:
+        # two before the drop, the one in flight and two after it, so R24 must script exactly five.
+        findings = dict(runs.DEFINITIONS["R24"].scripted.mages)["melchior"].findings
+        self.assertEqual(len(findings), drop.SERVER_FAILURE_LIMIT + 2)
+        self.assertEqual(len(findings), runs.LAST_ELIGIBLE_FINDING_COUNT)
+        self.assertEqual({s: findings for s in runs.SEATS},
+                         {s: r.findings for s, r in runs.DEFINITIONS["R24"].scripted.mages})
+
     def test_r24_scripts_one_failing_model_only(self) -> None:
         self.assertEqual([runs.SCRIPTED_GATE_FAIL],
                          [g.action for g in runs.DEFINITIONS["R24"].scripted.gate_chain])
