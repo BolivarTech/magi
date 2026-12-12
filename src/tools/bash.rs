@@ -357,6 +357,22 @@ mod tests {
         );
     }
 
+    /// Absolute paths outside any workspace, one set per platform: a
+    /// Windows drive path is merely relative on Unix, so each platform
+    /// needs its own adversarial absolute path.
+    #[cfg(windows)]
+    const ABSOLUTE_SYSTEM_FILE: &str = "C:/Windows/System32/config/SAM";
+    #[cfg(unix)]
+    const ABSOLUTE_SYSTEM_FILE: &str = "/etc/shadow";
+    #[cfg(windows)]
+    const ABSOLUTE_OTHER_FILE: &str = "C:/important/file";
+    #[cfg(unix)]
+    const ABSOLUTE_OTHER_FILE: &str = "/important/file";
+    #[cfg(windows)]
+    const ABSOLUTE_OTHER_DIR: &str = "C:/dir";
+    #[cfg(unix)]
+    const ABSOLUTE_OTHER_DIR: &str = "/dir";
+
     // Validates a command against a throwaway workspace root.
     fn check(cmd: &str) -> bool {
         let dir = tempdir().expect("tempdir");
@@ -435,7 +451,7 @@ mod tests {
         // `--flag=value` where value is a path must be validated too — a
         // `-`-prefixed token used to skip PathGuard entirely (MAGI S2).
         assert!(
-            !check("grep --file=C:/Windows/System32/config/SAM foo"),
+            !check(&format!("grep --file={ABSOLUTE_SYSTEM_FILE} foo")),
             "--file=<absolute> must be rejected"
         );
         assert!(
@@ -455,10 +471,10 @@ mod tests {
 
     #[test]
     fn test_bash_args_sandboxed_via_pathguard() {
-        // S-1 (the bug): Windows forward-slash absolute escapes the workspace.
+        // S-1 (the bug): an absolute path escapes the workspace.
         assert!(
-            !check("cat C:/Windows/System32/config/SAM"),
-            "S-1 windows absolute must be rejected"
+            !check(&format!("cat {ABSOLUTE_SYSTEM_FILE}")),
+            "S-1 absolute path must be rejected"
         );
         // S-2: parent-dir traversal.
         assert!(
@@ -467,11 +483,11 @@ mod tests {
         );
         // S-5: rm targeting outside the workspace.
         assert!(
-            !check("rm C:/important/file"),
+            !check(&format!("rm {ABSOLUTE_OTHER_FILE}")),
             "S-5 rm outside must be rejected"
         );
         assert!(
-            !check("rm -rf C:/dir"),
+            !check(&format!("rm -rf {ABSOLUTE_OTHER_DIR}")),
             "S-5 rm -rf outside must be rejected"
         );
         // S-3: relative in-workspace path is allowed.
