@@ -1389,6 +1389,35 @@ _RULES_A_BODY = (b'[[suppress]]\nfile = "scripted/config.py"\nlines = [130, 140]
 _RULES_B_BODY = (b'[[suppress]]\nfile = "scripted/app.py"\nline = 151\ncategory = "error-handling"\n'
                  b'reason = "b-only"\n')
 
+#: The reason of the working tree's version of :data:`RULES_A` in R41 (S70): one entry covering F151
+#: only, so which version applied is told by it (the committed version covers F135 with
+#: :data:`REASON_SENTINEL`).
+RULES_A_V2_REASON = "b-only-v2"
+_RULES_A_V2_BODY = (b'[[suppress]]\nfile = "scripted/app.py"\nline = 151\ncategory = "error-handling"\n'
+                    b'reason = "' + RULES_A_V2_REASON.encode("ascii") + b'"\n')
+
+#: The lines of the scripted files the second commit of R39-R42 edits: the two the mages report
+#: (F135 and F151), so the reviewed diff covers them.
+_EDITED_SCRIPTED_LINES = (135, 151)
+
+
+def scripted_edited_source_files() -> tuple[tuple[str, bytes], ...]:
+    """The scripted files with the lines the mages report edited: what R39-R42 review as ``HEAD``.
+
+    Complexity: ``O(total bytes)``.
+
+    Returns:
+        tuple: ``(path, content)`` pairs as :func:`scripted_source_files`, in the same order, each
+        with the lines of :data:`_EDITED_SCRIPTED_LINES` set to ten times their number.
+    """
+    edited = []
+    for path, body in scripted_source_files():
+        lines = body.decode("ascii").splitlines(keepends=True)
+        for number in _EDITED_SCRIPTED_LINES:
+            lines[number - 1] = "value_%03d = %d\n" % (number, number * 10)
+        edited.append((path, "".join(lines).encode("ascii")))
+    return tuple(edited)
+
 #: The invalid suppression files of R36-R38 (C-S7): an unknown key, an empty reason, and an
 #: entry with only ``file`` and ``reason`` (too broad). Each is valid TOML; the product refuses it.
 _RULES_BAD_KEY_BODY = (b'[[suppress]]\nfile = "scripted/config.py"\nline = 135\nreason = "bad key"\n'
@@ -1795,6 +1824,42 @@ DEFINITIONS: dict[str, RunDefinition] = {
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_BAD, _RULES_TOO_BROAD_BODY),),
         scripted=_suppression_script()),
+    # R39-R42 feed S69 and S70 (C-S13, C-S17, C-S18): the review of the last commit with RULES_A in the
+    # toml. R39 changes the rules file in the reviewed commit, R40 leaves it alone and clean, R41 edits
+    # it in the working tree and R42 writes it there without ever committing it.
+    "R39": RunDefinition(
+        run_id="R39",
+        argv=_REVIEW_HEAD_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        setup=(Commit(scripted_source_files()),
+               Commit(scripted_edited_source_files() + ((RULES_A, _RULES_A_BODY),))),
+        scripted=_suppression_script((("suppress_file", RULES_A),))),
+    "R40": RunDefinition(
+        run_id="R40",
+        argv=_REVIEW_HEAD_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        setup=(Commit(scripted_source_files() + ((RULES_A, _RULES_A_BODY),)),
+               Commit(scripted_edited_source_files())),
+        scripted=_suppression_script((("suppress_file", RULES_A),))),
+    "R41": RunDefinition(
+        run_id="R41",
+        argv=_REVIEW_HEAD_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        files=((RULES_A, _RULES_A_V2_BODY),),
+        setup=(Commit(scripted_source_files() + ((RULES_A, _RULES_A_BODY),)),
+               Commit(scripted_edited_source_files())),
+        scripted=_suppression_script((("suppress_file", RULES_A),))),
+    "R42": RunDefinition(
+        run_id="R42",
+        argv=_REVIEW_HEAD_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        files=((RULES_A, _RULES_A_BODY),),
+        setup=(Commit(scripted_source_files()), Commit(scripted_edited_source_files())),
+        scripted=_suppression_script((("suppress_file", RULES_A),))),
 }
 
 

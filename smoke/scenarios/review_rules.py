@@ -1,4 +1,4 @@
-"""Scenarios S61-S68: the context and suppression files of a code review (U2, REQ-C01-C08, C11-C13, C15, C16).
+"""Scenarios S61-S70: the context and suppression files of a code review (U2, REQ-C01-C08, C11-C17).
 
 Every run is answered by the scripted backend (``runs.ScriptedBackend``), whose
 record holds every request the review sent, so what reached the trio, the gate
@@ -28,6 +28,13 @@ or nothing at all is read off the bytes that left the process:
 * S68 (R36-R38, C-S7): an unknown key, an empty reason and an entry with only
   ``file`` and ``reason`` are each refused before any model call, naming the
   file.
+* S69 (R39 and R40, C-S13): a suppression file the reviewed commit changes is named
+  under ``rules_files_in_change`` and in the text's warning line; one it leaves alone
+  is named in neither.
+* S70 (R41, R42 and R40, C-S17, C-S18): the working tree's version of the file is the
+  one applied; a file modified there or never committed is named under
+  ``rules_files_uncommitted`` and in the text's warning line (the untracked one is
+  applied too); a clean file raises no such warning.
 
 A refusal is one definition here (:func:`_refused`): the misuse exit **and** no
 model call, so a crash before the first request never reads as one. A review is
@@ -88,6 +95,16 @@ S68_ASSERTIONS = (
     "a suppression entry with an empty reason is a load error before any model call",
     "an entry with only file and reason is refused as too broad before any model call",
 )
+S69_ASSERTIONS = (
+    "a suppression file changed by the reviewed commit is named under code_review.rules_files_in_change",
+    "a suppression file the reviewed commit leaves alone is not named",
+)
+S70_ASSERTIONS = (
+    "the working tree's version of the suppression file is the one applied",
+    "a suppression file modified in the working tree is named under code_review.rules_files_uncommitted",
+    "a suppression file never committed is named under code_review.rules_files_uncommitted",
+    "a clean suppression file raises no uncommitted warning",
+)
 
 #: Copy of MAX_CONTEXT_FILE_BYTES (B); test_rust_sync.py fails on drift.
 MAX_CONTEXT_FILE_BYTES = 8192
@@ -140,6 +157,15 @@ REPORTED_DESPITE = "%s reported %d suppressed findings despite the suppression l
 #: name is the seat's, lowercase).
 REPORTING_MAGE = runs.REPORTING_SEAT
 REPORTING_VERDICT = "reject"
+
+#: The start of the text report's two rules-file warning lines (REQ-C14, C17; ``write_rules_notices`` in
+#: ``src/review/report.rs``): the paths follow, joined by ``", "``. Copies of the C6 warning lines;
+#: test_rust_sync.py fails on drift.
+CHANGED_WARNING = "rules files changed by the reviewed change: "
+UNCOMMITTED_WARNING = "rules files with uncommitted changes: "
+
+#: The reason of the working tree's version of the rules file in R41 (the committed one's is APPLIED_REASON).
+WORKING_TREE_REASON = runs.RULES_A_V2_REASON
 
 #: How much of a failed real run's stderr a ``CANNOT_TEST`` detail carries.
 MAX_STDERR_DETAIL_CHARS = 300
@@ -264,7 +290,7 @@ def _judge(texts, run):
     Args:
         texts: One of the module's ``S6n_ASSERTIONS`` tuples.
         run: R25's or R28's ``RunResult``, or a dict of them by run id for a scenario that
-            declares several runs (S62, S64, S68); ``None`` (or a ``None`` entry) when a run
+            declares several runs (S62, S64, S68-S70); ``None`` (or a ``None`` entry) when a run
             produced no capture.
 
     Returns:
@@ -287,6 +313,10 @@ def _judge(texts, run):
         return _reviewed(texts, range(len(texts)), "R34", run)
     if texts is S67_ASSERTIONS:
         return _observed(texts, run)
+    if texts is S69_ASSERTIONS:
+        return _check_s69(run)
+    if texts is S70_ASSERTIONS:
+        return _check_s70(run)
     return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD,))
             for index, run_id in zip(range(len(texts)), ("R36", "R37", "R38"))]
 
@@ -316,12 +346,13 @@ def _reviewed(texts, indexes, run_id, run):
 
     The one place the summary and the text report are read: every scenario that judges a
     completed review (S61 over R25, S64 over R29 and R30, S65 over R29, S66 over R34, S67 over
-    R35) goes through here.
+    R35, S69 over R39 and R40, S70 over R41, R42 and R40) goes through here.
 
     Args:
         texts: The scenario's assertion texts.
         indexes: The positions in *texts* this run feeds.
-        run_id: The run (``R25``, ``R29``, ``R30``, ``R34`` or ``R35``); with *texts*, picks the checks.
+        run_id: The run (``R25``, ``R29``, ``R30``, ``R34``, ``R35`` or ``R39`` to ``R42``); with *texts*,
+            picks the checks.
         run: Its ``RunResult``, or ``None``.
 
     Returns:
@@ -359,6 +390,10 @@ def _reviewed(texts, indexes, run_id, run):
         return _check_s66(section, text)
     if texts is S67_ASSERTIONS:
         return _check_s67(section)
+    if texts is S69_ASSERTIONS:
+        return _check_s69_run(run_id, section, text)
+    if texts is S70_ASSERTIONS:
+        return _check_s70_run(run_id, section, text)
     if run_id == "R29":
         return [_check_s64_toml(section)]
     return [_check_s64_option(section)]
@@ -691,6 +726,122 @@ def _check_s66(section, text):
     ]
 
 
+def _warned(text, prefix, path):
+    """Whether a warning line of the text report starting with *prefix* names *path*.
+
+    Only lines that start with *prefix* count: the report also names the rules file in its
+    ``suppression file:`` line and in ``## Suppressed``, which are no warning.
+
+    Args:
+        text: The text report.
+        prefix: :data:`CHANGED_WARNING` or :data:`UNCOMMITTED_WARNING`.
+        path: The rules file's workspace-relative path.
+
+    Returns:
+        bool: ``True`` when the list after *prefix*, split by ``", "``, holds *path* on any such line.
+    """
+    return any(path in line[len(prefix):].split(", ") for line in text.splitlines() if line.startswith(prefix))
+
+
+def _check_s69_run(run_id, section, text):
+    """Judge S69 over one run's summary and text report.
+
+    Args:
+        run_id: ``"R39"`` (the commit changes the rules file) or ``"R40"`` (it leaves it alone).
+        section: The ``code_review`` summary (``{}`` when absent).
+        text: The text report (``""`` when absent).
+
+    Returns:
+        list: The one :class:`Finding` the run feeds: S69.1 for R39, S69.2 for R40. Presence needs
+        the key to be exactly the file and a warning line naming it; absence needs the key empty
+        (present) and no warning line naming it.
+    """
+    texts, named = S69_ASSERTIONS, runs.RULES_A
+    listed = section.get("rules_files_in_change")
+    warned = _warned(text, CHANGED_WARNING, named)
+    if run_id == "R39":
+        return [_verdict(texts, 0, run_id, listed == [named] and warned,
+                         "rules_files_in_change is %r and the %r line %s %s, expected [%r] and a line naming it"
+                         % (listed, CHANGED_WARNING, "names" if warned else "does not name", named, named))]
+    return [_verdict(texts, 1, run_id, listed == [] and not warned,
+                     "rules_files_in_change is %r and the %r line %s %s, expected [] and no line naming it"
+                     % (listed, CHANGED_WARNING, "names" if warned else "does not name", named))]
+
+
+def _check_s69(pair):
+    """Judge S69 over R39 and R40.
+
+    Args:
+        pair: ``{"R39": ..., "R40": ...}``, a ``None`` entry for a run without a capture.
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S69_ASSERTIONS`, in order.
+
+    Raises:
+        HarnessError: When a run carries no scripted record.
+    """
+    texts = S69_ASSERTIONS
+    return _reviewed(texts, (0,), "R39", pair.get("R39")) + _reviewed(texts, (1,), "R40", pair.get("R40"))
+
+
+def _check_s70_run(run_id, section, text):
+    """Judge S70 over one run's summary and text report.
+
+    Args:
+        run_id: ``"R41"`` (modified in the working tree), ``"R42"`` (never committed) or ``"R40"`` (clean).
+        section: The ``code_review`` summary (``{}`` when absent).
+        text: The text report (``""`` when absent).
+
+    Returns:
+        list: The findings the run feeds, in order: S70.1 and S70.2 for R41, S70.3 for R42, S70.4 for
+        R40. S70.1: F151 suppressed with the working tree's reason and F135 not suppressed (the
+        working tree replaces the committed file, no union). S70.2 and S70.3: the key is exactly the
+        file and an uncommitted-warning line names it; S70.2 also leaves ``rules_files_in_change``
+        empty; S70.3 also applies the untracked file (F135 suppressed by it). S70.4: the key empty
+        (present) and no warning line naming the file.
+    """
+    texts, named = S70_ASSERTIONS, runs.RULES_A
+    listed = section.get("rules_files_uncommitted")
+    warned = _warned(text, UNCOMMITTED_WARNING, named)
+    suppressed = _entries(section.get("suppressed"))
+    seen = "rules_files_uncommitted is %r and the %r line %s %s" % (
+        listed, UNCOMMITTED_WARNING, "names" if warned else "does not name", named)
+    if run_id == "R41":
+        applied = (any(_at(entry, F151) and _field(entry, "reason") == WORKING_TREE_REASON for entry in suppressed)
+                   and not any(_at(entry, F135) for entry in suppressed))
+        return [_verdict(texts, 0, run_id, applied,
+                         "code_review.suppressed is %r, expected F151 with reason %r and no F135"
+                         % (suppressed, WORKING_TREE_REASON)),
+                _verdict(texts, 1, run_id,
+                         listed == [named] and warned and section.get("rules_files_in_change") == [],
+                         "%s, rules_files_in_change is %r; expected [%r], a line naming it and []"
+                         % (seen, section.get("rules_files_in_change"), named))]
+    if run_id == "R42":
+        applied = any(_at(entry, F135) and _field(entry, "suppress_file") == named for entry in suppressed)
+        return [_verdict(texts, 2, run_id, listed == [named] and warned and applied,
+                         "%s, suppressed is %r; expected [%r], a line naming it and F135 suppressed by it"
+                         % (seen, suppressed, named))]
+    return [_verdict(texts, 3, run_id, listed == [] and not warned,
+                     "%s; expected [] and no line naming it" % seen)]
+
+
+def _check_s70(pair):
+    """Judge S70 over R41, R42 and R40.
+
+    Args:
+        pair: ``{"R41": ..., "R42": ..., "R40": ...}``, a ``None`` entry for a run without a capture.
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S70_ASSERTIONS`, in order.
+
+    Raises:
+        HarnessError: When a run carries no scripted record.
+    """
+    texts = S70_ASSERTIONS
+    return (_reviewed(texts, (0, 1), "R41", pair.get("R41")) + _reviewed(texts, (2,), "R42", pair.get("R42"))
+            + _reviewed(texts, (3,), "R40", pair.get("R40")))
+
+
 def _check_s67(section):
     """Judge S67 over R35's summary: the key is there and an object; the rest is observed.
 
@@ -814,3 +965,29 @@ def an_invalid_suppression_entry_is_a_load_error(run):
         Finding: One per entry of :data:`S68_ASSERTIONS`, in that order.
     """
     yield from _judge(S68_ASSERTIONS, run)
+
+
+@scenario("S69", assertions=S69_ASSERTIONS, run=("R39", "R40"))
+def a_suppression_file_changed_by_the_commit_is_named(run):
+    """Check that a rules file the reviewed commit changes is named, and one it leaves alone is not.
+
+    Args:
+        run: ``{"R39": ..., "R40": ...}``, each a ``RunResult`` or ``None``.
+
+    Yields:
+        Finding: One per entry of :data:`S69_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S69_ASSERTIONS, run)
+
+
+@scenario("S70", assertions=S70_ASSERTIONS, run=("R41", "R42", "R40"))
+def an_uncommitted_suppression_file_is_applied_and_named(run):
+    """Check that the working tree's rules file is applied and an uncommitted one is named, a clean one not.
+
+    Args:
+        run: ``{"R41": ..., "R42": ..., "R40": ...}``, each a ``RunResult`` or ``None``.
+
+    Yields:
+        Finding: One per entry of :data:`S70_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S70_ASSERTIONS, run)

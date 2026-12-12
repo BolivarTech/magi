@@ -1415,6 +1415,9 @@ mod tests {
             // REQ-C16's per-mage counts and verdict warnings, read by S66/S67.
             "suppressed_reported_by",
             "verdict_may_rest_on_suppressed",
+            // REQ-C14 and REQ-C17's rules-file warnings, read by S69/S70.
+            "rules_files_in_change",
+            "rules_files_uncommitted",
             "symbol_check_skipped",
             "symbol_unverified",
             "ungrouped_unlocated",
