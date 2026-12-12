@@ -145,17 +145,18 @@ def _judge(texts, run_id, run):
     if not isinstance(text, str):
         text = ""
     if texts is S59_ASSERTIONS:
-        return _check_s59(section, text, run)
-    return _check_s60(section, text, run)
+        return _check_s59(section, text, run, run_id)
+    return _check_s60(section, text, run, run_id)
 
 
-def _check_s59(section, text, run):
+def _check_s59(section, text, run, run_id):
     """Judge S59 over R23.
 
     Args:
         section: The ``code_review`` summary (``{}`` when absent).
         text: The text report (``""`` when absent).
         run: R23's ``RunResult``.
+        run_id: The shared run, for the findings.
 
     Returns:
         list: One :class:`Finding` per entry of :data:`S59_ASSERTIONS`, in order.
@@ -163,24 +164,25 @@ def _check_s59(section, text, run):
     models = runs.gate_models(run.scripted_requests)
     failing = runs.DROP_FAILING_MODEL
     return [
-        _verdict(S59_ASSERTIONS, 0, "R23", models.count(failing) == SERVER_FAILURE_LIMIT,
+        _verdict(S59_ASSERTIONS, 0, run_id, models.count(failing) == SERVER_FAILURE_LIMIT,
                  "%s was asked %d times, expected %d; gate requests: %s"
                  % (failing, models.count(failing), SERVER_FAILURE_LIMIT, list(models))),
-        _after_the_drop(models),
-        _verdict(S59_ASSERTIONS, 2, "R23", _one_drop_entry(section.get("gate_dropped"), failing),
+        _after_the_drop(models, run_id),
+        _verdict(S59_ASSERTIONS, 2, run_id, _one_drop_entry(section.get("gate_dropped"), failing),
                  "code_review.gate_dropped is not one entry for %s with %d non-empty causes: %r"
                  % (failing, SERVER_FAILURE_LIMIT, section.get("gate_dropped"))),
-        _verdict(S59_ASSERTIONS, 3, "R23", _has_drop_line(text, failing),
+        _verdict(S59_ASSERTIONS, 3, run_id, _has_drop_line(text, failing),
                  "no line of the text report starts with %r" % (DROP_LINE_PREFIX % (failing, SERVER_FAILURE_LIMIT))),
-        _log_finding(run, failing),
+        _log_finding(run, failing, run_id),
     ]
 
 
-def _after_the_drop(models):
+def _after_the_drop(models, run_id):
     """Judge S59.2: after the failing model's third request, it is never asked and the next model judges.
 
     Args:
         models: The ``model`` of each gate request, in order.
+        run_id: The shared run, for the finding.
 
     Returns:
         Finding: ``PASS`` when the failing model was asked at least :data:`SERVER_FAILURE_LIMIT`
@@ -192,13 +194,13 @@ def _after_the_drop(models):
     failing, keeping = runs.DROP_FAILING_MODEL, runs.DROP_KEEPING_MODEL
     positions = [index for index in range(len(models)) if models[index] == failing]
     if len(positions) < SERVER_FAILURE_LIMIT:
-        return _finding(S59_ASSERTIONS, 1, Outcome.FAIL, "R23",
+        return _finding(S59_ASSERTIONS, 1, Outcome.FAIL, run_id,
                         "%s was asked %d times, fewer than %d: there is no drop to look past; gate requests: %s"
                         % (failing, len(positions), SERVER_FAILURE_LIMIT, list(models)))
     after = models[positions[SERVER_FAILURE_LIMIT - 1] + 1:]
     expected = runs.GATE_DROP_FINDING_COUNT - SERVER_FAILURE_LIMIT + 1
     held = failing not in after and after.count(keeping) >= expected
-    return _verdict(S59_ASSERTIONS, 1, "R23", held,
+    return _verdict(S59_ASSERTIONS, 1, run_id, held,
                     "after the drop the gate asked %s; expected no %s and at least %d %s"
                     % (list(after), failing, expected, keeping))
 
@@ -236,46 +238,48 @@ def _has_drop_line(text, model):
     return any(line.startswith(prefix) for line in text.split("\n"))
 
 
-def _log_finding(run, model):
+def _log_finding(run, model, run_id):
     """Judge S59.5: exactly one run-log line is the drop's WARN entry for *model*.
 
     Args:
         run: R23's ``RunResult``.
         model: The dropped model.
+        run_id: The shared run, for the finding.
 
     Returns:
         Finding: ``PASS`` with exactly one line carrying ``run=<id>``, ``WARN``, the gate's target,
         :data:`DROP_LOG_PHRASE` and *model*; ``CANNOT_TEST`` when none does and some log file could
         not be read; ``FAIL`` otherwise, also without a run id or a log directory.
     """
-    run_id = logs.resolve_id(run.output)
-    if run_id is None:
-        return _finding(S59_ASSERTIONS, 4, Outcome.FAIL, "R23",
+    published = logs.resolve_id(run.output)
+    if published is None:
+        return _finding(S59_ASSERTIONS, 4, Outcome.FAIL, run_id,
                         "the run published no run id, so its log lines cannot be told apart")
     if run.review_log is None:
-        return _finding(S59_ASSERTIONS, 4, Outcome.FAIL, "R23",
+        return _finding(S59_ASSERTIONS, 4, Outcome.FAIL, run_id,
                         "the review workspace has no %s directory, so the drop was never logged"
                         % "/".join(logs.LOG_DIR_PARTS))
-    needles = (logs.run_needle(run_id), LOG_LEVEL_NEEDLE, LOG_TARGET_NEEDLE, DROP_LOG_PHRASE.encode("utf-8"),
+    needles = (logs.run_needle(published), LOG_LEVEL_NEEDLE, LOG_TARGET_NEEDLE, DROP_LOG_PHRASE.encode("utf-8"),
                model.encode("utf-8"))
     count = len([line for data in run.review_log for line in data.split(b"\n")
                  if all(needle in line for needle in needles)])
     if count == 0 and run.review_log_unreadable:
-        return _finding(S59_ASSERTIONS, 4, Outcome.CANNOT_TEST, "R23",
+        return _finding(S59_ASSERTIONS, 4, Outcome.CANNOT_TEST, run_id,
                         "no readable line of the run log is the drop's entry, and these files could not be read: %s"
                         % ", ".join(run.review_log_unreadable))
-    return _verdict(S59_ASSERTIONS, 4, "R23", count == 1,
+    return _verdict(S59_ASSERTIONS, 4, run_id, count == 1,
                     "%d lines of the run log are the WARN entry for dropping %s, expected exactly one"
                     % (count, model))
 
 
-def _check_s60(section, text, run):
+def _check_s60(section, text, run, run_id):
     """Judge S60 over R24.
 
     Args:
         section: The ``code_review`` summary (``{}`` when absent).
         text: The text report (unused: S60 reads the JSON only).
         run: R24's ``RunResult``.
+        run_id: The shared run, for the findings.
 
     Returns:
         list: One :class:`Finding` per entry of :data:`S60_ASSERTIONS`, in order.
@@ -288,13 +292,13 @@ def _check_s60(section, text, run):
     named = isinstance(dropped, list) and any(isinstance(entry, dict) and entry.get("model") == failing
                                               for entry in dropped)
     return [
-        _verdict(S60_ASSERTIONS, 0, "R24", models.count(failing) == SERVER_FAILURE_LIMIT,
+        _verdict(S60_ASSERTIONS, 0, run_id, models.count(failing) == SERVER_FAILURE_LIMIT,
                  "%s was asked %d times, expected %d" % (failing, models.count(failing), SERVER_FAILURE_LIMIT)),
-        _verdict(S60_ASSERTIONS, 1, "R24",
+        _verdict(S60_ASSERTIONS, 1, run_id,
                  isinstance(server, int) and not isinstance(server, bool) and server == S60_SERVER_FAILURE_FINDINGS,
                  "code_review.gate_causes[%r] is %r, expected %d: %r"
                  % (CAUSE_SERVER_FAILURES, server, S60_SERVER_FAILURE_FINDINGS, causes)),
-        _verdict(S60_ASSERTIONS, 2, "R24", named,
+        _verdict(S60_ASSERTIONS, 2, run_id, named,
                  "code_review.gate_dropped does not name %s: %r" % (failing, dropped)),
     ]
 
