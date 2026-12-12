@@ -64,6 +64,19 @@ class ScriptedDefinitionTests(unittest.TestCase):
             self.assertIn("scripted", str(caught.exception))
             self.assertIn(named, str(caught.exception))
 
+    def test_every_scripted_gate_model_carries_a_threshold_the_product_accepts(self) -> None:
+        # The product refuses a [code_review] model without a min_confidence in [0, 1] (REQ-RV14,
+        # src/review/config.rs MissingMinConfidence): exit 2 before any request, so a scripted run
+        # whose chain lacks one measures the harness's config, never the gate it scripts.
+        for run_id, definition in sorted(runs.DEFINITIONS.items()):
+            if definition.scripted is None:
+                continue
+            for model in definition.scripted.gate_chain:
+                threshold = model.min_confidence
+                with self.subTest(run=run_id, model=model.name):
+                    self.assertIsInstance(threshold, float)
+                    self.assertTrue(0.0 <= threshold <= 1.0)
+
     def test_a_commit_setup_step_is_accepted(self) -> None:
         commit = runs.Commit(files=(("a.txt", b"a"),), message="seed")
         self.assertEqual((commit,), _definition(setup=(commit,)).setup)

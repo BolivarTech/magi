@@ -19,6 +19,9 @@ from smoke.tests import support
 FINDING = {"severity": "warning", "title": "Config change breaks deployments", "detail": "d",
            "file": "scripted/config.py", "line": 135, "category": "logic-error"}
 
+#: The requests R25 (S61) sent the scripted backend in SMOKE #1 of 0.28.0, the largest scripted run.
+R25_MEASURED_REQUESTS = 98
+
 #: The per-read timeout the stalled-body test gives the handler, far under the client's own wait.
 STALL_TIMEOUT_S = 0.3
 
@@ -130,6 +133,22 @@ class ScriptedBackendTests(unittest.TestCase):
         _, second = _post(backend.url, "/v1/chat/completions", {"stream": True, "messages": [
             {"role": "user", "content": "review"}, {"role": "tool", "content": "{}"}]})
         self.assertIn(b'"content": "done"', second.replace(b'":"', b'": "'))
+
+    def test_a_whole_reviews_requests_are_kept_and_only_more_than_the_cap_is_refused(self) -> None:
+        # R25 measured 98 requests against the release binary: 16 probe shows and 16 tag lists for the
+        # eight pool models, 48 embedding calls for the documentation index and 18 trio calls (six
+        # batches). The record must hold such a review whole; only a flood past the cap is refused.
+        backend = self._backend()
+        tags = backend.url.rsplit("/v1", 1)[0] + "/api/tags"
+        for _ in range(R25_MEASURED_REQUESTS):
+            with support.loopback_open(urllib.request.Request(tags)) as response:
+                response.read()
+        self.assertEqual(R25_MEASURED_REQUESTS, len(backend.requests()))
+        for _ in range(runs.SCRIPTED_MAX_RECORDED - R25_MEASURED_REQUESTS + 1):
+            with support.loopback_open(urllib.request.Request(tags)) as response:
+                response.read()
+        with self.assertRaises(HarnessError):
+            backend.requests()
 
     def test_an_unscripted_path_is_a_404_and_is_recorded(self) -> None:
         backend = self._backend()
