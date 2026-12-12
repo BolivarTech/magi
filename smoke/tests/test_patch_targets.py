@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Every patch a test puts on smoke.runs lands on the module that looks the name up when it calls."""
 
 import ast

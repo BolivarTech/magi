@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """The filesystem and git side of a run: links, copies without links, removal, git.
 
 Everything here touches a directory the harness owns or reads: refusing a

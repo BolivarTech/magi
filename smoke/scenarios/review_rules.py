@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Scenarios S61-S70: the context and suppression files of a code review (U2, REQ-C01-C08, C11-C17).
 
 Every run is answered by the scripted backend (``runs.ScriptedBackend``), whose

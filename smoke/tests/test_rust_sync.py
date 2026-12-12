@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.26.0
-# Date: 2026-11-26
+# Version: 0.28.0
+# Date: 2026-12-12
 """The code-review scenarios' copies of the product's numbers and wording.
 
 The harness reads no Rust at run time, so S47-S51 carry their own copies of

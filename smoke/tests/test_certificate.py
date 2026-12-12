@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 1.0.0
-# Date: 2026-08-26
+# Version: 0.28.0
+# Date: 2026-12-12
 """Tests for the certificate: who may emit it, and what it must say.
 
 A certificate that is wrong is the worst defect this harness can produce,

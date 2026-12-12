@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Scenarios S59 and S60: a gate model failing on the server is dropped for the rest of a review (U1).
 
 Both runs are answered by the scripted backend (``runs.ScriptedBackend``), so the

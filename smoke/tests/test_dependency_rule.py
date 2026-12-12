@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 1.0.0
-# Date: 2026-08-25
+# Version: 0.28.0
+# Date: 2026-12-12
 """The dependency rule of section 2.1, checked instead of trusted."""
 
 import ast

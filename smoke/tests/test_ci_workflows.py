@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Guards that the Linux CI job is blocking and gates the release (REQ-L03)."""
 import re
 import unittest

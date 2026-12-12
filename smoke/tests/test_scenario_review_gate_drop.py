@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """S59 and S60 judge a gate model dropped after repeated server failures."""
 
 import dataclasses

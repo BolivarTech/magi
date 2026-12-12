@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 1.0.0
-# Date: 2026-08-25
+# Version: 0.28.0
+# Date: 2026-12-12
 """S5 -- the tools run and the sandbox holds.
 
 Protects ``PathGuard``. The unit suite exercises the guard against paths a test

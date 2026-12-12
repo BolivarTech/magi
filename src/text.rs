@@ -1,3 +1,7 @@
+// Author: Julian Bolivar
+// Version: 0.28.0
+// Date: 2026-12-12
+
 //! Small text predicates shared by the library and the binary.
 
 /// Keeps a value only when it is not blank: a `trim()`-empty string (Unicode whitespace

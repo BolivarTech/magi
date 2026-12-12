@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.26.0
-# Date: 2026-11-26
+# Version: 0.28.0
+# Date: 2026-12-12
 """Scenario registration.
 
 Adding a scenario is a decorator and a function (REQ-S33). If adding one ever

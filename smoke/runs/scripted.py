@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """A loopback backend that answers every wire a code review speaks from a fixed script.
 
 The other stand-ins either refuse everything (the counter, the error backend)

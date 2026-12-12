@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Rewriting a run's ``magi.toml`` to point its endpoints somewhere else.
 
 A run that must not reach a model, or must reach it through the recording

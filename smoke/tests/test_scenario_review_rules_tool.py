@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """S71 judges the agent's code-review tool with context and suppressions."""
 
 import dataclasses

@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
 # Version: 0.28.0
-# Date: 2026-12-11
+# Date: 2026-12-12
 """The loopback stand-ins the tests build end their threads when cleaned up."""
 
 import socket

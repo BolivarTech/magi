@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.26.0
-// Date: 2026-11-26
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! What a review reports (REQ-RV13): the summary of every stage, its JSON form and its text form.
 //!

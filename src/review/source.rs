@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.27.0
-// Date: 2026-12-06
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! The single content source of a review: every stage that reads code reads it through here.
 //!

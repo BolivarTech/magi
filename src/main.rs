@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 // Author: Julian Bolivar
-// Version: 0.27.2
-// Date: 2026-12-07
+// Version: 0.28.0
+// Date: 2026-12-12
 
 mod agent;
 mod code_review_runner;

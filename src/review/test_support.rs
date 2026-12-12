@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.27.0
-// Date: 2026-12-06
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! Test doubles shared by the `review` module tests.
 

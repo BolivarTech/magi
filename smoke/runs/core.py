@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """The run definitions, their inputs and the executor, plus the module state.
 
 ``configure`` stores the binary, the environment and the configuration once

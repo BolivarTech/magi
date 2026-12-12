@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.25.0
-// Date: 2026-11-18
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! Consolidation of the batch reports of one review into a single report (REQ-RV12), and the
 //! agreement weight applied after the gate (REQ-RV11).

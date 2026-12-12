@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.27.2
-// Date: 2026-12-09
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! Review rules: the round's context file and the suppressions file (REQ-C01–C08, C13).
 //!

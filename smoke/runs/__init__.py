@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """The single door between a scenario and the product.
 
 ``run=None`` never meant *leaves the product alone*. Several standalone

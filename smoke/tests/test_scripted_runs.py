@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Definitions run against the scripted backend: validation and config surgery."""
 
 import pathlib

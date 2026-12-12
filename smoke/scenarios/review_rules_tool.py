@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Scenario S71: the agent's ``code-review`` tool with context and suppressions (C-S10, C-S20, REQ-C09, C11).
 
 The principal is a script (``runs.Script.tool_call``): it asks for the ``code-review`` tool on its first

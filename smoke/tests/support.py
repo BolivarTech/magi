@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.25.0
-# Date: 2026-11-18
+# Version: 0.28.0
+# Date: 2026-12-12
 """Doubles the scenario tests share, so no two of them build their own.
 
 A scenario reaches the product only through :mod:`smoke.runs`, which is exactly

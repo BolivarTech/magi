@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Bounded reads of the product's log files.
 
 A run's evidence is the product's own log directory, and the harness reads it

@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.26.0
-// Date: 2026-11-26
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! The false-positive gate (REQ-RV10): one `decide` question per consolidated finding.
 //!

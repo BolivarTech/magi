@@ -1,3 +1,7 @@
+# Author: Julian Bolivar
+# Version: 0.28.0
+# Date: 2026-12-12
+
 """Loopback HTTP servers a run points the product at.
 
 An error backend that answers every request with a fixed status, a counter

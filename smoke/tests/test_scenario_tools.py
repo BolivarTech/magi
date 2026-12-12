@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 1.0.0
-# Date: 2026-08-25
+# Version: 0.28.0
+# Date: 2026-12-12
 """Unit tests for the S5 scenario: the tool record, never the model's prose."""
 
 import json

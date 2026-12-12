@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.25.0
-# Date: 2026-11-18
+# Version: 0.28.0
+# Date: 2026-12-12
 """Imports every scenario module so the decorator registers them.
 
 The imports are EXPLICIT and ORDERED. Never ``pkgutil``, never ``glob``:

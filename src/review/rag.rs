@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.27.0
-// Date: 2026-12-06
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! Review context assembled by a fixed priority (REQ-RV07, RV03).
 //!

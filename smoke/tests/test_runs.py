@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.25.0
-# Date: 2026-11-18
+# Version: 0.28.0
+# Date: 2026-12-12
 """Tests for the one door between a scenario and the product."""
 
 import contextlib

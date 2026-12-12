@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 0.27.1
-// Date: 2026-12-07
+// Version: 0.28.0
+// Date: 2026-12-12
 
 //! Built-in default backend profile (Ollama-first). MANUAL MAINTENANCE: these
 //! `:cloud` tags reflect the Ollama catalog at release time and rot as it changes

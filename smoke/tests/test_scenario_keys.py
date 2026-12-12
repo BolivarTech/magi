@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.25.0
-# Date: 2026-11-18
+# Version: 0.28.0
+# Date: 2026-12-12
 """The per-section key scenarios K1-K3: registration, totals, texts and judging helpers."""
 
 import pathlib
