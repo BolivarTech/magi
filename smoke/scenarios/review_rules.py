@@ -1,4 +1,4 @@
-"""Scenarios S61-S68: the context and suppression files of a code review (U2, REQ-C01-C08, C11-C13, C15).
+"""Scenarios S61-S68: the context and suppression files of a code review (U2, REQ-C01-C08, C11-C13, C15, C16).
 
 Every run is answered by the scripted backend (``runs.ScriptedBackend``), whose
 record holds every request the review sent, so what reached the trio, the gate
@@ -19,6 +19,12 @@ or nothing at all is read off the bytes that left the process:
   for ``suppressed`` and the text's ``## Suppressed``, never reaches the gate,
   the entry that matched nothing is reported, and every entry reaches the
   trio's prompt.
+* S66 (R34, C-S16): the mage that reported the suppressed finding is counted in
+  ``suppressed_reported_by``, named in ``verdict_may_rest_on_suppressed`` with its
+  verdict, and in the text's REQ-C16 line; no verdict or consensus is recomputed.
+* S67 (R35, C-S16 observation): the same review against the real trio, which
+  asserts only that the report carries ``suppressed_reported_by`` as an object;
+  what the models chose to report is observed, never judged.
 * S68 (R36-R38, C-S7): an unknown key, an empty reason and an entry with only
   ``file`` and ``reason`` are each refused before any model call, naming the
   file.
@@ -68,6 +74,15 @@ S65_ASSERTIONS = (
     "the text report lists the suppressed finding with its reason",
     "the suppression entries reach the batch prompt",
 )
+S66_ASSERTIONS = (
+    "code_review.suppressed_reported_by counts the suppressed finding against the mage that reported it",
+    "code_review.verdict_may_rest_on_suppressed names that mage, its verdict and the entry",
+    "the text report says <mage> reported N suppressed findings despite the suppression list",
+)
+S67_ASSERTIONS = (
+    "a review with suppressions against the real trio exits 0 and reports suppressed_reported_by",
+    "observation: suppressed findings the real mages reported despite the list (no verdict)",
+)
 S68_ASSERTIONS = (
     "a suppression entry with an unknown key is a load error before any model call",
     "a suppression entry with an empty reason is a load error before any model call",
@@ -115,6 +130,19 @@ SUPPRESSED_HEADING = "## Suppressed"
 
 #: R29's and R30's two findings, F135 (suppressed by ``RULES_A``) and F151 (by ``RULES_B`` only).
 F135, F151 = runs.SUPPRESSION_FINDINGS
+
+#: The REQ-C16 line of the text report (``write_suppressed`` in ``src/review/report.rs``); the
+#: first placeholder is the mage's serialized (lowercase) name, the second the count.
+#: test_rust_sync.py fails on drift of the product's format string.
+REPORTED_DESPITE = "%s reported %d suppressed findings despite the suppression list"
+
+#: The mage R34 scripts to report the covered finding and reject, and its verdict (its serialized
+#: name is the seat's, lowercase).
+REPORTING_MAGE = runs.REPORTING_SEAT
+REPORTING_VERDICT = "reject"
+
+#: How much of a failed real run's stderr a ``CANNOT_TEST`` detail carries.
+MAX_STDERR_DETAIL_CHARS = 300
 
 #: The reasons of ``RULES_A``'s two entries, as they reach a prompt or the report.
 APPLIED_REASON = runs.REASON_SENTINEL
@@ -255,20 +283,45 @@ def _judge(texts, run):
         return _check_s64(run)
     if texts is S65_ASSERTIONS:
         return _reviewed(texts, range(len(texts)), "R29", run)
+    if texts is S66_ASSERTIONS:
+        return _reviewed(texts, range(len(texts)), "R34", run)
+    if texts is S67_ASSERTIONS:
+        return _observed(texts, run)
     return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD,))
             for index, run_id in zip(range(len(texts)), ("R36", "R37", "R38"))]
+
+
+def _observed(texts, run):
+    """Judge S67 over R35, the review against the real trio.
+
+    A run that did not exit 0 is ``CANNOT_TEST`` with its stderr: the backend or the trio was
+    not there to observe, which is not a verdict on the product.
+
+    Args:
+        texts: :data:`S67_ASSERTIONS`.
+        run: R35's ``RunResult``, or ``None``.
+
+    Returns:
+        list: One :class:`Finding` per entry of *texts*, in order.
+    """
+    if run is not None and run.output.exit_code != EXIT_OK:
+        detail = "exited %d: %s" % (run.output.exit_code,
+                                    run.output.stderr.decode("utf-8", "replace")[:MAX_STDERR_DETAIL_CHARS])
+        return [_finding(texts, index, Outcome.CANNOT_TEST, "R35", detail) for index in range(len(texts))]
+    return _reviewed(texts, range(len(texts)), "R35", run)
 
 
 def _reviewed(texts, indexes, run_id, run):
     """Read the review *run* once and judge the assertions *indexes* of *texts* over it.
 
     The one place the summary and the text report are read: every scenario that judges a
-    completed review (S61 over R25, S64 over R29 and R30, S65 over R29) goes through here.
+    completed review (S61 over R25, S64 over R29 and R30, S65 over R29, S66 over R34, S67 over
+    R35) goes through here.
 
     Args:
         texts: The scenario's assertion texts.
         indexes: The positions in *texts* this run feeds.
-        run_id: The run (``R25``, ``R29`` or ``R30``); with *texts*, picks the checks.
+        run_id: The run (``R25``, ``R29``, ``R30``, ``R34`` or ``R35``); with *texts*, picks the checks.
         run: Its ``RunResult``, or ``None``.
 
     Returns:
@@ -281,7 +334,8 @@ def _reviewed(texts, indexes, run_id, run):
     """
     if run is None:
         return _no_capture(texts, indexes, run_id)
-    requests = _requests(run, run_id)
+    # R35 runs the real trio: nothing is scripted, so it carries no record to read.
+    requests = () if texts is S67_ASSERTIONS else _requests(run, run_id)
     code = run.output.exit_code
     try:
         document = run.output.json()
@@ -301,6 +355,10 @@ def _reviewed(texts, indexes, run_id, run):
         return _check_s61(section, requests)
     if texts is S65_ASSERTIONS:
         return _check_s65(section, text, requests)
+    if texts is S66_ASSERTIONS:
+        return _check_s66(section, text)
+    if texts is S67_ASSERTIONS:
+        return _check_s67(section)
     if run_id == "R29":
         return [_check_s64_toml(section)]
     return [_check_s64_option(section)]
@@ -587,6 +645,73 @@ def _check_s65(section, text, requests):
     ]
 
 
+def _count(value, expected):
+    """Whether *value* is the integer *expected* (a ``bool`` is not one).
+
+    Args:
+        value: What the summary holds for one mage.
+        expected: The count.
+
+    Returns:
+        bool: ``True`` when *value* is an ``int`` equal to *expected*.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+def _check_s66(section, text):
+    """Judge S66 over R34's summary and text report.
+
+    Only :data:`REPORTING_MAGE` reports the covered finding, once: it alone is counted (any other
+    mage absent or at 0), it alone is warned about (exactly one element, with a non-empty
+    ``entries``), and the text line carries its name and the count.
+
+    Args:
+        section: The ``code_review`` summary (``{}`` when absent).
+        text: The text report (``""`` when absent).
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S66_ASSERTIONS`, in order.
+    """
+    texts, run_id = S66_ASSERTIONS, "R34"
+    counts = section.get("suppressed_reported_by")
+    rests = _entries(section.get("verdict_may_rest_on_suppressed"))
+    only_reporter = isinstance(counts, dict) and _count(counts.get(REPORTING_MAGE), 1) and all(
+        _count(value, 0) for mage, value in counts.items() if mage != REPORTING_MAGE)
+    named = (len(rests) == 1 and _field(rests[0], "mage") == REPORTING_MAGE
+             and _field(rests[0], "verdict") == REPORTING_VERDICT
+             and bool(_entries(_field(rests[0], "entries"))))
+    line = REPORTED_DESPITE % (REPORTING_MAGE, 1)
+    return [
+        _verdict(texts, 0, run_id, only_reporter,
+                 "code_review.suppressed_reported_by is %r, expected only {%r: 1}" % (counts, REPORTING_MAGE)),
+        _verdict(texts, 1, run_id, named,
+                 "code_review.verdict_may_rest_on_suppressed is %r, expected exactly one warning for %s "
+                 "(%s) with a non-empty entries list" % (rests, REPORTING_MAGE, REPORTING_VERDICT)),
+        _verdict(texts, 2, run_id, line in text, "the text report lacks the line %r" % line),
+    ]
+
+
+def _check_s67(section):
+    """Judge S67 over R35's summary: the key is there and an object; the rest is observed.
+
+    Args:
+        section: The ``code_review`` summary (``{}`` when absent).
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S67_ASSERTIONS`, in order: S67.1 ``FAIL``
+        when the key is absent or not an object (never read with a default), S67.2 always ``PASS``
+        carrying the observation, since what a model chose to report is not asserted.
+    """
+    texts, run_id = S67_ASSERTIONS, "R35"
+    counts = section.get("suppressed_reported_by")
+    rests = _entries(section.get("verdict_may_rest_on_suppressed"))
+    return [
+        _verdict(texts, 0, run_id, isinstance(counts, dict),
+                 "code_review.suppressed_reported_by is %r, expected an object" % (counts,)),
+        _finding(texts, 1, Outcome.PASS, run_id, "real trio: %r; may rest: %d mage(s)" % (counts, len(rests))),
+    ]
+
+
 @scenario("S61", assertions=S61_ASSERTIONS, run="R25")
 def the_context_file_reaches_every_batch(run):
     """Check that the context file reaches every trio request of a multi-batch review and no gate request.
@@ -650,6 +775,32 @@ def a_suppressed_finding_is_reported_apart_and_skips_the_gate(run):
         Finding: One per entry of :data:`S65_ASSERTIONS`, in that order.
     """
     yield from _judge(S65_ASSERTIONS, run)
+
+
+@scenario("S66", assertions=S66_ASSERTIONS, run="R34")
+def the_mage_that_reported_a_suppressed_finding_is_named(run):
+    """Check that the mage that reported a suppressed finding is counted, warned about and named in the text.
+
+    Args:
+        run: R34's ``RunResult``, or ``None`` when the run produced no capture.
+
+    Yields:
+        Finding: One per entry of :data:`S66_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S66_ASSERTIONS, run)
+
+
+@scenario("S67", assertions=S67_ASSERTIONS, run="R35", needs_backend=True)
+def the_real_trio_is_observed_on_suppressed_findings(run):
+    """Observe, without a verdict, what the real trio reports against the suppression list.
+
+    Args:
+        run: R35's ``RunResult``, or ``None`` when the run produced no capture.
+
+    Yields:
+        Finding: One per entry of :data:`S67_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S67_ASSERTIONS, run)
 
 
 @scenario("S68", assertions=S68_ASSERTIONS, run=("R36", "R37", "R38"))

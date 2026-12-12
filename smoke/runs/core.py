@@ -762,6 +762,10 @@ LARGE_CONSULT_CEILING_S = 20184
 #: four-line file and the gate, plus what R17 does not do: indexing that file's
 #: one doc comment and embedding the batch's query with the environment's
 #: embedder, seconds on a local one. Replace it at the first real run too.
+#: R35's 300 s is provisional like R17's, not a measurement: one batch over the scripted
+#: directory's few small files plus the suppression files in the prompt, the trio, and the gate.
+#: Measure it once against the release before SMOKE #1 and replace it (``timeout_s`` must stay at
+#: least twice the figure).
 #: R20 carries R18's provisional figure too. R21 runs three reviews (MAGI FIX, MS3
 #: §6 loop13): its figure is their sum, 3 x R18's, and its ``timeout_s`` is 3 x
 #: R20's. The two setup reviews share two thirds of it and the measured review has
@@ -771,7 +775,7 @@ LARGE_CONSULT_CEILING_S = 20184
 TRIO_RUNS_MEASURED_S: dict[str, int] = {"R4": 283, "R5": 170, "R8": 67,
                                         "R10": 67, "R12": 1500, "R17": 300,
                                         "R18": 300, "R20": 300, "R21": 3 * 300,
-                                        "R22": 3 * 300}
+                                        "R22": 3 * 300, "R35": 300}
 
 #: The factor a trio run's ``timeout_s`` must reach over its measurement in
 #: :data:`TRIO_RUNS_MEASURED_S`: at least this many times it, equality
@@ -1393,6 +1397,12 @@ _RULES_EMPTY_REASON_BODY = b'[[suppress]]\nfile = "scripted/config.py"\nline = 1
 _RULES_TOO_BROAD_BODY = b'[[suppress]]\nfile = "scripted/config.py"\nreason = "too broad"\n'
 
 
+#: The seat R34 scripts to report :data:`SUPPRESSION_FINDINGS`' first finding (F135, covered by
+#: :data:`RULES_A`) and reject, and its reply; the other two approve without findings (S66).
+REPORTING_SEAT = "melchior"
+_REPORTING_MAGE_REPLY = MageReply("reject", SUPPRESSION_FINDINGS[:1])
+
+
 def _suppress_argv(path: str) -> tuple:
     """The review of :data:`SCRIPTED_DIR` with ``--suppress`` *path*.
 
@@ -1745,6 +1755,25 @@ DEFINITIONS: dict[str, RunDefinition] = {
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files(),
         scripted=_suppression_script((("context_file", _MISSING_CONTEXT_PATH),))),
+    # R34 feeds S66 (C-S16): one seat reports the covered finding and rejects, the others approve
+    # without findings. R35 feeds S67 (C-S16, observation): the same workspace against the real
+    # trio, with the rules file on the command line since nothing scripted can write the toml.
+    "R34": RunDefinition(
+        run_id="R34",
+        argv=SCRIPTED_REVIEW_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),),
+        scripted=Script(mages=tuple((seat, _REPORTING_MAGE_REPLY if seat == REPORTING_SEAT else MageReply("approve"))
+                                    for seat in SEATS),
+                        gate_chain=(GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP),),
+                        toml_keys=(("suppress_file", RULES_A),))),
+    "R35": RunDefinition(
+        run_id="R35",
+        argv=_suppress_argv(RULES_A),
+        stdin=b"",
+        needs_trio=True, payload_size=PAYLOAD_SMALL, timeout_s=900,
+        files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),)),
     "R36": RunDefinition(
         run_id="R36",
         argv=_suppress_argv(RULES_BAD),

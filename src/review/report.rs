@@ -1412,6 +1412,9 @@ mod tests {
             // The suppressed findings and the unused entries (REQ-C06, C07), read by S64/S65.
             "suppressed",
             "suppressions_unused",
+            // REQ-C16's per-mage counts and verdict warnings, read by S66/S67.
+            "suppressed_reported_by",
+            "verdict_may_rest_on_suppressed",
             "symbol_check_skipped",
             "symbol_unverified",
             "ungrouped_unlocated",
