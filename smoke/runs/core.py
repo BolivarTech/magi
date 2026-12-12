@@ -1402,6 +1402,26 @@ def needed_runs(registry, backend_reachable: bool) -> list[str]:
     return [run_id for run_id in DEFINITIONS if run_id in wanted]
 
 
+def _loopback_overlay(url: str) -> tuple[tuple[str, str | None], ...]:
+    """The environment overlay that keeps a run on a loopback server at *url*.
+
+    ``OPENAI_BASE_URL`` points at *url* (it overrides the root endpoint),
+    ``MAGI_PROVIDER`` is blanked, every proxy variable is removed (a ``None``
+    value, :func:`smoke.binary.child_environment`) and ``NO_PROXY`` is set to
+    loopback, so the harness's own shell cannot steer the run elsewhere.
+    Shared by the counter, the relay and the scripted backend.
+
+    Args:
+        url: The loopback server's URL.
+
+    Returns:
+        tuple[tuple[str, str | None], ...]: Pairs to append to a definition's ``env``.
+    """
+    return (((_BACKEND_URL_VARIABLE, url), (_PROVIDER_VARIABLE, ""))
+            + tuple((name, None) for name in _PROXY_VARIABLES)
+            + ((_NO_PROXY_VARIABLE, _LOOPBACK_HOSTS),))
+
+
 class RunExecutor:
     """Runs the shared definitions and archives what they produced.
 
@@ -1598,11 +1618,7 @@ class RunExecutor:
                     raise HarnessError("run %s records its requests, but its configuration "
                                        "could still reach past the relay: %s"
                                        % (definition.run_id, "; ".join(off)))
-                yield dataclasses.replace(
-                    definition, env=definition.env + ((_BACKEND_URL_VARIABLE, url),
-                                                      (_PROVIDER_VARIABLE, ""))
-                    + tuple((name, None) for name in _PROXY_VARIABLES)
-                    + ((_NO_PROXY_VARIABLE, _LOOPBACK_HOSTS),))
+                yield dataclasses.replace(definition, env=definition.env + _loopback_overlay(url))
             finally:
                 _restore(config, original)
         recorded.append(bodies)
@@ -1653,11 +1669,7 @@ class RunExecutor:
                 if off:
                     raise HarnessError("run %s is scripted, but its configuration could still reach past "
                                        "the scripted backend: %s" % (definition.run_id, "; ".join(off)))
-                yield dataclasses.replace(
-                    definition, env=definition.env + ((_BACKEND_URL_VARIABLE, backend.url),
-                                                      (_PROVIDER_VARIABLE, ""))
-                    + tuple((name, None) for name in _PROXY_VARIABLES)
-                    + ((_NO_PROXY_VARIABLE, _LOOPBACK_HOSTS),))
+                yield dataclasses.replace(definition, env=definition.env + _loopback_overlay(backend.url))
             finally:
                 _restore(config, original)
         scripted.append(backend.requests())
@@ -1806,11 +1818,7 @@ class RunExecutor:
                         "run %s forbids model calls, but its configuration could "
                         "still reach past the request counter: %s"
                         % (definition.run_id, "; ".join(off)))
-                yield dataclasses.replace(
-                    definition, env=definition.env + ((_BACKEND_URL_VARIABLE, url),
-                                                      (_PROVIDER_VARIABLE, ""))
-                    + tuple((name, None) for name in _PROXY_VARIABLES)
-                    + ((_NO_PROXY_VARIABLE, _LOOPBACK_HOSTS),))
+                yield dataclasses.replace(definition, env=definition.env + _loopback_overlay(url))
         except BaseException as escaping:
             # MAGI FIX (S6 loop 27): an exception other than the timeout
             # skipped the record, so the exit-3 report lost the requests that
