@@ -5,7 +5,8 @@ relay, gets its configuration rewritten before it starts and restored after.
 The rewrite is checked rather than trusted: every endpoint has to land on the
 loopback server, and nothing besides the endpoints may change.
 
-Builds on :mod:`smoke.runs.loopback` for the servers it points at. Scenarios
+Builds on :mod:`smoke.runs.loopback` for the servers it points at, and on
+:mod:`smoke.runs.scripted` for the gate models it writes. Scenarios
 never import it; they reach these names through the :mod:`smoke.runs` facade.
 """
 
@@ -23,6 +24,7 @@ from smoke.env import table_header
 from smoke.errors import HarnessError
 from smoke.runs.loopback import (RelayUnavailable, _BACKEND_URL_VARIABLE, _COUNTED_KIND, _ENDPOINT_KEY, _KIND_PATHS,
                                  error_backend)
+from smoke.runs.scripted import GateModel
 
 
 @contextlib.contextmanager
@@ -564,7 +566,7 @@ def _line_key(line: str) -> str:
     return stripped.split("=", 1)[0].strip().strip("\"'")
 
 
-def _chain_entry(model) -> dict:
+def _chain_entry(model: GateModel) -> dict:
     """What one gate model reads back as from the written file.
 
     Args:
@@ -579,7 +581,7 @@ def _chain_entry(model) -> dict:
     return entry
 
 
-def _code_review_replacements(chain, keys) -> dict:
+def _code_review_replacements(chain: tuple[GateModel, ...], keys: tuple[tuple[str, str], ...]) -> dict:
     """The ``[code_review]`` lines :func:`rewrite_code_review` writes, by key.
 
     Args:
@@ -636,7 +638,7 @@ def _without_code_review_keys(document: dict, removed) -> dict:
     return dict(document, **{_CODE_REVIEW_KEY: table})
 
 
-def rewrite_code_review(config_path, chain, keys) -> None:
+def rewrite_code_review(config_path, chain: tuple[GateModel, ...], keys: tuple[tuple[str, str], ...]) -> None:
     """Rewrite the ``[code_review]`` of the ``magi.toml`` at *config_path* for a scripted run.
 
     With a non-empty *chain*, ``model`` becomes ``chain[0].name``, its

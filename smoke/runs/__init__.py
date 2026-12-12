@@ -131,13 +131,14 @@ __all__ = [
     "TOY_KEY_PREFIX", "TRIMMED_TRAILING", "TRIO_PATH_SUFFIXES", "TRIO_RUNS_MEASURED_S", "ToolCall",
     "UNMEASURED_WINDOW_TOKENS", "UNPARSED_REQUEST", "USER_PLACEHOLDER", "VAULT_TIMEOUT_S", "WORKSPACE_TOKEN",
     "archive_root", "attempt", "changes_besides_endpoints", "commit_files", "configure", "embedder_pointed_away",
-    "embedding_bodies", "embedding_dim", "endpoints_off_the_counter", "error_backend", "gate_bodies", "git_command", "git_env",
-    "invoke", "measured_allowance", "model_calls", "model_counter", "needed_runs", "passphrase", "payload_floor",
-    "payload_target", "point_config_at", "point_embedding_at", "protected_candidates", "read_log_files",
-    "recording_relay", "relay_staging_problems", "relay_upstream", "relayed_headers", "repo_root",
+    "embedding_bodies", "embedding_dim", "endpoints_off_the_counter", "error_backend", "gate_bodies", "git_command",
+    "git_env", "invoke", "measured_allowance", "model_calls", "model_counter", "needed_runs", "passphrase",
+    "payload_floor", "payload_target", "point_config_at", "point_embedding_at", "protected_candidates",
+    "read_log_files", "recording_relay", "relay_staging_problems", "relay_upstream", "relayed_headers", "repo_root",
     "requests_past_the_probe", "reset_for_test", "review_context_files", "review_gen_line_counts",
     "review_input_files", "review_keyblock_files", "review_masked_files", "review_skipped_files",
-    "rewrite_code_review", "same_product_name", "scratch_root", "trio_bodies", "verify_visible", "visible_paths", "workspace_root",
+    "rewrite_code_review", "same_product_name", "scratch_root", "trio_bodies", "verify_visible", "visible_paths",
+    "workspace_root",
 ]
 
 #: Where a private name is read from, lowest layer first: a higher submodule imports a lower
