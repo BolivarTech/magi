@@ -592,7 +592,8 @@ def _code_review_replacements(chain, keys) -> dict:
 
     Raises:
         HarnessError: When a key is not a bare TOML key, names a chain key, is
-            repeated, or a key, value or model name is not a string.
+            repeated, a key, value or model name is not a string, or a
+            model's ``min_confidence`` is neither ``None`` nor a number.
     """
     replacements = {}
     for key, value in keys:
@@ -609,6 +610,9 @@ def _code_review_replacements(chain, keys) -> dict:
     for model in chain:
         if not isinstance(model.name, str):
             raise HarnessError("the gate model name %r is not a string" % (model.name,))
+        threshold = model.min_confidence
+        if threshold is not None and (isinstance(threshold, bool) or not isinstance(threshold, (int, float))):
+            raise HarnessError("the gate model %r has min_confidence %r, not a number" % (model.name, threshold))
     if chain:
         head = chain[0]
         replacements["model"] = "model = %s" % _toml_string(head.name)

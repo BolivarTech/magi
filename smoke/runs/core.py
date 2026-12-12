@@ -564,7 +564,8 @@ class RunDefinition:
             HarnessError: When :attr:`scripted` is set and ``argv`` lacks
                 :data:`REVIEW_WORKSPACE_TOKEN`, ``needs_trio`` is set, or so is
                 ``records_requests``, ``forbids_model_calls`` or
-                ``unreachable_embedder``; the message names the combination.
+                ``unreachable_embedder``, or a ``setup`` step is an
+                :class:`Invocation`; the message names the combination.
         """
         if self.scripted is None:
             return
@@ -580,6 +581,11 @@ class RunDefinition:
         if mixed:
             raise HarnessError("run %s is scripted and also sets %s; each rewrites the endpoints the "
                                "scripted backend needs" % (self.run_id, ", ".join(mixed)))
+        # Like the MAGI FIX (MS3 §6 loop14, R7a1) refusals above: setup invocations run before the
+        # scripted backend is up, so they would reach the environment's real backend. Commits are fine.
+        if any(isinstance(step, Invocation) for step in self.setup):
+            raise HarnessError("run %s is scripted and has an Invocation setup step; it would run before "
+                               "the scripted backend is up, against the real backend" % self.run_id)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1661,17 +1667,29 @@ class RunExecutor:
         except OSError as exc:
             raise HarnessError("could not read %s to script its backend: %s" % (config, exc)) from exc
         backend = ScriptedBackend(definition.scripted, embedding_dim(config))
-        with backend:
+        try:
+            with backend:
+                try:
+                    point_config_at(config, backend.url)
+                    rewrite_code_review(config, definition.scripted.gate_chain, definition.scripted.toml_keys)
+                    off = endpoints_off_the_counter(config, backend.url)
+                    if off:
+                        raise HarnessError("run %s is scripted, but its configuration could still reach past "
+                                           "the scripted backend: %s" % (definition.run_id, "; ".join(off)))
+                    yield dataclasses.replace(definition, env=definition.env + _loopback_overlay(backend.url))
+                finally:
+                    _restore(config, original)
+        except BaseException as escaping:
+            # Like _counted_endpoints (MAGI FIX S6 loop 27): the backend is joined here, so its record is
+            # complete, and it rides on the exception so the exit-3 report explains itself.
             try:
-                point_config_at(config, backend.url)
-                rewrite_code_review(config, definition.scripted.gate_chain, definition.scripted.toml_keys)
-                off = endpoints_off_the_counter(config, backend.url)
-                if off:
-                    raise HarnessError("run %s is scripted, but its configuration could still reach past "
-                                       "the scripted backend: %s" % (definition.run_id, "; ".join(off)))
-                yield dataclasses.replace(definition, env=definition.env + _loopback_overlay(backend.url))
-            finally:
-                _restore(config, original)
+                seen = backend.requests()
+            except HarnessError:
+                seen = ()
+            if seen:
+                escaping.add_note("requests the scripted backend saw before this failure: %s"
+                                  % "; ".join("%s %s" % (request.method, request.path) for request in seen))
+            raise
         scripted.append(backend.requests())
 
     def _run_setup(self, definition: RunDefinition, workspace: pathlib.Path) -> None:
