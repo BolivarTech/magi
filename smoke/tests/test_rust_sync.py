@@ -1694,7 +1694,7 @@ class ReportKeyTests(unittest.TestCase):
         read = _summary_keys_read(scenario)
         # D11-D15 widen this set in their Red, each with the keys its scenarios start reading.
         self.assertEqual({"batches_planned", "failed_batches", "context_file", "suppressed", "suppressions_unused",
-                          "findings"}, read)
+                          "findings", "suppressed_reported_by", "verdict_may_rest_on_suppressed"}, read)
         self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
 
 
@@ -1731,6 +1731,17 @@ class ReviewRulesSyncTests(unittest.TestCase):
         # `pub` while C2's Red names it, private from its Green [RD-12]: either form is the product's.
         one_definition(source, r'(?:pub )?const CAUSE_OUTSIDE: &str = "' + re.escape(runs.RULES_OUTSIDE_CAUSE) + '";',
                        "CAUSE_OUTSIDE")
+
+    def test_the_reported_despite_line_is_the_products(self) -> None:
+        # Imported here: at module level, the Red's missing module would take every test of this file down.
+        from smoke.scenarios import review_rules as rules
+        report = without_comments(_source("src/review/report.rs"))
+        # %s / %d become any format! placeholder ({}, {mage}, {n}); the literal text around them must match.
+        pattern = re.escape(rules.REPORTED_DESPITE).replace("%s", r"\{[a-z_]*\}").replace("%d", r"\{[a-z_]*\}")
+        # The product writes the line with writeln!(out, "..."); a format!("...") would be its own too.
+        opening = r'(?:format!\(|writeln!\(\s*[a-z_]+,)\s*"'
+        self.assertIsNotNone(re.search(opening + pattern + '"', report),
+                             "REPORTED_DESPITE drifted from the product's REQ-C16 line")
 
 
 class GitConfigTests(unittest.TestCase):

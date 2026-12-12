@@ -390,6 +390,127 @@ class S68Tests(unittest.TestCase):
                     self.assertEqual(Outcome.FAIL, self._outcomes(**{run_id: wrong})[rules.S68_ASSERTIONS[i]])
 
 
+class S66Tests(unittest.TestCase):
+    RESTS = [{"mage": "melchior", "verdict": "reject", "entries": [0]}]
+    DOCUMENT = _summary(response="## Review\n" + rules.REPORTED_DESPITE % ("melchior", 1) + "\n",
+                        # [CP2-4-C11] R34: only Melchior reports F135, so its entry says so.
+                        suppressed=[dict(SUPPRESSED_135, reported_by=["melchior"])],
+                        suppressed_reported_by={"melchior": 1},
+                        verdict_may_rest_on_suppressed=RESTS)
+
+    def _outcomes(self, document=DOCUMENT):
+        return support.scenario_outcomes("S66", _result("R34", document, [_chat("review")]))
+
+    def _with(self, **section):
+        document = dict(self.DOCUMENT)
+        document["code_review"] = dict(document["code_review"], **section)
+        return document
+
+    def test_the_mage_that_reported_a_suppressed_finding_is_named_everywhere(self) -> None:
+        self.assertEqual({a: Outcome.PASS for a in rules.S66_ASSERTIONS}, self._outcomes())
+
+    def test_no_count_for_the_reporting_mage_fails(self) -> None:
+        outcomes = self._outcomes(self._with(suppressed_reported_by={}))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S66_ASSERTIONS[0]])
+
+    def test_no_verdict_warning_fails(self) -> None:
+        outcomes = self._outcomes(self._with(verdict_may_rest_on_suppressed=[]))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S66_ASSERTIONS[1]])
+
+    def test_a_count_against_a_mage_that_reported_nothing_fails(self) -> None:
+        # [CP2-5-C5] S66.1's "other keys absent or 0".
+        outcomes = self._outcomes(self._with(suppressed_reported_by={"melchior": 1, "caspar": 2}))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S66_ASSERTIONS[0]])
+
+    def test_a_verdict_warning_with_the_wrong_content_fails(self) -> None:
+        # [CP2-5-C5] S66.2's content: the mage, its verdict and a non-empty entries list.
+        for wrong in ({"mage": "caspar", "verdict": "reject", "entries": [0]},
+                      {"mage": "melchior", "verdict": "approve", "entries": [0]},
+                      {"mage": "melchior", "verdict": "reject", "entries": []}):
+            with self.subTest(wrong=wrong):
+                outcomes = self._outcomes(self._with(verdict_may_rest_on_suppressed=[wrong]))
+                self.assertEqual(Outcome.FAIL, outcomes[rules.S66_ASSERTIONS[1]])
+
+    def test_a_spurious_verdict_warning_beside_the_right_one_fails(self) -> None:
+        # [CP2-13-C3] S66.2 "exactly one element": the right warning plus one for a mage that reported nothing.
+        spurious = {"mage": "caspar", "verdict": "reject", "entries": [0]}
+        outcomes = self._outcomes(self._with(verdict_may_rest_on_suppressed=self.RESTS + [spurious]))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S66_ASSERTIONS[1]])
+
+    def test_a_text_without_the_line_fails(self) -> None:
+        document = dict(self.DOCUMENT, response="## Review\n")
+        self.assertEqual(Outcome.FAIL, self._outcomes(document)[rules.S66_ASSERTIONS[2]])
+
+    def test_a_text_line_with_the_wrong_count_fails(self) -> None:
+        # [CP2-14-C4] S66.3's count: the text must say 1, as the JSON does, not merely name the mage.
+        document = dict(self.DOCUMENT, response="## Review\n" + rules.REPORTED_DESPITE % ("melchior", 2) + "\n")
+        self.assertEqual(Outcome.FAIL, self._outcomes(document)[rules.S66_ASSERTIONS[2]])
+
+    def test_a_text_line_naming_another_mage_fails(self) -> None:
+        # [CP2-16-C3] S66.3's mage half: the line must name melchior, the mage the JSON names.
+        document = dict(self.DOCUMENT, response="## Review\n" + rules.REPORTED_DESPITE % ("caspar", 1) + "\n")
+        self.assertEqual(Outcome.FAIL, self._outcomes(document)[rules.S66_ASSERTIONS[2]])
+
+    def test_a_wrong_count_for_the_reporting_mage_fails(self) -> None:
+        # [CP2-8-C5] S66.1's value: one suppressed finding reported once is 1, not one per batch.
+        outcomes = self._outcomes(self._with(suppressed_reported_by={"melchior": 2}))
+        self.assertEqual(Outcome.FAIL, outcomes[rules.S66_ASSERTIONS[0]])
+
+    def test_a_zero_count_for_a_mage_that_reported_nothing_passes(self) -> None:
+        # [CP2-12-C3] S66.1's "other keys absent or 0": the 0 corner passes like the absent one.
+        outcomes = self._outcomes(self._with(suppressed_reported_by={"melchior": 1, "caspar": 0}))
+        self.assertEqual(Outcome.PASS, outcomes[rules.S66_ASSERTIONS[0]])
+
+
+class S67Tests(unittest.TestCase):
+
+    def test_the_observation_never_judges_the_models_choice(self) -> None:
+        for reported in ({}, {"caspar": 2}):
+            document = _summary(suppressed_reported_by=reported, verdict_may_rest_on_suppressed=[])
+            findings = support.scenario_findings("S67", _result("R35", document))
+            with self.subTest(reported=reported):
+                self.assertEqual([Outcome.PASS, Outcome.PASS], [f.outcome for f in findings])
+                self.assertTrue(findings[1].detail, "an observation must carry its detail")
+
+    def test_a_failed_real_run_cannot_test(self) -> None:
+        findings = support.scenario_findings("S67", _result("R35", None, exit_code=1, stderr=b"backend down"))
+        self.assertEqual({Outcome.CANNOT_TEST}, {f.outcome for f in findings})
+
+    def test_a_report_without_the_key_fails_instead_of_reading_it_as_empty(self) -> None:
+        # [CP2-3-C13] S67.1 checks the key is present and a dict; a defaulted read would pass vacuously.
+        document = _summary(suppressed_reported_by={}, verdict_may_rest_on_suppressed=[])
+        del document["code_review"]["suppressed_reported_by"]
+        findings = support.scenario_findings("S67", _result("R35", document))
+        self.assertEqual(Outcome.FAIL, findings[0].outcome)
+
+    def test_a_report_whose_key_is_not_an_object_fails(self) -> None:
+        # [CP2-8-C5] S67.1's "is an object (dict)" half (2.G: a map mage -> integer).
+        for value in ([], None, 0):
+            with self.subTest(value=value):
+                document = _summary(suppressed_reported_by=value, verdict_may_rest_on_suppressed=[])
+                findings = support.scenario_findings("S67", _result("R35", document))
+                self.assertEqual(Outcome.FAIL, findings[0].outcome)
+
+
+class ReportedDespiteDefinitionTests(unittest.TestCase):
+
+    def test_r34_has_melchior_reject_the_covered_finding_and_the_others_approve_without_findings(self) -> None:
+        script = runs.DEFINITIONS["R34"].scripted
+        by_seat = dict(script.mages)
+        self.assertEqual(runs.MageReply("reject", (rules.F135,)), by_seat["melchior"])
+        for seat in ("balthasar", "caspar"):
+            self.assertEqual(runs.MageReply("approve"), by_seat[seat])
+        self.assertEqual((("suppress_file", runs.RULES_A),), script.toml_keys)
+
+    def test_r35_reviews_the_scripted_directory_with_the_real_trio(self) -> None:
+        definition = runs.DEFINITIONS["R35"]
+        self.assertTrue(definition.needs_trio)
+        self.assertIsNone(definition.scripted)
+        self.assertEqual(900, definition.timeout_s)
+        self.assertIn(runs.RULES_A, [path for path, _ in definition.files])
+        self.assertEqual(runs.SCRIPTED_DIR, definition.argv[-1])
+
+
 class ContextDefinitionTests(unittest.TestCase):
 
     def test_r28_is_one_byte_over_the_products_limit(self) -> None:
