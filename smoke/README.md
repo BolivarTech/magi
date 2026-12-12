@@ -322,7 +322,8 @@ invocation), and the body OpenRouter returns for an unknown model, which belongs
 D14 adds two assertions: the scaffold names its decision model (`clef:cloud` since v0.26.0,
 `clef-flash` before) with its threshold active, and
 `magi decide` answers the three-type example request with it. As of v0.24.0 the harness
-promised 43 scenarios and 127 assertions; it now declares 58 and 174 (`smoke/registry.py`).
+promised 43 scenarios and 127 assertions; the current totals are the two constants in
+`smoke/registry.py`.
 
 | Id | Invariant | Without its environment |
 |---|---|---|
@@ -350,8 +351,8 @@ in `src/defaults.rs` changes.
 ### The per-section key scenarios (v0.24.0)
 
 K1 to K3 add seven assertions (2 + 3 + 2). As of v0.24.0 the harness promised 42 scenarios and
-125 assertions, and the adoption scenario D14 raised that to 43 and 127. It now declares 58
-scenarios and 174 assertions (`smoke/registry.py`).
+125 assertions, and the adoption scenario D14 raised that to 43 and 127. The current
+totals are the two constants in `smoke/registry.py`.
 
 | Id | Invariant | Without its environment |
 |---|---|---|
@@ -563,7 +564,7 @@ so no scanner sees a key-shaped literal in the source.
 
 ### The working-RAG scenario (v0.25.0, RV07)
 
-S55 adds two assertions (55 scenarios and 164 assertions when it was added) and a third in MAGI §6 MS3 loop 9, read off the relay; S56 and S57 below add five. S58 below adds three (MAGI §6 MS3 loop 15). The harness now promises 58 scenarios and 174 assertions.
+S55 adds two assertions (55 scenarios and 164 assertions when it was added) and a third in MAGI §6 MS3 loop 9, read off the relay; S56 and S57 below add five. S58 below adds three (MAGI §6 MS3 loop 15). The current totals are the two constants in `smoke/registry.py`.
 
 | Id | Invariant | Without its environment |
 |---|---|---|
@@ -590,6 +591,25 @@ or a shape together with these scenarios.
 timeout 900 s, `TRIO_RUNS_MEASURED_S["R18"]` carries 300 s provisionally and has not been measured. R19
 never reaches a model. R20 is one batch like R18 and carries its 300 s. R21 runs three reviews under one 2 700 s clock shared by its two
 setup reviews and the measured one, so a hung setup review leaves the last less time; its declared cost is the sum, 900 s. R22 is R21's seeding plus a measured review under the same clock; it carries the same provisional sum, unmeasured, and a setup may run beside an unreachable embedder only because the setup is meant to see the live one (`RunDefinition` still refuses a setup beside a model counter or a credential rotation).
+
+### The review rounds scenarios (v0.28.0)
+
+S59 to S72 cover the round-to-round work of `code-review`: a gate model that stops answering is
+dropped after three failures, a context file and a suppression list reach the trio, and a
+suppressed finding is reported apart without costing a gate call. Their ids and what each
+protects are in "The scenarios" below.
+
+They are cheap. Every one but S67 runs against a `ScriptedBackend` (see "Adding a scenario"):
+the trio, the embedder and the gate answer from a fixed script on a loopback port, so a run
+takes seconds and costs no tokens. S67 (run R35) is the exception: it reviews with the real
+trio and records what the mages said about the suppressed findings, as an observation with no
+verdict. It is the only one of the group that is `CANNOT_TEST` without a backend.
+
+What this group does not prove, by design: S61.4 (the gate never sees the context, C-S12) passes
+vacuously, because the run it reads sends no gate request; and the TUI surface of `/code-review`
+(C-S10) needs a terminal the harness does not have. Both, plus C1, the `non_blank` merge, the
+`smoke/runs` split and the Linux CI job, are left to the suites, and the certificate says so
+(`NOT_SMOKE_COVERED_DECLARATION` in `smoke/certificate.py`).
 
 ## Out of scope
 
@@ -649,6 +669,20 @@ assumes is the exact failure this harness exists to avoid.
 | S56 | a commit review reads its documentation from that commit, never from the dirty working tree (RV21) |
 | S57 | a finding attended in a later commit reaches the trio as validated history (RV08) |
 | S58 | a review with seeded history and an unreachable embedder declares the degradation for its history layer and still delivers its report (RV07, RV-S8); the live run is part of SMOKE #2 |
+| S59 | a gate model that fails on the server three times in a row is dropped and reported, and the next model decides (REQ-G01, G03) |
+| S60 | when the dropped model was the last eligible one, the remaining findings are `unfiltered` with cause `server failures` (REQ-G07) |
+| S61 | the context file reaches every batch of a multi-batch review and the gate never receives it (REQ-C01, C12) |
+| S62 | a one-line key in the context is masked and a key block is refused before any model call (REQ-C02) |
+| S63 | a context over the size limit is refused before any model call, naming the limit (REQ-C04) |
+| S64 | the suppression file follows CLI over toml, and an outside or missing path is refused (REQ-C09, C11) |
+| S65 | a suppressed finding is reported apart, skips the gate, and every entry reaches the trio (REQ-C06, C07, C15) |
+| S66 | the mage that reported a suppressed finding is counted, warned about and named (REQ-C16) |
+| S67 | observation only: what the real trio reports against the suppression list, with no verdict |
+| S68 | an unknown key, an empty reason and a too broad entry are load errors before any model call (REQ-C08, C13) |
+| S69 | a rules file changed by the reviewed commit is named, and one it leaves alone is not (REQ-C14) |
+| S70 | the working tree's rules file is applied, and an uncommitted or untracked one is named (REQ-C17) |
+| S71 | the agent tool takes a context path and the toml's suppressions, and refuses a `suppress` field (REQ-C09) |
+| S72 | a review given no context and no suppression file reports as v0.27.2 did, plus the new keys empty or `null` (REQ-C10) |
 
 The `decide` scenarios D1 to D10 are listed under "The decide scenarios" above. K1 to K3 are listed under "The per-section key scenarios".
 
@@ -696,6 +730,17 @@ Four rules every scenario obeys:
 - **Never assert on what the model answered.** Assert on what the product did: did it
   persist, did it inject, did it redact, what shape is the JSON, how many tokens went in.
   Record the model's answer as an observation with no verdict.
+
+**When the scenario needs a model to behave in a particular way, use `ScriptedBackend`.** A
+mage that must vote `reject`, or a gate model that must fail three times running, cannot be
+asked of a real model. `ScriptedBackend` (`smoke/runs/scripted.py`, reached through
+`smoke.runs`) is a loopback server that answers from a `Script` the scenario writes and keeps
+every request it received. It imitates only the wires a code review speaks: a trio seat
+(`POST …/api/chat`, native wire, picked by the seat marker in the system message), the
+capability probe (`/api/show`, `/api/tags`), the embedder (`POST …/embeddings`) and the gate
+(`POST …/systemone`); the principal agent's `…/chat/completions` stream is scripted too, for
+the tool scenario. Anything else gets a 404. It proves what the product does with an answer,
+never what a model would answer: for that, the scenario records an observation instead.
 
 Anchor each scenario to a requirement or a documented invariant. One with no anchor is
 surplus. A checkable requirement with no scenario is a declared hole.
