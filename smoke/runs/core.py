@@ -1907,6 +1907,15 @@ DEFINITIONS: dict[str, RunDefinition] = {
     "R45": _tool_review_definition("R45", {"path": SCRIPTED_DIR, "context": _TOOL_OUTSIDE_CONTEXT}),
     "R46": _tool_review_definition("R46", {"path": SCRIPTED_DIR}, (("suppress_file", RULES_A),)),
     "R45b": _tool_review_definition("R45b", {"path": SCRIPTED_DIR, "context": _TOOL_NEVER_SENT_CONTEXT}),
+    # R47 feeds S72 (C-S8): the scripted review with no context, no suppression file and no toml key, so
+    # the report is v0.27.2's plus the new keys empty. R33 and R43 stay unassigned.
+    "R47": RunDefinition(
+        run_id="R47",
+        argv=SCRIPTED_REVIEW_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        files=scripted_source_files(),
+        scripted=_suppression_script()),
 }
 
 

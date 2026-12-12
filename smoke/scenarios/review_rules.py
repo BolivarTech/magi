@@ -35,6 +35,9 @@ or nothing at all is read off the bytes that left the process:
   one applied; a file modified there or never committed is named under
   ``rules_files_uncommitted`` and in the text's warning line (the untracked one is
   applied too); a clean file raises no such warning.
+* S72 (R47, C-S8): a review given no context and no suppression file keeps the v0.27.2 report: the
+  new summary keys are present and empty (the two file paths ``null``), the text has no
+  ``## Suppressed`` section and both findings stay in the main list.
 
 A refusal is one definition here (:func:`_refused`): the misuse exit **and** no
 model call, so a crash before the first request never reads as one. A review is
@@ -45,6 +48,8 @@ The copies of the product's limit and cause are pinned against
 (``ReviewRulesSyncTests``), and the summary keys read here by
 ``ReportKeyTests``.
 """
+
+import re
 
 from smoke import runs
 from smoke.errors import HarnessError, ProductOutputError
@@ -104,6 +109,10 @@ S70_ASSERTIONS = (
     "a suppression file modified in the working tree is named under code_review.rules_files_uncommitted",
     "a suppression file never committed is named under code_review.rules_files_uncommitted",
     "a clean suppression file raises no uncommitted warning",
+)
+S72_ASSERTIONS = (
+    "without options the new keys are present and empty: no suppression, no rules file, no dropped model",
+    "without options the text report has no Suppressed section and both findings stay in the main list",
 )
 
 #: Copy of MAX_CONTEXT_FILE_BYTES (B); test_rust_sync.py fails on drift.
@@ -317,6 +326,8 @@ def _judge(texts, run):
         return _check_s69(run)
     if texts is S70_ASSERTIONS:
         return _check_s70(run)
+    if texts is S72_ASSERTIONS:
+        return _reviewed(texts, range(len(texts)), "R47", run)
     return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD,))
             for index, run_id in zip(range(len(texts)), ("R36", "R37", "R38"))]
 
@@ -346,12 +357,12 @@ def _reviewed(texts, indexes, run_id, run):
 
     The one place the summary and the text report are read: every scenario that judges a
     completed review (S61 over R25, S64 over R29 and R30, S65 over R29, S66 over R34, S67 over
-    R35, S69 over R39 and R40, S70 over R41, R42 and R40) goes through here.
+    R35, S69 over R39 and R40, S70 over R41, R42 and R40, S72 over R47) goes through here.
 
     Args:
         texts: The scenario's assertion texts.
         indexes: The positions in *texts* this run feeds.
-        run_id: The run (``R25``, ``R29``, ``R30``, ``R34``, ``R35`` or ``R39`` to ``R42``); with *texts*,
+        run_id: The run (``R25``, ``R29``, ``R30``, ``R34``, ``R35``, ``R39`` to ``R42`` or ``R47``); with *texts*,
             picks the checks.
         run: Its ``RunResult``, or ``None``.
 
@@ -394,6 +405,8 @@ def _reviewed(texts, indexes, run_id, run):
         return _check_s69_run(run_id, section, text)
     if texts is S70_ASSERTIONS:
         return _check_s70_run(run_id, section, text)
+    if texts is S72_ASSERTIONS:
+        return _check_s72(section, text, run.output.stdout)
     if run_id == "R29":
         return [_check_s64_toml(section)]
     return [_check_s64_option(section)]
@@ -842,6 +855,67 @@ def _check_s70(pair):
             + _reviewed(texts, (3,), "R40", pair.get("R40")))
 
 
+def _null_present(stdout, key):
+    """Whether the review's stdout carries *key* with the value ``null``.
+
+    ``section.get`` cannot tell an absent key from a ``null`` one, and S72 needs the difference: the
+    spec fixes both paths as ``null``, present. The raw document is read for it.
+
+    Args:
+        stdout: The review's standard output, as bytes.
+        key: A summary key (a literal of the caller).
+
+    Returns:
+        bool: ``True`` when ``"<key>": null`` appears, whatever the whitespace around the colon. Declared
+        limit: the same key null in another object of the document would also match; the product's
+        summary holds each of these keys once.
+    """
+    return re.search(b'"' + re.escape(key.encode("utf-8")) + b'"\\s*:\\s*null', stdout) is not None
+
+
+def _check_s72(section, text, stdout):
+    """Judge S72 over R47's summary, text report and raw stdout.
+
+    S72.1 holds when every new list or map key is present and empty, ``gate_dropped`` included, and both
+    file paths are present as ``null``. S72.2 holds when the text has no ``## Suppressed`` section and the
+    locations of ``findings`` are exactly F135's and F151's, by membership and not by count.
+
+    Args:
+        section: The ``code_review`` summary (``{}`` when absent).
+        text: The text report (``""`` when absent).
+        stdout: The review's standard output, as bytes.
+
+    Returns:
+        list: One :class:`Finding` per entry of :data:`S72_ASSERTIONS`, in order.
+    """
+    texts, run_id = S72_ASSERTIONS, "R47"
+    empty = (section.get("suppressed") == [] and section.get("suppressions_unused") == []
+             and section.get("suppressed_reported_by") == {}
+             and section.get("verdict_may_rest_on_suppressed") == []
+             and section.get("rules_files_in_change") == [] and section.get("rules_files_uncommitted") == []
+             and section.get("gate_dropped") == [])
+    unset = (section.get("context_file") is None and _null_present(stdout, "context_file")
+             and section.get("suppress_file") is None and _null_present(stdout, "suppress_file"))
+    found = _entries(section.get("findings"))
+    exact = (any(_at(entry, F135) for entry in found) and any(_at(entry, F151) for entry in found)
+             and all(_at(entry, F135) or _at(entry, F151) for entry in found))
+    return [
+        _verdict(texts, 0, run_id, empty and unset,
+                 "the new keys are not all present and empty: suppressed=%r suppressions_unused=%r "
+                 "suppressed_reported_by=%r verdict_may_rest_on_suppressed=%r rules_files_in_change=%r "
+                 "rules_files_uncommitted=%r gate_dropped=%r; context_file=%r suppress_file=%r "
+                 "(expected null, present)"
+                 % (section.get("suppressed"), section.get("suppressions_unused"),
+                    section.get("suppressed_reported_by"), section.get("verdict_may_rest_on_suppressed"),
+                    section.get("rules_files_in_change"), section.get("rules_files_uncommitted"),
+                    section.get("gate_dropped"), section.get("context_file"), section.get("suppress_file"))),
+        _verdict(texts, 1, run_id, SUPPRESSED_HEADING not in text and exact,
+                 "the text %s %r and findings are %r, expected exactly the locations of %s:%s and %s:%s"
+                 % ("holds" if SUPPRESSED_HEADING in text else "lacks", SUPPRESSED_HEADING, found,
+                    F135.get("file"), F135.get("line"), F151.get("file"), F151.get("line"))),
+    ]
+
+
 def _check_s67(section):
     """Judge S67 over R35's summary: the key is there and an object; the rest is observed.
 
@@ -991,3 +1065,16 @@ def an_uncommitted_suppression_file_is_applied_and_named(run):
         Finding: One per entry of :data:`S70_ASSERTIONS`, in that order.
     """
     yield from _judge(S70_ASSERTIONS, run)
+
+
+@scenario("S72", assertions=S72_ASSERTIONS, run="R47")
+def a_review_without_options_keeps_the_v0_27_2_report(run):
+    """Check that a review given no context and no suppression file reports as v0.27.2 did, plus empty new keys.
+
+    Args:
+        run: R47's ``RunResult``, or ``None``.
+
+    Yields:
+        Finding: One per entry of :data:`S72_ASSERTIONS`, in that order.
+    """
+    yield from _judge(S72_ASSERTIONS, run)
