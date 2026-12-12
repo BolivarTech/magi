@@ -1693,7 +1693,8 @@ class ReportKeyTests(unittest.TestCase):
         _require_one_summary_binding(scenario)
         read = _summary_keys_read(scenario)
         # D11-D15 widen this set in their Red, each with the keys its scenarios start reading.
-        self.assertEqual({"batches_planned", "failed_batches", "context_file"}, read)
+        self.assertEqual({"batches_planned", "failed_batches", "context_file", "suppressed", "suppressions_unused",
+                          "findings"}, read)
         self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
 
 
@@ -1723,6 +1724,13 @@ class ReviewRulesSyncTests(unittest.TestCase):
         limit = one_definition(source, r"pub const MAX_CONTEXT_FILE_BYTES: usize = ([\d_]+);",
                                "MAX_CONTEXT_FILE_BYTES")
         self.assertEqual(rules.MAX_CONTEXT_FILE_BYTES, int(limit.group(1).replace("_", "")))
+
+    def test_the_outside_workspace_cause_is_the_products(self) -> None:
+        from smoke import runs
+        source = without_comments(_source("src/review/rules.rs"))
+        # `pub` while C2's Red names it, private from its Green [RD-12]: either form is the product's.
+        one_definition(source, r'(?:pub )?const CAUSE_OUTSIDE: &str = "' + re.escape(runs.RULES_OUTSIDE_CAUSE) + '";',
+                       "CAUSE_OUTSIDE")
 
 
 class GitConfigTests(unittest.TestCase):

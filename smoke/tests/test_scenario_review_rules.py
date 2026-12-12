@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import tomllib
 import unittest
 
 from smoke import runs
@@ -156,6 +157,239 @@ class S63Tests(unittest.TestCase):
         self.assertEqual(Outcome.FAIL, support.scenario_outcomes("S63", result)[rules.S63_ASSERTIONS[0]])
 
 
+SUPPRESSED_135 = {"file": "scripted/config.py", "line": 135, "severity": "warning",
+                  "titles": ["Config change breaks deployments"], "categories": ["logic-error"],
+                  "reason": "ratified-on-round-12", "entry": 1, "suppress_file": "rules/a.toml",
+                  "reported_by": ["balthasar", "caspar", "melchior"]}
+UNUSED = {"entry": 2, "file": "scripted/nothing.py", "suppress_file": "rules/a.toml"}
+KEPT_151 = {"file": "scripted/app.py", "line": 151, "title": "Root logger propagation"}
+
+
+class S65Tests(unittest.TestCase):
+    DOCUMENT = _summary(response="## Suppressed\n- scripted/config.py:135 (ratified-on-round-12)\n",
+                        suppressed=[SUPPRESSED_135], suppressions_unused=[UNUSED], findings=[KEPT_151])
+    REQUESTS = [_chat("review scripted/config.py\nratified-on-round-12\nstale entry"),  # [CP2-4-C10]
+                _req("/v1/systemone", {"state": {"title": "Root logger propagation"}})]
+
+    def _outcomes(self, document=DOCUMENT, requests=REQUESTS):
+        return support.scenario_outcomes("S65", _result("R29", document, requests))
+
+    def test_a_suppression_applied_and_reported_passes(self) -> None:
+        self.assertEqual({a: Outcome.PASS for a in rules.S65_ASSERTIONS}, self._outcomes())
+
+    def test_a_suppressed_finding_still_in_the_main_list_fails(self) -> None:
+        document = dict(self.DOCUMENT)
+        document["code_review"] = dict(document["code_review"],
+                                       findings=[KEPT_151, {"file": "scripted/config.py", "line": 135}])
+        self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[1]])
+
+    def test_a_suppressed_finding_sent_to_the_gate_fails(self) -> None:
+        requests = self.REQUESTS + [_req("/v1/systemone", {"state": {"title": "Config change breaks deployments"}})]
+        self.assertEqual(Outcome.FAIL, self._outcomes(requests=requests)[rules.S65_ASSERTIONS[2]])
+
+    def test_a_kept_finding_sharing_only_the_file_or_only_the_line_passes(self) -> None:
+        # [CP2-12-C4] S65.2 matches the (file, line) pair: each field alone is not the suppressed finding.
+        for other in ({"file": "scripted/config.py", "line": 140}, {"file": "scripted/app.py", "line": 135}):
+            with self.subTest(other=other):
+                document = dict(self.DOCUMENT)
+                document["code_review"] = dict(document["code_review"], findings=[KEPT_151, other])
+                self.assertEqual(Outcome.PASS, self._outcomes(document=document)[rules.S65_ASSERTIONS[1]])
+
+    def test_a_gate_that_never_ran_fails_the_gate_assertion_instead_of_passing_vacuously(self) -> None:
+        self.assertEqual(Outcome.FAIL, self._outcomes(requests=self.REQUESTS[:1])[rules.S65_ASSERTIONS[2]])
+
+    def test_entries_missing_from_the_prompt_fail(self) -> None:
+        requests = [_chat("review scripted/config.py")] + self.REQUESTS[1:]
+        self.assertEqual(Outcome.FAIL, self._outcomes(requests=requests)[rules.S65_ASSERTIONS[5]])
+
+    def test_a_prompt_with_only_the_applied_entry_fails(self) -> None:
+        # [CP2-4-C10] DD5: every entry reaches every batch, the unused one too.
+        requests = [_chat("review scripted/config.py\nratified-on-round-12")] + self.REQUESTS[1:]
+        self.assertEqual(Outcome.FAIL, self._outcomes(requests=requests)[rules.S65_ASSERTIONS[5]])
+
+    def test_an_unused_entry_not_reported_fails(self) -> None:
+        document = dict(self.DOCUMENT)
+        document["code_review"] = dict(document["code_review"], suppressions_unused=[])
+        self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[3]])
+
+    def test_a_suppressed_text_with_the_reason_but_no_section_fails(self) -> None:
+        # [RD9-P2] S65.5 needs the section and the reason, each on its own.
+        document = dict(self.DOCUMENT, response="- scripted/config.py:135 (ratified-on-round-12)\n")
+        self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[4]])
+
+    def test_a_prompt_with_only_the_stale_entry_fails(self) -> None:
+        # [RD9-P2] S65.6: the applied entry's reason must reach the prompt as well.
+        requests = [_chat("review scripted/config.py\nstale entry")] + self.REQUESTS[1:]
+        self.assertEqual(Outcome.FAIL, self._outcomes(requests=requests)[rules.S65_ASSERTIONS[5]])
+
+    def test_a_suppressed_entry_without_its_reason_fails(self) -> None:
+        document = dict(self.DOCUMENT)
+        document["code_review"] = dict(document["code_review"],
+                                       suppressed=[dict(SUPPRESSED_135, reason="other")])
+        self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[0]])
+
+    def test_a_text_report_without_the_suppressed_section_fails(self) -> None:
+        document = dict(self.DOCUMENT, response="## Review\n")
+        self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[4]])
+
+    def test_a_suppressed_entry_with_a_wrong_field_fails(self) -> None:
+        # [CP2-8-C4] S65.1's other sub-clauses (REQ-C06, PM-C8): file, line, suppress_file, entry present.
+        without_entry = {k: v for k, v in SUPPRESSED_135.items() if k != "entry"}
+        for wrong in (dict(SUPPRESSED_135, file="scripted/app.py"), dict(SUPPRESSED_135, line=136),
+                      dict(SUPPRESSED_135, suppress_file="rules/b.toml"), without_entry):
+            with self.subTest(wrong=wrong):
+                document = dict(self.DOCUMENT)
+                document["code_review"] = dict(document["code_review"], suppressed=[wrong])
+                self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[0]])
+
+    def test_an_unused_entry_with_a_wrong_field_fails(self) -> None:
+        # [CP2-8-C4] S65.4's file and suppress_file halves (REQ-C07).
+        for wrong in (dict(UNUSED, file="scripted/other.py"), dict(UNUSED, suppress_file="rules/b.toml")):
+            with self.subTest(wrong=wrong):
+                document = dict(self.DOCUMENT)
+                document["code_review"] = dict(document["code_review"], suppressions_unused=[wrong])
+                self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[3]])
+
+    def test_a_suppressed_section_without_the_reason_fails(self) -> None:
+        # [CP2-8-C4] S65.5's REASON_SENTINEL half.
+        document = dict(self.DOCUMENT, response="## Suppressed\n- scripted/config.py:135\n")
+        self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S65_ASSERTIONS[4]])
+
+    def test_no_trio_request_reviewing_the_file_fails(self) -> None:
+        # [CP2-8-C4] S65.6 is not vacuous: at least one trio request reviews scripted/config.py.
+        requests = [_chat("review scripted/app.py\nratified-on-round-12\nstale entry")] + self.REQUESTS[1:]
+        self.assertEqual(Outcome.FAIL, self._outcomes(requests=requests)[rules.S65_ASSERTIONS[5]])
+
+    def test_one_request_reviewing_the_file_without_the_entries_fails(self) -> None:
+        # [CP2-11-C3] S65.6's «every» half (DD5): one of two requests reviewing the file lacks the entries.
+        requests = [self.REQUESTS[0], _chat("review scripted/config.py\nsecond batch")] + self.REQUESTS[1:]
+        self.assertEqual(Outcome.FAIL, self._outcomes(requests=requests)[rules.S65_ASSERTIONS[5]])
+
+
+SUPPRESSED_151_B = {"file": "scripted/app.py", "line": 151, "severity": "warning",
+                    "titles": ["Root logger propagation"], "categories": ["error-handling"],
+                    "reason": "b-only", "entry": 1, "suppress_file": "rules/b.toml",
+                    "reported_by": ["balthasar", "caspar", "melchior"]}
+KEPT_135 = {"file": "scripted/config.py", "line": 135, "title": "Config change breaks deployments"}
+
+
+class S64Tests(unittest.TestCase):
+
+    def _runs(self, r29=None, r30=None, r31=None, r32=None):
+        return {
+            "R29": r29 or _result("R29", _summary(suppressed=[SUPPRESSED_135], findings=[KEPT_151])),
+            "R30": r30 or _result("R30", _summary(suppressed=[SUPPRESSED_151_B], findings=[KEPT_135])),
+            "R31": r31 or _result("R31", None, (PROBE,), exit_code=2,
+                                  stderr=b"--suppress ../outside.toml: is outside the workspace"),
+            "R32": r32 or _result("R32", None, (PROBE,), exit_code=2, stderr=b"context_file: not found"),
+        }
+
+    def _outcomes(self, **runs_):
+        return {f.assertion: f.outcome for f in support.scenario_findings("S64", self._runs(**runs_))}
+
+    def test_the_toml_the_option_and_both_refusals_pass(self) -> None:
+        self.assertEqual({a: Outcome.PASS for a in rules.S64_ASSERTIONS}, self._outcomes())
+
+    def test_a_toml_suppression_that_did_not_apply_fails(self) -> None:
+        r29 = _result("R29", _summary(suppressed=[], findings=[KEPT_151, KEPT_135]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r29=r29)[rules.S64_ASSERTIONS[0]])
+
+    def test_the_toml_file_still_applied_beside_the_option_fails(self) -> None:
+        r30 = _result("R30", _summary(suppressed=[SUPPRESSED_135], findings=[KEPT_151]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r30=r30)[rules.S64_ASSERTIONS[1]])
+
+    def test_an_option_that_suppressed_nothing_fails(self) -> None:
+        # [CP2-4-C9] S64.2 is not vacuous: --suppress dropped altogether keeps both findings.
+        r30 = _result("R30", _summary(suppressed=[], findings=[KEPT_151, KEPT_135]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r30=r30)[rules.S64_ASSERTIONS[1]])
+
+    def test_a_missing_context_that_reached_the_trio_fails(self) -> None:
+        # [CP2-4-C9] S64.4's «before any model call», as S64.3 has.
+        r32 = _result("R32", None, (PROBE, _chat("review")), exit_code=2, stderr=b"context_file: not found")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r32=r32)[rules.S64_ASSERTIONS[3]])
+
+    def test_an_outside_path_that_reached_the_trio_fails(self) -> None:
+        r31 = _result("R31", None, (PROBE, _chat("review")), exit_code=2,
+                      stderr=b"--suppress ../outside.toml: is outside the workspace")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r31=r31)[rules.S64_ASSERTIONS[2]])
+
+    def test_an_outside_path_refusal_that_does_not_name_the_option_fails(self) -> None:
+        # [CP2-5-C4] S64.3's naming half, the analogue of S64.4's below.
+        r31 = _result("R31", None, (PROBE,), exit_code=2, stderr=b"is outside the workspace")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r31=r31)[rules.S64_ASSERTIONS[2]])
+
+    def test_an_outside_path_refused_only_as_missing_fails(self) -> None:
+        # [CP2-9-C1] S64.3's cause half: with the containment check gone, the absent ../outside.toml
+        # is refused as missing, and that is not the refusal C-S9 asks for.
+        r31 = _result("R31", None, (PROBE,), exit_code=2, stderr=b"--suppress ../outside.toml: does not exist")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r31=r31)[rules.S64_ASSERTIONS[2]])
+
+    def test_a_missing_context_refusal_that_does_not_name_the_key_fails(self) -> None:
+        r32 = _result("R32", None, (PROBE,), exit_code=2, stderr=b"not found")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r32=r32)[rules.S64_ASSERTIONS[3]])
+
+    def test_a_toml_suppression_attributed_to_another_file_fails(self) -> None:
+        # [CP2-8-C4] S64.1's suppress_file half (PM-C8).
+        r29 = _result("R29", _summary(suppressed=[dict(SUPPRESSED_135, suppress_file="rules/b.toml")],
+                                      findings=[KEPT_151]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r29=r29)[rules.S64_ASSERTIONS[0]])
+
+    def test_an_option_run_that_lost_or_kept_the_wrong_finding_fails(self) -> None:
+        # [CP2-8-C4] S64.2's «F135 in findings» (a finding is never deleted) and «F151 not in findings» halves.
+        for findings in ([], [KEPT_135, KEPT_151]):
+            with self.subTest(findings=findings):
+                r30 = _result("R30", _summary(suppressed=[SUPPRESSED_151_B], findings=findings))
+                self.assertEqual(Outcome.FAIL, self._outcomes(r30=r30)[rules.S64_ASSERTIONS[1]])
+
+    def test_an_option_run_with_a_foreign_suppression_beside_f151_fails(self) -> None:
+        # [RD9-P2] S64.2 «all of them RULES_B»: one suppression of the toml's file beside F151 is still a FAIL.
+        r30 = _result("R30", _summary(suppressed=[SUPPRESSED_151_B, dict(SUPPRESSED_135, line=136)],
+                                      findings=[KEPT_135]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r30=r30)[rules.S64_ASSERTIONS[1]])
+
+    def test_an_option_run_whose_suppression_is_not_f151_fails(self) -> None:
+        # [RD9-P2] S64.2 «one of them is F151».
+        r30 = _result("R30", _summary(suppressed=[dict(SUPPRESSED_151_B, line=152)], findings=[KEPT_135]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r30=r30)[rules.S64_ASSERTIONS[1]])
+
+
+class S68Tests(unittest.TestCase):
+    STDERR = b"rules/bad.toml: invalid suppression entry"
+
+    def _runs(self, **overrides):
+        base = {run_id: _result(run_id, None, (PROBE,), exit_code=2, stderr=self.STDERR)
+                for run_id in ("R36", "R37", "R38")}
+        base.update(overrides)
+        return base
+
+    def _outcomes(self, **overrides):
+        return {f.assertion: f.outcome for f in support.scenario_findings("S68", self._runs(**overrides))}
+
+    def test_three_load_errors_before_any_model_call_pass(self) -> None:
+        self.assertEqual({a: Outcome.PASS for a in rules.S68_ASSERTIONS}, self._outcomes())
+
+    def test_a_refusal_that_does_not_name_the_file_fails(self) -> None:
+        r36 = _result("R36", None, (PROBE,), exit_code=2, stderr=b"invalid suppression entry")
+        self.assertEqual(Outcome.FAIL, self._outcomes(R36=r36)[rules.S68_ASSERTIONS[0]])
+
+    def test_an_empty_reason_that_was_reviewed_fails(self) -> None:
+        r37 = _result("R37", _summary(), (PROBE, _chat("review")), exit_code=0)
+        self.assertEqual(Outcome.FAIL, self._outcomes(R37=r37)[rules.S68_ASSERTIONS[1]])
+
+    def test_a_too_broad_entry_that_reached_a_model_fails(self) -> None:
+        r38 = _result("R38", None, (PROBE, _chat("review")), exit_code=2, stderr=self.STDERR)
+        self.assertEqual(Outcome.FAIL, self._outcomes(R38=r38)[rules.S68_ASSERTIONS[2]])
+
+    def test_every_load_error_assertion_breaks_on_each_half(self) -> None:
+        # [CP2-8-C4] Each S68.n judges its own run on both halves: the refusal and the named file.
+        for i, run_id in enumerate(("R36", "R37", "R38")):
+            unnamed = _result(run_id, None, (PROBE,), exit_code=2, stderr=b"invalid suppression entry")
+            reviewed = _result(run_id, _summary(), (PROBE, _chat("review")), exit_code=0, stderr=self.STDERR)
+            for case, wrong in (("unnamed", unnamed), ("reviewed", reviewed)):
+                with self.subTest(run=run_id, case=case):
+                    self.assertEqual(Outcome.FAIL, self._outcomes(**{run_id: wrong})[rules.S68_ASSERTIONS[i]])
+
+
 class ContextDefinitionTests(unittest.TestCase):
 
     def test_r28_is_one_byte_over_the_products_limit(self) -> None:
@@ -166,6 +400,17 @@ class ContextDefinitionTests(unittest.TestCase):
         total = sum(len(b) for p, b in runs.DEFINITIONS["R25"].files if p != runs.CONTEXT_PATH)
         need = 3 * int(runs.SCRIPTED_WINDOW_TOKENS * runs.BATCH_WINDOW_FRACTION) * runs.BYTES_PER_TOKEN
         self.assertGreaterEqual(total, need)
+
+    def test_every_suppression_file_the_runs_write_is_valid_toml(self) -> None:
+        for run_id in ("R29", "R30", "R31", "R32", "R36", "R37", "R38"):
+            for path, body in runs.DEFINITIONS[run_id].files:
+                if path.endswith(".toml"):
+                    with self.subTest(run=run_id, path=path):
+                        tomllib.loads(body.decode("utf-8"))
+
+    def test_rules_a_holds_exactly_two_entries(self) -> None:
+        (path, body), = [f for f in runs.DEFINITIONS["R29"].files if f[0] == runs.RULES_A]
+        self.assertEqual(2, len(tomllib.loads(body.decode("utf-8"))["suppress"]))
 
     def test_no_scripted_run_carries_a_seat_marker_in_its_files(self) -> None:
         # [CP2-6-C4] Guard of the [CP2-3-C10] authoring rule: a marker in a file that reaches the prompt makes
