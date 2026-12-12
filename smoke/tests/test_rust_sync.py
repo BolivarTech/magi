@@ -1694,7 +1694,8 @@ class ReportKeyTests(unittest.TestCase):
         read = _summary_keys_read(scenario)
         # D11-D15 widen this set in their Red, each with the keys its scenarios start reading.
         self.assertEqual({"batches_planned", "failed_batches", "context_file", "suppressed", "suppressions_unused",
-                          "findings", "suppressed_reported_by", "verdict_may_rest_on_suppressed"}, read)
+                          "findings", "suppressed_reported_by", "verdict_may_rest_on_suppressed",
+                          "rules_files_in_change", "rules_files_uncommitted"}, read)
         self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
 
 
@@ -1742,6 +1743,14 @@ class ReviewRulesSyncTests(unittest.TestCase):
         opening = r'(?:format!\(|writeln!\(\s*[a-z_]+,)\s*"'
         self.assertIsNotNone(re.search(opening + pattern + '"', report),
                              "REPORTED_DESPITE drifted from the product's REQ-C16 line")
+
+    def test_the_rules_file_warning_lines_are_the_products(self) -> None:
+        from smoke.scenarios import review_rules as rules
+        report = without_comments(_source("src/review/report.rs"))
+        for line in (rules.CHANGED_WARNING, rules.UNCOMMITTED_WARNING):
+            with self.subTest(line=line):
+                # The text before the list; the product may write ": " inside its format string.
+                self.assertIn('"' + line.rstrip(": "), report, "a C6 warning line drifted from the scenarios")
 
 
 class GitConfigTests(unittest.TestCase):

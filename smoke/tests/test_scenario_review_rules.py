@@ -548,3 +548,224 @@ class ContextDefinitionTests(unittest.TestCase):
                 for seat in runs.SEATS:
                     with self.subTest(run=run_id, path=path, seat=seat):
                         self.assertNotIn(runs.SEAT_MARKER % seat, text)
+
+
+WARNED = "## Review\nrules files changed by the reviewed change: rules/a.toml\n"
+UNCOMMITTED = "## Review\nrules files with uncommitted changes: rules/a.toml\n"
+# [CP2-12-C1] A warning line of the right key that names another path: it neither warns about rules/a.toml
+# (presence FAILs) nor names it (absence PASSes).
+OTHER_WARNED = "## Review\nrules files changed by the reviewed change: rules/other.toml\n"
+OTHER_UNCOMMITTED = "## Review\nrules files with uncommitted changes: rules/other.toml\n"
+SUPPRESSED_151_V2 = dict(SUPPRESSED_151_B, reason="b-only-v2", suppress_file="rules/a.toml")
+# [CP2-9-C2] What a real R39-R42 report says about rules/a.toml outside any warning line (C6: C19 line and
+# the Suppressed section): neither a presence nor an absence judgment may read it as a warning.
+MENTIONS = ("## Review\nsuppression file: rules/a.toml\n\n## Suppressed\n"
+            "- [warning] scripted/config.py:135 Config change breaks deployments [logic-error]; "
+            "suppressed by entry 1 of rules/a.toml: ratified-on-round-12 (reported by balthasar, caspar, melchior)\n")
+
+
+class S69Tests(unittest.TestCase):
+
+    def _runs(self, r39=None, r40=None):
+        return {"R39": r39 or _result("R39", _summary(response=WARNED, rules_files_in_change=["rules/a.toml"])),
+                "R40": r40 or _result("R40", _summary(rules_files_in_change=[], rules_files_uncommitted=[]))}
+
+    def _outcomes(self, **runs_):
+        return {f.assertion: f.outcome for f in support.scenario_findings("S69", self._runs(**runs_))}
+
+    def test_a_changed_file_named_and_an_untouched_one_silent_pass(self) -> None:
+        self.assertEqual({a: Outcome.PASS for a in rules.S69_ASSERTIONS}, self._outcomes())
+
+    def test_a_changed_file_missing_from_the_text_fails(self) -> None:
+        r39 = _result("R39", _summary(rules_files_in_change=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r39=r39)[rules.S69_ASSERTIONS[0]])
+
+    def test_an_untouched_file_named_fails(self) -> None:
+        r40 = _result("R40", _summary(response=WARNED, rules_files_in_change=["rules/a.toml"],
+                                      rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r40=r40)[rules.S69_ASSERTIONS[1]])
+
+    def test_an_untouched_file_warned_only_in_the_text_fails(self) -> None:
+        # [CP2-2-C12] Absence is judged on the key and on the text.
+        r40 = _result("R40", _summary(response=WARNED, rules_files_in_change=[], rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r40=r40)[rules.S69_ASSERTIONS[1]])
+
+    def test_a_changed_file_warned_only_in_the_text_fails(self) -> None:
+        # [CP2-7-C6] Presence is judged on the key AND on the text: the key half.
+        r39 = _result("R39", _summary(response=WARNED, rules_files_in_change=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r39=r39)[rules.S69_ASSERTIONS[0]])
+
+    def test_an_untouched_file_named_only_in_the_key_fails(self) -> None:
+        # [RD9-P3] Absence is judged on the key and on the text: the key half.
+        r40 = _result("R40", _summary(response="## Review\n", rules_files_in_change=["rules/a.toml"],
+                                      rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r40=r40)[rules.S69_ASSERTIONS[1]])
+
+    def test_an_untouched_file_mentioned_outside_a_warning_line_passes(self) -> None:
+        # [CP2-9-C2] Absence reads warning lines only: the real R40 names the file in other lines.
+        r40 = _result("R40", _summary(response=MENTIONS, rules_files_in_change=[], rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.PASS, self._outcomes(r40=r40)[rules.S69_ASSERTIONS[1]])
+
+    def test_a_changed_file_mentioned_only_outside_a_warning_line_fails(self) -> None:
+        # [CP2-9-C2] Presence reads warning lines only: the C19 line alone is not the REQ-C14 warning.
+        r39 = _result("R39", _summary(response=MENTIONS, rules_files_in_change=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r39=r39)[rules.S69_ASSERTIONS[0]])
+
+    def test_a_changed_file_warning_that_names_another_path_fails(self) -> None:
+        # [CP2-12-C1] Presence needs THIS path in a warning line of the key, not just a warning line.
+        r39 = _result("R39", _summary(response=OTHER_WARNED, rules_files_in_change=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r39=r39)[rules.S69_ASSERTIONS[0]])
+
+    def test_an_untouched_file_beside_a_warning_for_another_path_passes(self) -> None:
+        # [CP2-12-C1] Absence: a warning line of the key that names another path does not name this one.
+        r40 = _result("R40", _summary(response=OTHER_WARNED, rules_files_in_change=[], rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.PASS, self._outcomes(r40=r40)[rules.S69_ASSERTIONS[1]])
+
+
+class S70Tests(unittest.TestCase):
+
+    def _runs(self, r41=None, r42=None, r40=None):
+        return {
+            "R41": r41 or _result("R41", _summary(response=UNCOMMITTED, suppressed=[SUPPRESSED_151_V2],
+                                                  rules_files_uncommitted=["rules/a.toml"],
+                                                  rules_files_in_change=[])),  # [RD3-P1]
+            "R42": r42 or _result("R42", _summary(response=UNCOMMITTED, suppressed=[SUPPRESSED_135],
+                                                  rules_files_uncommitted=["rules/a.toml"])),
+            "R40": r40 or _result("R40", _summary(rules_files_in_change=[], rules_files_uncommitted=[])),
+        }
+
+    def _outcomes(self, **runs_):
+        return {f.assertion: f.outcome for f in support.scenario_findings("S70", self._runs(**runs_))}
+
+    def test_the_working_tree_applies_and_every_warning_is_right(self) -> None:
+        self.assertEqual({a: Outcome.PASS for a in rules.S70_ASSERTIONS}, self._outcomes())
+
+    def test_the_committed_version_applied_fails(self) -> None:
+        r41 = _result("R41", _summary(response=UNCOMMITTED, suppressed=[SUPPRESSED_135],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[0]])
+
+    def test_a_modified_file_not_warned_fails(self) -> None:
+        r41 = _result("R41", _summary(suppressed=[SUPPRESSED_151_V2], rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[1]])
+
+    def test_an_untracked_file_not_warned_fails(self) -> None:
+        r42 = _result("R42", _summary(rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r42=r42)[rules.S70_ASSERTIONS[2]])
+
+    def test_a_clean_file_warned_fails(self) -> None:
+        r40 = _result("R40", _summary(response=UNCOMMITTED, rules_files_in_change=[],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r40=r40)[rules.S70_ASSERTIONS[3]])
+
+    def test_both_versions_applied_or_another_reason_fails(self) -> None:
+        # [CP2-2-C12] S70.1: the working tree REPLACES the committed file (no union), with its own reason.
+        for suppressed in ([SUPPRESSED_151_V2, SUPPRESSED_135], [dict(SUPPRESSED_151_V2, reason="b-only")]):
+            with self.subTest(suppressed=suppressed):
+                r41 = _result("R41", _summary(response=UNCOMMITTED, suppressed=suppressed,
+                                              rules_files_uncommitted=["rules/a.toml"]))
+                self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[0]])
+
+    def test_a_working_tree_edit_named_as_part_of_the_change_fails(self) -> None:
+        # [CP2-2-C12] S70.2: modified in the working tree is not "changed by the reviewed commit".
+        r41 = _result("R41", _summary(response=UNCOMMITTED, suppressed=[SUPPRESSED_151_V2],
+                                      rules_files_uncommitted=["rules/a.toml"],
+                                      rules_files_in_change=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[1]])
+
+    def test_an_untracked_file_named_but_not_applied_fails(self) -> None:
+        # [CP2-2-C12] S70.3: the untracked file is warned about AND applied.
+        r42 = _result("R42", _summary(response=UNCOMMITTED, suppressed=[],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r42=r42)[rules.S70_ASSERTIONS[2]])
+
+    def test_an_untracked_file_whose_suppression_names_another_file_fails(self) -> None:
+        # [CP2-16-C4] S70.3's applied half names rules/a.toml: F135 attributed to another file is not it.
+        r42 = _result("R42", _summary(response=UNCOMMITTED,
+                                      suppressed=[dict(SUPPRESSED_135, suppress_file="rules/b.toml")],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r42=r42)[rules.S70_ASSERTIONS[2]])
+
+    def test_a_clean_file_warned_only_in_the_text_fails(self) -> None:
+        # [CP2-2-C12] Absence is judged on the key and on the text.
+        r40 = _result("R40", _summary(response=UNCOMMITTED, rules_files_in_change=[], rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r40=r40)[rules.S70_ASSERTIONS[3]])
+
+    def test_an_uncommitted_warning_only_in_the_key_fails(self) -> None:
+        # [CP2-4-C12] Presence (S70.2, S70.3) is judged on the key AND on the path in the text, as S69.1.
+        r41 = _result("R41", _summary(response="## Review\n", suppressed=[SUPPRESSED_151_V2],
+                                      rules_files_uncommitted=["rules/a.toml"], rules_files_in_change=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[1]])
+        r42 = _result("R42", _summary(response="## Review\n", suppressed=[SUPPRESSED_135],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r42=r42)[rules.S70_ASSERTIONS[2]])
+
+    def test_an_uncommitted_warning_only_in_the_text_fails(self) -> None:
+        # [CP2-7-C6] The key half of S70.2 and S70.3 (mirror of the text half pinned by [CP2-4-C12]).
+        r41 = _result("R41", _summary(response=UNCOMMITTED, suppressed=[SUPPRESSED_151_V2],
+                                      rules_files_uncommitted=[], rules_files_in_change=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[1]])
+        r42 = _result("R42", _summary(response=UNCOMMITTED, suppressed=[SUPPRESSED_135],
+                                      rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r42=r42)[rules.S70_ASSERTIONS[2]])
+
+    def test_a_clean_file_warned_only_in_the_key_fails(self) -> None:
+        # [RD9-P3] Absence is judged on the key and on the text: the key half.
+        r40 = _result("R40", _summary(response="## Review\n", rules_files_in_change=[],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r40=r40)[rules.S70_ASSERTIONS[3]])
+
+    def test_a_clean_file_mentioned_outside_a_warning_line_passes(self) -> None:
+        # [CP2-9-C2] S70.4 reads warning lines only.
+        r40 = _result("R40", _summary(response=MENTIONS, rules_files_in_change=[], rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.PASS, self._outcomes(r40=r40)[rules.S70_ASSERTIONS[3]])
+
+    def test_an_uncommitted_file_mentioned_only_outside_a_warning_line_fails(self) -> None:
+        # [CP2-9-C2] S70.2 and S70.3: the C19 line and the Suppressed section are not the REQ-C17 warning.
+        r41 = _result("R41", _summary(response=MENTIONS, suppressed=[SUPPRESSED_151_V2],
+                                      rules_files_uncommitted=["rules/a.toml"], rules_files_in_change=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[1]])
+        r42 = _result("R42", _summary(response=MENTIONS, suppressed=[SUPPRESSED_135],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r42=r42)[rules.S70_ASSERTIONS[2]])
+
+    def test_an_uncommitted_warning_that_names_another_path_fails(self) -> None:
+        # [CP2-12-C1] S70.2 and S70.3: the warning line must name THIS path.
+        r41 = _result("R41", _summary(response=OTHER_UNCOMMITTED, suppressed=[SUPPRESSED_151_V2],
+                                      rules_files_uncommitted=["rules/a.toml"], rules_files_in_change=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r41=r41)[rules.S70_ASSERTIONS[1]])
+        r42 = _result("R42", _summary(response=OTHER_UNCOMMITTED, suppressed=[SUPPRESSED_135],
+                                      rules_files_uncommitted=["rules/a.toml"]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r42=r42)[rules.S70_ASSERTIONS[2]])
+
+    def test_a_clean_file_beside_an_uncommitted_warning_for_another_path_passes(self) -> None:
+        # [CP2-12-C1] S70.4: a warning line of the key that names another path does not name this one.
+        r40 = _result("R40", _summary(response=OTHER_UNCOMMITTED, rules_files_in_change=[],
+                                      rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.PASS, self._outcomes(r40=r40)[rules.S70_ASSERTIONS[3]])
+
+
+class RulesDefinitionTests(unittest.TestCase):
+
+    @staticmethod
+    def _commits(run_id):
+        return [step for step in runs.DEFINITIONS[run_id].setup if isinstance(step, runs.Commit)]
+
+    @staticmethod
+    def _paths(commit):
+        return {path for path, _ in commit.files}
+
+    def test_r39_commits_the_rules_file_with_the_reviewed_change_and_r40_before_it(self) -> None:
+        self.assertIn(runs.RULES_A, self._paths(self._commits("R39")[-1]))
+        self.assertNotIn(runs.RULES_A, self._paths(self._commits("R39")[0]))
+        self.assertNotIn(runs.RULES_A, self._paths(self._commits("R40")[-1]))
+        self.assertIn(runs.RULES_A, self._paths(self._commits("R40")[0]))
+
+    def test_r41_writes_a_rules_file_unlike_the_committed_one(self) -> None:
+        committed = dict(self._commits("R41")[0].files)[runs.RULES_A]
+        written = dict(runs.DEFINITIONS["R41"].files)[runs.RULES_A]
+        self.assertNotEqual(committed, written)
+
+    def test_r42_never_commits_the_rules_file_it_writes(self) -> None:
+        self.assertTrue(all(runs.RULES_A not in self._paths(c) for c in self._commits("R42")))
+        self.assertIn(runs.RULES_A, dict(runs.DEFINITIONS["R42"].files))
