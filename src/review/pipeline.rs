@@ -12172,10 +12172,11 @@ mod tests {
         assert!(out.summary.verdict_may_rest_on_suppressed.is_empty());
     }
 
-    /// The git status query B7 runs for one rules file, without its path.
+    /// The git status query B7 runs for one rules file, without its path (bare: the runner's
+    /// `GIT_LITERAL_PATHSPECS=1` makes it literal; a `:(literal)` prefix matched nothing).
     const RULES_STATUS: &str =
         "--no-optional-locks status --porcelain=v1 -z --untracked-files=all \
-                                --ignored=matching -- :(literal)";
+                                --ignored=matching -- ";
 
     const ONE_ENTRY: &str = "[[suppress]]\nfile = \"f0.rs\"\nline = 3\nreason = \"Ratified\"\n";
 

@@ -856,8 +856,8 @@ pub(crate) fn rules_files_in(options: &ReviewOptions, changed: &[ReviewFile]) ->
         .collect()
 }
 
-/// The git status query run for one rules file, before its `:(literal)` pathspec: no
-/// `index.lock` written, every untracked and ignored file listed (REQ-C17).
+/// The git status query run for one rules file, before its path: no `index.lock` written, every
+/// untracked and ignored file listed (REQ-C17).
 const RULES_STATUS_ARGS: [&str; 7] = [
     "--no-optional-locks",
     "status",
@@ -870,8 +870,8 @@ const RULES_STATUS_ARGS: [&str; 7] = [
 
 /// The rules files with uncommitted changes or untracked, ignored ones included (REQ-C17).
 ///
-/// One git call per file (`status --porcelain=v1 -z` on a `:(literal)` pathspec); a non-empty
-/// answer lists the file. A git error does not fail the review: the file is listed (the warning
+/// One git call per file (`status --porcelain=v1 -z` with the path as its only pathspec); a
+/// non-empty answer lists the file. A git error does not fail the review: the file is listed (the warning
 /// errs toward caution) and one WARN goes to the run log, without git's text. No call without
 /// rules files.
 ///
@@ -881,7 +881,9 @@ const RULES_STATUS_ARGS: [&str; 7] = [
 /// # Arguments
 ///
 /// * `options` - The review's rules files.
-/// * `git` - Git, bound to the workspace.
+/// * `git` - Git, bound to the workspace. It must run git with `GIT_LITERAL_PATHSPECS=1`, as the
+///   production runner (`ScrubbedGit`, `src/system/review_git.rs`) does: the path is passed bare
+///   after `--`, and only literal pathspecs keep a name such as `*.toml` from matching others.
 ///
 /// # Returns
 ///
@@ -893,9 +895,11 @@ pub(crate) fn rules_files_uncommitted(
     rules_paths(options)
         .into_iter()
         .filter(|path| {
-            let pathspec = format!(":(literal){path}");
+            // MAGI FIX (E9a real measurement): a `:(literal)` prefix under the runner's
+            // `GIT_LITERAL_PATHSPECS=1` is part of the name, so git matched no file and every
+            // untracked or modified rules file went undeclared; the bare path is already literal.
             let mut args: Vec<&str> = RULES_STATUS_ARGS.to_vec();
-            args.push(&pathspec);
+            args.push(*path);
             match git.run_bytes(&args) {
                 Ok(out) => !out.is_empty(),
                 Err(_) => {
