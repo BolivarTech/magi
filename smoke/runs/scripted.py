@@ -35,9 +35,16 @@ import math
 import threading
 
 from smoke.errors import HarnessError
-from smoke.runs.loopback import (ERROR_BACKEND_TIMEOUT_S, MODEL_COUNTER_CHUNK_BYTES, MODEL_COUNTER_MAX_RECORDED,
+from smoke.runs.loopback import (ERROR_BACKEND_TIMEOUT_S, MODEL_COUNTER_CHUNK_BYTES,
                                  PROBE_PATHS, RELAY_MAX_BODY_BYTES, _BoundedThreadingServer, _declared_body_length,
                                  _drain_backlog, _RecordingHandler)
+
+#: Requests the scripted backend keeps. It answers a whole review, not the three probes the model
+#: counter's :data:`~smoke.runs.loopback.MODEL_COUNTER_MAX_RECORDED` (64) is sized for: R25 measured
+#: 98 in SMOKE #1 of 0.28.0 (16 ``/api/show`` and 16 ``/api/tags`` for the eight pool models, 48
+#: ``/embeddings`` for the documentation index, 18 ``/api/chat`` for six batches). 256 leaves
+#: room past that; a product that loops still overflows it and the run is a harness failure.
+SCRIPTED_MAX_RECORDED = 256
 
 #: The trio's seats, in the order magi-core names them.
 SEATS = ("melchior", "balthasar", "caspar")
@@ -570,7 +577,7 @@ class ScriptedBackend:
             raise HarnessError("the scripted backend's serving thread outlived its shutdown")
 
     def _keep(self, method: str, path: str, body: bytes) -> None:
-        """Keep one request, or mark the record overflowed past :data:`MODEL_COUNTER_MAX_RECORDED`.
+        """Keep one request, or mark the record overflowed past :data:`SCRIPTED_MAX_RECORDED`.
 
         Args:
             method: The request's method.
@@ -578,7 +585,7 @@ class ScriptedBackend:
             body: Its body.
         """
         with self._lock:
-            if len(self._kept) < MODEL_COUNTER_MAX_RECORDED:
+            if len(self._kept) < SCRIPTED_MAX_RECORDED:
                 self._kept.append(ScriptedRequest(method, path, body))
             else:
                 self._overflowed = True
@@ -590,13 +597,13 @@ class ScriptedBackend:
             tuple[ScriptedRequest, ...]: The record.
 
         Raises:
-            HarnessError: When more than :data:`MODEL_COUNTER_MAX_RECORDED` arrived: the record is
+            HarnessError: When more than :data:`SCRIPTED_MAX_RECORDED` arrived: the record is
                 incomplete and the scenario's script outgrew the cap.
         """
         with self._lock:
             if self._overflowed:
                 raise HarnessError("the scripted backend received more than %d requests; raise the cap or "
-                                   "split the scenario" % MODEL_COUNTER_MAX_RECORDED)
+                                   "split the scenario" % SCRIPTED_MAX_RECORDED)
             return tuple(self._kept)
 
     def gate_models(self) -> tuple:

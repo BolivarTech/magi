@@ -1183,6 +1183,13 @@ def scripted_finding(path: str, line: int, title: str, category: str = "logic-er
 #: failing one alone.
 DROP_LEAN_MODEL, DROP_FAILING_MODEL, DROP_KEEPING_MODEL = "gate-a", "gate-b", "gate-c"
 
+#: The threshold of every scripted gate model but R23's leaning head. The product refuses a
+#: ``[code_review]`` model without one (REQ-RV14, ``MissingMinConfidence`` in
+#: ``src/review/config.rs``): exit 2 before any request. 0.5 sits under the confidence a ``keep``
+#: answer reaches (0.98 from 0.99/0.01), so that model keeps every finding; a ``fail`` model never
+#: answers, so its threshold is never compared.
+SCRIPTED_GATE_MIN_CONFIDENCE = 0.5
+
 #: R23's threshold for :data:`DROP_LEAN_MODEL`: above any confidence its ``lean`` answer reaches,
 #: so the walk always goes on to the next model.
 _DROP_LEAN_MIN_CONFIDENCE = 0.99
@@ -1498,7 +1505,8 @@ def _suppression_script(keys: tuple = ()) -> Script:
         Script: The script.
     """
     return Script(mages=tuple((seat, MageReply("approve", SUPPRESSION_FINDINGS)) for seat in SEATS),
-                  gate_chain=(GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP),), toml_keys=keys)
+                  gate_chain=(GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP, SCRIPTED_GATE_MIN_CONFIDENCE),),
+                  toml_keys=keys)
 
 
 def _envelope(prompt: str, system: str) -> bytes:
@@ -1756,8 +1764,8 @@ DEFINITIONS: dict[str, RunDefinition] = {
         files=scripted_source_files(),
         scripted=Script(mages=_drop_mages(GATE_DROP_FINDING_COUNT),
                         gate_chain=(GateModel(DROP_LEAN_MODEL, SCRIPTED_GATE_LEAN, _DROP_LEAN_MIN_CONFIDENCE),
-                                    GateModel(DROP_FAILING_MODEL, SCRIPTED_GATE_FAIL),
-                                    GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP)))),
+                                    GateModel(DROP_FAILING_MODEL, SCRIPTED_GATE_FAIL, SCRIPTED_GATE_MIN_CONFIDENCE),
+                                    GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP, SCRIPTED_GATE_MIN_CONFIDENCE)))),
     "R24": RunDefinition(
         run_id="R24",
         argv=SCRIPTED_REVIEW_ARGV,
@@ -1765,7 +1773,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=600,
         files=scripted_source_files(),
         scripted=Script(mages=_drop_mages(LAST_ELIGIBLE_FINDING_COUNT),
-                        gate_chain=(GateModel(DROP_FAILING_MODEL, SCRIPTED_GATE_FAIL),))),
+                        gate_chain=(GateModel(DROP_FAILING_MODEL, SCRIPTED_GATE_FAIL, SCRIPTED_GATE_MIN_CONFIDENCE),))),
     # R25 feeds S61 (C-S1, C-S12): the context file reaches every batch of a three-batch review.
     # R26 and R27 feed S62 (C-S2): a one-line key in the context is masked, a key block refused.
     # R28 feeds S63 (C-S3): a context one byte over the limit is refused. All scripted, no gate.
@@ -1839,7 +1847,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),),
         scripted=Script(mages=tuple((seat, _REPORTING_MAGE_REPLY if seat == REPORTING_SEAT else MageReply("approve"))
                                     for seat in SEATS),
-                        gate_chain=(GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP),),
+                        gate_chain=(GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP, SCRIPTED_GATE_MIN_CONFIDENCE),),
                         toml_keys=(("suppress_file", RULES_A),))),
     "R35": RunDefinition(
         run_id="R35",

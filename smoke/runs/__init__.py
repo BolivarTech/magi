@@ -76,7 +76,8 @@ from smoke.runs.loopback import (BACKEND_USER, BoundedThreadsMixIn, CREDENTIAL_P
                                  error_backend, gate_bodies, model_counter, recording_relay, relayed_headers,
                                  requests_past_the_probe, trio_bodies)
 from smoke.runs.scripted import (GateModel, MageReply, SCRIPTED_GATE_FAIL, SCRIPTED_GATE_KEEP, SCRIPTED_GATE_LEAN,
-                                 SCRIPTED_VERDICTS, SCRIPTED_WINDOW_TOKENS, SEATS, SEAT_MARKER, Script,
+                                 SCRIPTED_MAX_RECORDED, SCRIPTED_VERDICTS, SCRIPTED_WINDOW_TOKENS, SEATS,
+                                 SEAT_MARKER, Script,
                                  ScriptedBackend, ScriptedRequest, ToolCall, gate_models, model_calls)
 from smoke.runs.config_surgery import (RESTORE_RETRY_DELAY_S, changes_besides_endpoints, embedder_pointed_away,
                                        embedding_dim, endpoints_off_the_counter, point_config_at,
@@ -146,7 +147,8 @@ __all__ = [
     "RULES_A", "RULES_A_V2_REASON", "RULES_B", "RULES_BAD", "RULES_NEVER_SENT_CAUSE", "RULES_OUTSIDE_CAUSE",
     "RelayUnavailable", "RequestBodies", "RequestLog",
     "RunDefinition", "RunExecutor", "RunResult",
-    "SCRIPTED_DIR", "SCRIPTED_GATE_FAIL", "SCRIPTED_GATE_KEEP", "SCRIPTED_GATE_LEAN", "SCRIPTED_REVIEW_ARGV",
+    "SCRIPTED_DIR", "SCRIPTED_GATE_FAIL", "SCRIPTED_GATE_KEEP", "SCRIPTED_GATE_LEAN", "SCRIPTED_MAX_RECORDED",
+    "SCRIPTED_REVIEW_ARGV",
     "SCRIPTED_VERDICTS", "SCRIPTED_WINDOW_TOKENS", "SEATS", "SEAT_MARKER", "STALE_REASON", "SUPPRESSION_FINDINGS",
     "SYSTEM_CAP_DEFAULT_BYTES", "Script",
     "ScriptedBackend", "ScriptedRequest",
