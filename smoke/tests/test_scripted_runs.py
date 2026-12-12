@@ -235,8 +235,29 @@ class ScriptedExecutionFailureTests(unittest.TestCase):
             support.loopback_open(request).close()
             raise _ProductCrashed("the stand-in product crashed")
 
-        outcome, _ = self._execute(invoke)
+        outcome, after = self._execute(invoke)
+        self.assertEqual(CONFIG.encode("utf-8"), after)
         self.assertIsInstance(outcome, _ProductCrashed)
         self.assertTrue(any("/v1/embeddings" in note for note in getattr(outcome, "__notes__", ())),
                         getattr(outcome, "__notes__", ()))
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_the_configuration_is_restored_byte_for_byte_after_the_run(self) -> None:
+        # [D8 review m5] The rewrite never outlives its run.
+        def invoke(argv, stdin, env, timeout, cwd):
+            return runs.ProductOutput(stdout=b"", stderr=b"", exit_code=0, command=list(argv))
+
+        outcome, after = self._execute(invoke)
+        self.assertIsInstance(outcome, runs.RunResult)
+        self.assertEqual(CONFIG.encode("utf-8"), after)
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_an_endpoint_left_off_the_backend_refuses_the_run_before_the_product_starts(self) -> None:
+        # [D8 review m5] A provider kind the scripted backend cannot stand in for is a harness error.
+        product = mock.Mock(side_effect=AssertionError("the product must not start"))
+        outcome, after = self._execute(product, CONFIG + '[magi]\nkind = "anthropic"\n')
+        self.assertIsInstance(outcome, HarnessError)
+        self.assertIn("scripted backend", str(outcome))
+        product.assert_not_called()
+        self.assertEqual((CONFIG + '[magi]\nkind = "anthropic"\n').encode("utf-8"), after)
 
