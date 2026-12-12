@@ -79,7 +79,7 @@ from smoke.runs.config_surgery import (RESTORE_RETRY_DELAY_S, changes_besides_en
                                        point_embedding_at, relay_staging_problems, relay_upstream,
                                        rewrite_code_review)
 from smoke.runs.core import (Attempt, BATCH_WINDOW_FRACTION, BYTES_PER_TOKEN, COMMON_FLAGS, CONFIG_PATH_PARTS,
-                             DEFINITIONS, DROP_FAILING_MODEL, DROP_KEEPING_MODEL, DROP_LEAN_MODEL,
+                             CONTEXT_PATH, CONTEXT_REVIEW_ARGV, CONTEXT_SENTINEL, DEFINITIONS, DROP_FAILING_MODEL, DROP_KEEPING_MODEL, DROP_LEAN_MODEL,
                              EMBED_DOCUMENT_PREFIX, ENVELOPE_FLAGS, GATE_DROP_FINDING_COUNT, Invocation,
                              LARGE_CONSULT_CEILING_S, LARGE_CONSULT_TIMEOUT_S, LAST_ELIGIBLE_FINDING_COUNT,
                              MEASURED_WALL_CLOCK_MARGIN, MIN_MEASURED_ALLOWANCE_S,
@@ -95,16 +95,18 @@ from smoke.runs.core import (Attempt, BATCH_WINDOW_FRACTION, BYTES_PER_TOKEN, CO
                              REVIEW_WORKSPACE_TOKEN, ROTATION_MARKER_VALUE, ROTATION_SENTINEL, RunDefinition,
                              RunExecutor, RunResult, SCRIPTED_DIR, SCRIPTED_REVIEW_ARGV, SYSTEM_CAP_DEFAULT_BYTES,
                              TOY_KEY_PREFIX, TRIO_RUNS_MEASURED_S, UNMEASURED_WINDOW_TOKENS, VAULT_TIMEOUT_S,
-                             WORKSPACE_TOKEN, archive_root, attempt, configure, invoke, measured_allowance,
+                             WORKSPACE_TOKEN, archive_root, attempt, configure, context_file, invoke,
+                             measured_allowance,
                              needed_runs, passphrase, payload_floor, payload_target, repo_root, reset_for_test,
                              review_context_files, review_gen_line_counts, review_input_files, review_keyblock_files,
-                             review_masked_files, review_skipped_files, scratch_root, scripted_finding,
-                             scripted_source_files, workspace_root)
+                             review_masked_files, review_skipped_files, scratch_root, scripted_batch_files,
+                             scripted_finding, scripted_source_files, workspace_root)
 
 #: Every public name of the package, re-exported above.
 __all__ = [
     "Attempt", "BACKEND_USER", "BATCH_WINDOW_FRACTION", "BYTES_PER_TOKEN", "BoundedThreadsMixIn",
-    "CHANGED_AFTER_LISTING", "COMMON_FLAGS", "CONFIG_PATH_PARTS", "CREDENTIAL_PLACEHOLDER", "Commit", "DEFINITIONS",
+    "CHANGED_AFTER_LISTING", "COMMON_FLAGS", "CONFIG_PATH_PARTS", "CONTEXT_PATH", "CONTEXT_REVIEW_ARGV",
+    "CONTEXT_SENTINEL", "CREDENTIAL_PLACEHOLDER", "Commit", "DEFINITIONS",
     "DROP_FAILING_MODEL", "DROP_KEEPING_MODEL", "DROP_LEAN_MODEL", "EMBEDDING_PATH_SUFFIXES",
     "EMBED_DOCUMENT_PREFIX", "ENVELOPE_FLAGS", "ERROR_BACKEND_STATUS", "ERROR_BACKEND_TIMEOUT_S",
     "ERROR_BACKEND_TOKEN", "GATE_DROP_FINDING_COUNT", "GATE_PATH_SUFFIXES", "GIT_ENV_PREFIX", "GIT_TIMEOUT_S",
@@ -136,7 +138,8 @@ __all__ = [
     "ScriptedBackend", "ScriptedRequest",
     "TOY_KEY_PREFIX", "TRIMMED_TRAILING", "TRIO_PATH_SUFFIXES", "TRIO_RUNS_MEASURED_S", "ToolCall",
     "UNMEASURED_WINDOW_TOKENS", "UNPARSED_REQUEST", "USER_PLACEHOLDER", "VAULT_TIMEOUT_S", "WORKSPACE_TOKEN",
-    "archive_root", "attempt", "changes_besides_endpoints", "commit_files", "configure", "embedder_pointed_away",
+    "archive_root", "attempt", "changes_besides_endpoints", "commit_files", "configure", "context_file",
+    "embedder_pointed_away",
     "embedding_bodies", "embedding_dim", "endpoints_off_the_counter", "error_backend", "gate_bodies", "gate_models",
     "git_command",
     "git_env", "invoke", "measured_allowance", "model_calls", "model_counter", "needed_runs", "passphrase",
@@ -144,7 +147,8 @@ __all__ = [
     "read_log_files", "recording_relay", "relay_staging_problems", "relay_upstream", "relayed_headers", "repo_root",
     "requests_past_the_probe", "reset_for_test", "review_context_files", "review_gen_line_counts",
     "review_input_files", "review_keyblock_files", "review_masked_files", "review_skipped_files",
-    "rewrite_code_review", "same_product_name", "scratch_root", "scripted_finding", "scripted_source_files",
+    "rewrite_code_review", "same_product_name", "scratch_root", "scripted_batch_files", "scripted_finding",
+    "scripted_source_files",
     "trio_bodies", "verify_visible", "visible_paths",
     "workspace_root",
 ]

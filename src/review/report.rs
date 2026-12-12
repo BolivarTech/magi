@@ -1407,6 +1407,8 @@ mod tests {
             "failed_batches",
             "gate_stopped",
             "gate_dropped",
+            // The review rules' file in use (REQ-C19), read by the smoke harness's S61.
+            "context_file",
             "symbol_check_skipped",
             "symbol_unverified",
             "ungrouped_unlocated",

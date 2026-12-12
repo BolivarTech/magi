@@ -17,7 +17,7 @@ from smoke.outcome import Finding
 #: certificate renderer, which publishes "N of N scenarios evaluated", and by
 #: the test that asserts the registry actually holds that many. One constant
 #: with two readers is what keeps the headline and the registry from drifting.
-DECLARED_SCENARIO_COUNT = 60
+DECLARED_SCENARIO_COUNT = 63
 
 #: How many ASSERTIONS those scenarios promise between them, per section 8 of
 #: the spec. A separate constant because it answers a separate question, and
@@ -120,7 +120,12 @@ DECLARED_SCENARIO_COUNT = 60
 #: server is asked three times, then dropped and reported in JSON, text and the run log;
 #: dropping the only one leaves the rest unfiltered with cause server failures), REQ-G01/G03/
 #: G07, v0.28.0. The scenario count goes 58 -> 60.
-DECLARED_ASSERTION_COUNT = 182
+#:
+#: 192 on 2026-12-11: S61-S63 add 10 assertions (4+4+2: the context file reaches every
+#: trio request of a three-batch review and no gate request; a one-line key in it is
+#: masked and a key block refused before any model call; a context over the limit is
+#: refused naming it), REQ-C01-C04/C11/C12, v0.28.0. The scenario count goes 60 -> 63.
+DECLARED_ASSERTION_COUNT = 192
 
 #: A scenario takes the run it declared, and -- only when it declares
 #: needs_ambient -- the ambient state as a second argument. The union is
