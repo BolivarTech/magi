@@ -450,6 +450,10 @@ time.sleep({GRANDCHILD_PARENT_SLEEP_SECS})\n"
     /// the grandchild is still killed (DONE never written), that window is not a
     /// practical escape hatch. Same marker contract: START written, DONE only on
     /// survival.
+    ///
+    /// Compiled on Windows only: its single consumer is the Windows-gated
+    /// early-grandchild test, so elsewhere it would be dead code.
+    #[cfg(windows)]
     pub(crate) fn tree_kill_early_grandchild_worker() -> String {
         format!(
             "\
