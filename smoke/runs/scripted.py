@@ -178,6 +178,31 @@ def model_calls(requests) -> tuple:
     return tuple(request for request in requests if request.path not in PROBE_PATHS)
 
 
+def gate_models(requests) -> tuple:
+    """The ``model`` of each gate request among *requests*, in order.
+
+    Args:
+        requests: :class:`ScriptedRequest` entries, as :meth:`ScriptedBackend.requests` returns
+            them or as a scripted run's result carries them.
+
+    Returns:
+        tuple[str, ...]: One entry per ``/systemone`` request; :data:`NO_MODEL` when its body
+        names none.
+
+    Example:
+        >>> gate_models((ScriptedRequest("POST", "/v1/systemone", b'{"model": "gate-a"}'),
+        ...              ScriptedRequest("POST", "/api/chat", b"{}")))
+        ('gate-a',)
+    """
+    names = []
+    for request in requests:
+        if request.path.endswith(SYSTEMONE_SUFFIX):
+            decoded = _load(request.body)
+            name = decoded.get("model") if decoded is not None else None
+            names.append(name if isinstance(name, str) else NO_MODEL)
+    return tuple(names)
+
+
 def _json(value) -> bytes:
     """Encode *value* as a JSON body.
 
@@ -580,10 +605,4 @@ class ScriptedBackend:
         Raises:
             HarnessError: When the record overflowed (:meth:`requests`).
         """
-        names = []
-        for request in self.requests():
-            if request.path.endswith(SYSTEMONE_SUFFIX):
-                decoded = _load(request.body)
-                name = decoded.get("model") if decoded is not None else None
-                names.append(name if isinstance(name, str) else NO_MODEL)
-        return tuple(names)
+        return gate_models(self.requests())

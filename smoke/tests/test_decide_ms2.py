@@ -42,8 +42,8 @@ class DecideMs2RegistryTests(unittest.TestCase):
             self.assertIn(scenario_id, ids)
 
     def test_the_declared_totals_include_them(self) -> None:
-        self.assertEqual(58, DECLARED_SCENARIO_COUNT)
-        self.assertEqual(174, DECLARED_ASSERTION_COUNT)
+        self.assertEqual(60, DECLARED_SCENARIO_COUNT)
+        self.assertEqual(182, DECLARED_ASSERTION_COUNT)
 
 
 class DecideMs2AssertionTextTests(unittest.TestCase):

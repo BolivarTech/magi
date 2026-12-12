@@ -42,7 +42,8 @@ from smoke.runs.loopback import (BACKEND_USER, ERROR_BACKEND_TOKEN, PASSWORD_PLA
 from smoke.runs.config_surgery import (_restore, _staging_problems, changes_besides_endpoints, embedder_pointed_away,
                                        embedding_dim, endpoints_off_the_counter, point_config_at,
                                        relay_staging_problems, relay_upstream, rewrite_code_review)
-from smoke.runs.scripted import Script, ScriptedBackend, ScriptedRequest
+from smoke.runs.scripted import (GateModel, MageReply, SCRIPTED_GATE_FAIL, SCRIPTED_GATE_KEEP, SCRIPTED_GATE_LEAN,
+                                 SEATS, Script, ScriptedBackend, ScriptedRequest)
 
 
 #: How the passphrase reaches the product. Never ``-p``: that is a global flag,
@@ -1122,6 +1123,91 @@ def review_context_files() -> tuple[tuple[str, bytes], ...]:
     return ((REVIEW_CONTEXT_DIR + "/add.rs", _REVIEW_CONTEXT_FILE),)
 
 
+#: Directory (workspace-relative) every scripted review run reviews (D9-D15).
+SCRIPTED_DIR = "scripted"
+
+#: The files under :data:`SCRIPTED_DIR`, and how many lines each holds: enough room for every
+#: scripted finding's line, so none is discarded as a location outside its file.
+_SCRIPTED_FILE_NAMES = ("config.py", "app.py")
+_SCRIPTED_FILE_LINES = 200
+
+#: The review every scripted run invokes: the whole :data:`SCRIPTED_DIR`, JSON envelope.
+SCRIPTED_REVIEW_ARGV = ("code-review",) + REVIEW_FLAGS + (SCRIPTED_DIR,)
+
+#: The detail every scripted finding carries: plain prose, so the deterministic validation
+#: finds no symbol in it to check against the file.
+_SCRIPTED_FINDING_DETAIL = "The value is set by hand and nothing checks it against its source."
+
+
+def scripted_source_files() -> tuple[tuple[str, bytes], ...]:
+    """The files every scripted review run reviews.
+
+    Each is :data:`_SCRIPTED_FILE_LINES` lines of simple, unique Python assignments
+    (``value_017 = 17`` on line 17), with no backticks and nothing a finding's title names.
+
+    Returns:
+        tuple: ``(path, content)`` pairs under :data:`SCRIPTED_DIR`, in a fixed order.
+    """
+    content = "".join("value_%03d = %d\n" % (line, line)
+                      for line in range(1, _SCRIPTED_FILE_LINES + 1)).encode("ascii")
+    return tuple(("%s/%s" % (SCRIPTED_DIR, name), content) for name in _SCRIPTED_FILE_NAMES)
+
+
+def scripted_finding(path: str, line: int, title: str, category: str = "logic-error") -> dict:
+    """One finding as a scripted mage reports it.
+
+    Args:
+        path: Its workspace-relative file, e.g. ``scripted/config.py``.
+        line: Its line, inside the file.
+        title: Its title: plain words, no backticks and no identifier.
+        category: One of magi-core's category labels.
+
+    Returns:
+        dict: A ``warning`` finding with the fixed detail, as magi-core reads it.
+    """
+    return {"severity": "warning", "title": title, "detail": _SCRIPTED_FINDING_DETAIL, "file": path,
+            "line": line, "category": category}
+
+
+#: The three models of R23's gate chain (S59): one that leans under its threshold, one that
+#: fails on the server every time, and one that keeps every finding. R24 (S60) chains the
+#: failing one alone.
+DROP_LEAN_MODEL, DROP_FAILING_MODEL, DROP_KEEPING_MODEL = "gate-a", "gate-b", "gate-c"
+
+#: R23's threshold for :data:`DROP_LEAN_MODEL`: above any confidence its ``lean`` answer reaches,
+#: so the walk always goes on to the next model.
+_DROP_LEAN_MIN_CONFIDENCE = 0.99
+
+#: How many findings R23 scripts: three to drop the failing model, plus three after the drop, so
+#: S59 tells a review that loses the finding in flight at the drop (three judged after it) from a
+#: healthy one (four).
+GATE_DROP_FINDING_COUNT = 6
+
+#: How many findings R24 scripts: two before the drop, the one in flight at it, and two after.
+LAST_ELIGIBLE_FINDING_COUNT = 5
+
+#: The first scripted finding's line and the step between findings.
+_DROP_FIRST_LINE = _DROP_LINE_STEP = 20
+
+
+def _drop_mages(count: int) -> tuple:
+    """The trio of a gate-drop run: every seat approves with the same *count* findings.
+
+    Reported by all three seats, the findings consolidate one to one and none is ``single_mage``.
+
+    Args:
+        count: How many findings, on lines 20, 40, ... of ``scripted/config.py``.
+
+    Returns:
+        tuple: ``(seat, MageReply)`` pairs, one per seat of :data:`SEATS`.
+    """
+    path = "%s/%s" % (SCRIPTED_DIR, _SCRIPTED_FILE_NAMES[0])
+    findings = tuple(scripted_finding(path, _DROP_FIRST_LINE + index * _DROP_LINE_STEP,
+                                      "Hand set value may drift from its source, case %d" % (index + 1))
+                     for index in range(count))
+    return tuple((seat, MageReply("approve", findings)) for seat in SEATS)
+
+
 def _envelope(prompt: str, system: str) -> bytes:
     """Serialise a ``{prompt, system}`` request envelope.
 
@@ -1366,6 +1452,27 @@ DEFINITIONS: dict[str, RunDefinition] = {
         needs_trio=True, payload_size=PAYLOAD_SMALL, timeout_s=3 * 900,
         unreachable_embedder=True,
         setup=_HISTORY_SETUP),
+    # R23 feeds S59 (G-S1): a gate model failing on the server every time is dropped after three
+    # failures and the next one judges the rest. R24 feeds S60 (G-S5): the only gate model dropped,
+    # the rest pass unfiltered. Both answered by the scripted backend.
+    "R23": RunDefinition(
+        run_id="R23",
+        argv=SCRIPTED_REVIEW_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=600,
+        files=scripted_source_files(),
+        scripted=Script(mages=_drop_mages(GATE_DROP_FINDING_COUNT),
+                        gate_chain=(GateModel(DROP_LEAN_MODEL, SCRIPTED_GATE_LEAN, _DROP_LEAN_MIN_CONFIDENCE),
+                                    GateModel(DROP_FAILING_MODEL, SCRIPTED_GATE_FAIL),
+                                    GateModel(DROP_KEEPING_MODEL, SCRIPTED_GATE_KEEP)))),
+    "R24": RunDefinition(
+        run_id="R24",
+        argv=SCRIPTED_REVIEW_ARGV,
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=600,
+        files=scripted_source_files(),
+        scripted=Script(mages=_drop_mages(LAST_ELIGIBLE_FINDING_COUNT),
+                        gate_chain=(GateModel(DROP_FAILING_MODEL, SCRIPTED_GATE_FAIL),))),
 }
 
 
