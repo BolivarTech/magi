@@ -464,14 +464,20 @@ def scenario_findings(scenario_id: str, result, log=b"") -> list:
 
     Args:
         scenario_id: The registered scenario.
-        result: The ``RunResult`` it reads.
-        log: The run log captured on the result (``None``: no directory).
+        result: The ``RunResult`` it reads, or a dict of them by run id for a scenario that
+            declares a tuple of runs (the registry hands it over as is); a ``None`` entry stays
+            ``None``.
+        log: The run log captured on each result (``None``: no directory).
 
     Returns:
         list: The findings, in order.
     """
     from smoke.registry import DEFAULT_REGISTRY
-    result = dataclasses.replace(result, review_log=None if log is None else (log,))
+    review_log = None if log is None else (log,)
+    if isinstance(result, dict):
+        result = {k: None if v is None else dataclasses.replace(v, review_log=review_log) for k, v in result.items()}
+    else:
+        result = dataclasses.replace(result, review_log=review_log)
     with tempfile.TemporaryDirectory() as tmp:
         scratch = pathlib.Path(tmp)
         runs.configure(None, types.SimpleNamespace(scratch_dir=scratch,

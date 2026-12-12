@@ -1688,6 +1688,14 @@ class ReportKeyTests(unittest.TestCase):
         self.assertEqual({"gate_causes", "gate_dropped"}, read)
         self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
 
+    def test_every_summary_key_the_review_rules_scenarios_read_is_one_the_report_pins(self) -> None:
+        scenario = _source("smoke/scenarios/review_rules.py")
+        _require_one_summary_binding(scenario)
+        read = _summary_keys_read(scenario)
+        # D11-D15 widen this set in their Red, each with the keys its scenarios start reading.
+        self.assertEqual({"batches_planned", "failed_batches", "context_file"}, read)
+        self.assertEqual(set(), read - _pinned_report_keys(_source("src/review/report.rs")))
+
 
 class GateDropSyncTests(unittest.TestCase):
     """S59/S60's copies of the gate's drop contract match src/review/gate.rs."""
@@ -1703,6 +1711,18 @@ class GateDropSyncTests(unittest.TestCase):
                          one_definition(gate, r'pub const CAUSE_SERVER_FAILURES: &str = "([^"]*)";',
                                         "CAUSE_SERVER_FAILURES").group(1))
         self.assertIn(drop.DROP_LOG_PHRASE, gate)
+
+
+class ReviewRulesSyncTests(unittest.TestCase):
+    """The review rules scenarios' copies of the product's limits and lines match the source."""
+
+    def test_the_context_limit_is_the_products(self) -> None:
+        # Imported here: at module level, the Red's missing module would take every test of this file down.
+        from smoke.scenarios import review_rules as rules
+        source = without_comments(_source("src/review/rules.rs"))
+        limit = one_definition(source, r"pub const MAX_CONTEXT_FILE_BYTES: usize = ([\d_]+);",
+                               "MAX_CONTEXT_FILE_BYTES")
+        self.assertEqual(rules.MAX_CONTEXT_FILE_BYTES, int(limit.group(1).replace("_", "")))
 
 
 class GitConfigTests(unittest.TestCase):
