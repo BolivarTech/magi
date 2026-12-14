@@ -140,7 +140,7 @@ pub struct ReviewOptions {
 ///
 /// The text drops a leading UTF-8 BOM and turns every CRLF into LF; the byte cap applies to the
 /// file as read, before that normalization. A one-line secret is masked through every strip view
-/// of the egress, as reviewed code is ([`outward_rules_text`]).
+/// of the egress, as reviewed code is ([`mask_secrets_in_views`]).
 ///
 /// # Arguments
 /// * `path` - The file to read (already accepted by the workspace's path guard).
