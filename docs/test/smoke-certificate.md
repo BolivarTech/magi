@@ -1,16 +1,16 @@
 # Smoke Certificate
 
-- version: 0.27.2
-- commit: f5823636
-- date: 2026-12-08 (UTC)
+- version: 0.28.0
+- commit: 0f286e4f
+- date: 2026-12-14 (UTC)
 - profile: product defaults (no --profile)
-- binary: sha256 a9f231f4e3d05e8af89499740a8e68b3e03c81dcc950f9d89476af27f3b4941e (rebuilt from the commit above)
-- real cost: 22 backend run(s) in 2380s
-- rounds needed: 2
-- scope: 58 of 58 scenarios evaluated
-- contract coverage: StructuredVerdicts v0.14.3 (6/6 REQ-EA); Vault v0.9.0, Headless v0.10.0, MagiCore MS1-MS3, OperationBudget -- partial
-- environment: active memories not measured, 6758 KB database, 3479 KB archived
-- result: 174 passed, 0 not passed, 174 total
+- binary: sha256 ff54b9f3bcb9964477b688c156107d4420468e44c4fa165e49f4e3732462a7b6 (rebuilt from the commit above)
+- real cost: 47 backend run(s) in 2375s
+- rounds needed: 3
+- scope: 72 of 72 scenarios evaluated
+- contract coverage: StructuredVerdicts v0.14.3 (6/6 REQ-EA); Vault v0.9.0, Headless v0.10.0, MagiCore MS1-MS3, OperationBudget, CodeReviewRounds v0.28.0 (U1, U2) -- partial
+- environment: active memories not measured, 1232 KB database, 1069 KB archived
+- result: 223 passed, 0 not passed, 223 total
 
 [PASS] D1 - decide answers one question of each type against local Ollama with exit 0
 [PASS] D1 - every answer carries a Magi confidence between 0 and 1
@@ -186,4 +186,54 @@
 [PASS] S58 run=R22 - the setup reviews and the measured review all exit 0
 [PASS] S58 run=R22 - the measured review declares without_embedder true and its history layer names a degraded cause
 [PASS] S58 run=R22 - the measured review still delivers its findings list
+[PASS] S59 run=R23 - a gate model failing on the server every time is asked exactly SERVER_FAILURE_LIMIT times in one review
+[PASS] S59 run=R23 - after the drop the dropped model is never asked again and the next model judges the rest
+[PASS] S59 run=R23 - code_review.gate_dropped names the dropped model with one server-failure cause per failure
+[PASS] S59 run=R23 - the text report carries the line gate dropped: <model> (3 server failures: ...)
+[PASS] S59 run=R23 - the run log holds exactly one WARN entry for the dropped model
+[PASS] S60 run=R24 - the last eligible gate model is asked exactly SERVER_FAILURE_LIMIT times
+[PASS] S60 run=R24 - the findings past the drop pass unfiltered with cause server failures
+[PASS] S60 run=R24 - code_review.gate_dropped names the dropped model
+[PASS] S61 run=R25 - the context file's text reaches every trio request of the review
+[PASS] S61 run=R25 - the review planned at least three batches with the context charged and lost none
+[PASS] S61 run=R25 - code_review.context_file names the file in use
+[PASS] S61 run=R25 - no gate request carries text of the context file
+[PASS] S62 run=R26 - a single-line secret in the context reaches no trio request in clear
+[PASS] S62 run=R26 - the rest of a masked context still reaches the trio
+[PASS] S62 run=R27 - a context holding a key block is refused before any model call
+[PASS] S62 run=R27 - the key-block refusal names --context
+[PASS] S63 run=R28 - a context over MAX_CONTEXT_FILE_BYTES is refused before any model call
+[PASS] S63 run=R28 - the size refusal names the limit
+[PASS] S64 run=R29 - the suppress_file of the toml applies when no option is given
+[PASS] S64 run=R30 - --suppress replaces the toml's suppress_file for the run
+[PASS] S64 run=R31 - a --suppress path outside the workspace is refused before any model call, naming --suppress
+[PASS] S64 run=R32 - a context_file that does not exist is refused before any model call, naming context_file
+[PASS] S64 run=R48 - a --context path outside the workspace is refused before any model call, naming --context, though the toml's context_file is valid
+[PASS] S65 run=R29 - the suppressed finding is listed under code_review.suppressed with its reason, entry and suppress_file
+[PASS] S65 run=R29 - the suppressed finding is not in the main findings list
+[PASS] S65 run=R29 - the suppressed finding never reaches the gate
+[PASS] S65 run=R29 - an entry that suppressed nothing is listed under code_review.suppressions_unused
+[PASS] S65 run=R29 - the text report lists the suppressed finding with its reason
+[PASS] S65 run=R29 - the suppression entries reach the batch prompt
+[PASS] S66 run=R34 - code_review.suppressed_reported_by counts the suppressed finding against the mage that reported it
+[PASS] S66 run=R34 - code_review.verdict_may_rest_on_suppressed names that mage, its verdict and the entry
+[PASS] S66 run=R34 - the text report says <mage> reported N suppressed findings despite the suppression list
+[PASS] S67 run=R35 - a review with suppressions against the real trio exits 0 and reports suppressed_reported_by
+[PASS] S67 run=R35 - observation: suppressed findings the real mages reported despite the list (no verdict)
+[PASS] S68 run=R36 - a suppression entry with an unknown key is a load error before any model call
+[PASS] S68 run=R37 - a suppression entry with an empty reason is a load error before any model call
+[PASS] S68 run=R38 - an entry with only file and reason is refused as too broad before any model call
+[PASS] S69 run=R39 - a suppression file changed by the reviewed commit is named under code_review.rules_files_in_change
+[PASS] S69 run=R40 - a suppression file the reviewed commit leaves alone is not named
+[PASS] S70 run=R41 - the working tree's version of the suppression file is the one applied
+[PASS] S70 run=R41 - a suppression file modified in the working tree is named under code_review.rules_files_uncommitted
+[PASS] S70 run=R42 - a suppression file never committed is named under code_review.rules_files_uncommitted
+[PASS] S70 run=R40 - a clean suppression file raises no uncommitted warning
+[PASS] S71 run=R44 - the agent tool refuses a suppress field before any model call
+[PASS] S71 run=R45 - the agent tool refuses a context path outside the workspace before any model call
+[PASS] S71 run=R46 - the agent tool applies the toml's suppress_file like the subcommand
+[PASS] S71 run=R45b - the agent tool refuses a context path the review never sends before any model call
+[PASS] S72 run=R47 - without options the new keys are present and empty: no suppression, no rules file, no dropped model
+[PASS] S72 run=R47 - without options the text report has no Suppressed section and both findings stay in the main list
 [OUT_OF_SCOPE] - cross-OS linkage and the published crate (REQ-S26, REQ-S27)
+[NOT_COVERED] v0.28.0 - C1 (no output change), non_blank and the runs split (refactors), Linux CI (the job itself), TUI /code-review (no TTY), C-S12 (the gate never sees the context: S61.4 passes vacuously, R25 sends no gate request): covered by the suites (REQ-S02)
