@@ -61,7 +61,10 @@ class LinuxCiTests(unittest.TestCase):
         ci_if = re.search(r"(?m)^    if: .*$", ci_block)
         self.assertIsNotNone(ci_if, "the ci job has no if: line")
         self.assertIn(ci_if.group(0), linux_block, "ci-linux must run exactly when ci runs")
-        pin = re.search(r"dtolnay/rust-toolchain@[0-9.]+", ci_block).group(0)
+        # MAGI FIX (S6 A loop2): a missing pin is an assertion failure, not an AttributeError.
+        pin_match = re.search(r"dtolnay/rust-toolchain@[0-9.]+", ci_block)
+        self.assertIsNotNone(pin_match, "the ci job pins no toolchain")
+        pin = pin_match.group(0)
         self.assertIn(pin, linux_block)
         self.assertIn(pin, _job_block(_read("ci.yml"), LINUX_JOB_IN_CI))
 
