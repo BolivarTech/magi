@@ -105,8 +105,9 @@ PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES = 64
 #: target); a larger count reads as 0 there, so it does here.
 _USIZE_MAX = 2**64 - 1
 
-#: The digits of :data:`_USIZE_MAX`; a longer count is skipped before ``int()``,
-#: which refuses very long digit strings.
+#: The digits of :data:`_USIZE_MAX`. A count longer than this once its leading
+#: zeros are gone exceeds it, so it is skipped before ``int()``, which refuses
+#: a string past ``sys.get_int_max_str_digits()`` (4300 by default).
 _USIZE_MAX_DIGITS = len(str(_USIZE_MAX))
 
 #: The count variable whose value bounds the forwarded pairs.
@@ -151,8 +152,11 @@ def git_env() -> dict[str, str]:
     """
     count_text = os.environ.get(_GIT_CONFIG_COUNT_VARIABLE, "")
     count = 0
-    if count_text.isascii() and count_text.isdigit() and len(count_text) <= _USIZE_MAX_DIGITS:
-        count = int(count_text)
+    # MAGI FIX (S6 A loop4): the product's usize parse accepts leading zeros at any length, so the
+    # length bound applies to the significant digits only.
+    significant = count_text.lstrip("0") or "0"
+    if count_text.isascii() and count_text.isdigit() and len(significant) <= _USIZE_MAX_DIGITS:
+        count = int(significant)
         if count > _USIZE_MAX:
             count = 0  # the product's usize parse fails and reads 0
     forwarded = set(PRODUCT_OPERATOR_GIT_VARIABLES)
