@@ -105,7 +105,7 @@ pub struct Suppression {
     /// A title glob.
     pub title: Option<String>,
     /// Why the finding is suppressed, stored masked at load like every string of the entry
-    /// (see [`load_suppressions`]): a one-line secret is masked, a secret-free value is kept
+    /// (see `parse_entry`): a one-line secret is masked, a secret-free value is kept
     /// byte for byte.
     pub reason: String,
 }
