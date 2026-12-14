@@ -229,6 +229,23 @@ class PreflightHardLinkTests(unittest.TestCase):
                 runs._reject_links(magi)
             self.assertIn("hard.txt", str(caught.exception))
 
+    def test_reject_links_refuses_a_tree_past_the_entry_cap(self) -> None:
+        # [MAGI §6 A loop3, balthasar/caspar] the preflight walk had no entry cap while the copy it
+        # precedes refused a tree past MAX_COPIED_MAGI_ENTRIES; both bound the same tree now.
+        with tempfile.TemporaryDirectory() as tmp:
+            magi, _ = _environment(pathlib.Path(tmp))
+            with mock.patch.object(runs.workspace, "MAX_COPIED_MAGI_ENTRIES", 2):
+                with self.assertRaises(HarnessError) as caught:
+                    runs._reject_links(magi)
+            self.assertIn("entries", str(caught.exception))
+
+    def test_reject_links_accepts_a_tree_at_the_entry_cap(self) -> None:
+        # The environment above holds three entries: magi.toml, nested and nested/kept.bin.
+        with tempfile.TemporaryDirectory() as tmp:
+            magi, _ = _environment(pathlib.Path(tmp))
+            with mock.patch.object(runs.workspace, "MAX_COPIED_MAGI_ENTRIES", 3):
+                runs._reject_links(magi)
+
     @unittest.skipUnless(_git_available(), "git is required")
     def test_a_hard_link_in_the_environment_never_reaches_the_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
