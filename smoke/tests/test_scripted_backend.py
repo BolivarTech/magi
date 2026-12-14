@@ -180,3 +180,11 @@ class ScriptedBackendTests(unittest.TestCase):
                             (_script(), 0)):
             with self.subTest(script=script, dim=dim), self.assertRaises(HarnessError):
                 runs.ScriptedBackend(script, dim)
+
+    def test_a_gate_chain_naming_one_model_twice_is_a_harness_error(self) -> None:
+        # MAGI FIX (S6 A loop1): the responder keys the chain by name, so the second entry silently
+        # replaced the first and the run answered with an action the script did not give that model.
+        twice = (runs.GateModel("gate-a", runs.SCRIPTED_GATE_FAIL), runs.GateModel("gate-a", runs.SCRIPTED_GATE_KEEP))
+        with self.assertRaises(HarnessError) as caught:
+            runs.ScriptedBackend(_script(gate_chain=twice), 4)
+        self.assertIn("gate-a", str(caught.exception))
