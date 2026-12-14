@@ -1717,6 +1717,40 @@ mod tests {
         assert!(m.contains("65536"), "{m}");
     }
 
+    /// The smallest main-thread stack the review may run on (Windows' 1 MiB default).
+    const SMALLEST_STACK_BYTES: usize = 1024 * 1024;
+
+    #[test]
+    fn a_deeply_nested_suppressions_file_is_a_load_error_not_a_stack_overflow() {
+        // MAGI FIX (S6 B1 loop2): Melchior asked whether `toml` recurses without a limit on a
+        // nested file under the byte cap; an overflow aborts the process instead of returning the
+        // typed error. Pins the answer on the smallest stack the review may run on.
+        let depth_arrays = (MAX_SUPPRESSION_FILE_BYTES - 16) / 2;
+        let depth_tables = (MAX_SUPPRESSION_FILE_BYTES - 16) / 4;
+        let documents = [
+            format!(
+                "suppress = {}{}\n",
+                "[".repeat(depth_arrays),
+                "]".repeat(depth_arrays)
+            ),
+            format!(
+                "suppress = {}1{}\n",
+                "{a=".repeat(depth_tables),
+                "}".repeat(depth_tables)
+            ),
+        ];
+        for document in documents {
+            assert!(document.len() <= MAX_SUPPRESSION_FILE_BYTES);
+            let message = std::thread::Builder::new()
+                .stack_size(SMALLEST_STACK_BYTES)
+                .spawn(move || suppress_error(&document))
+                .expect("spawn")
+                .join()
+                .expect("the load returns, it never overflows the stack");
+            assert!(message.contains("suppress_file"), "{message}");
+        }
+    }
+
     #[test]
     fn invalid_toml_names_the_line_and_never_echoes_it() {
         let m = suppress_error(&format!(
