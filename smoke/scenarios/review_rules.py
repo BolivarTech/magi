@@ -184,6 +184,19 @@ UNCOMMITTED_WARNING = "rules files with uncommitted changes: "
 #: The reason of the working tree's version of the rules file in R41 (the committed one's is APPLIED_REASON).
 WORKING_TREE_REASON = runs.RULES_A_V2_REASON
 
+#: The unknown key R36's suppression file declares (``runs.RULES_BAD``'s body for R36).
+S68_UNKNOWN_KEY = "colour"
+
+#: The cause each S68 refusal names, in the order of :data:`S68_ASSERTIONS` (R36, R37, R38): copies
+#: of ``parse_entry``'s causes (src/review/rules.rs); test_rust_sync.py fails on drift. MAGI FIX
+#: (S6 A loop3): the file name alone was the needle of all three, so a refusal for another cause
+#: passed the wrong assertion.
+S68_CAUSES = (
+    "unknown key `%s`" % S68_UNKNOWN_KEY,
+    "key `reason` is missing or empty",
+    "too broad: declare",
+)
+
 #: How much of a failed real run's stderr a ``CANNOT_TEST`` detail carries.
 MAX_STDERR_DETAIL_CHARS = 300
 
@@ -339,8 +352,8 @@ def _judge(texts, run):
     # MAGI FIX (S6 A loop2): S68 is named, so a tuple with no checks is a harness defect (exit 3)
     # rather than being judged as S68's refusals.
     if texts is S68_ASSERTIONS:
-        return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD,))
-                for index, run_id in zip(range(len(texts)), ("R36", "R37", "R38"))]
+        return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD, cause))
+                for index, run_id, cause in zip(range(len(texts)), ("R36", "R37", "R38"), S68_CAUSES)]
     raise HarnessError("no checks judge the assertions %r" % (texts,))
 
 
