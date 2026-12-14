@@ -598,8 +598,10 @@ class RunDefinition:
             HarnessError: When :attr:`scripted` is set and ``argv`` lacks
                 :data:`REVIEW_WORKSPACE_TOKEN`, ``needs_trio`` is set, or so is
                 ``records_requests``, ``forbids_model_calls`` or
-                ``unreachable_embedder``, or a ``setup`` step is an
-                :class:`Invocation`; the message names the combination.
+                ``unreachable_embedder``, a ``setup`` step is an
+                :class:`Invocation`, ``env`` serves the error backend
+                (:data:`ERROR_BACKEND_TOKEN`) or ``rotates`` is set; the message
+                names the combination.
         """
         if self.scripted is None:
             return
@@ -620,6 +622,14 @@ class RunDefinition:
         if any(isinstance(step, Invocation) for step in self.setup):
             raise HarnessError("run %s is scripted and has an Invocation setup step; it would run before "
                                "the scripted backend is up, against the real backend" % self.run_id)
+        # MAGI FIX (S6 B2 loop3): the error backend would be served beside the scripted one and count
+        # into backend_requests; a rotation turns a credential the scripted run never reaches.
+        if any(value == ERROR_BACKEND_TOKEN for _, value in self.env):
+            raise HarnessError("run %s is scripted and also serves the error backend; both answer the "
+                               "endpoints the run reaches" % self.run_id)
+        if self.rotates:
+            raise HarnessError("run %s is scripted and also rotates the backend credential, which the "
+                               "scripted backend never checks" % self.run_id)
 
 
 @dataclasses.dataclass(frozen=True)
