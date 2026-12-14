@@ -5281,6 +5281,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rules_file_hard_linked_after_the_approval_fails_the_run_before_any_trio_call() {
+        // MAGI FIX (S6 B1 loop2): the run re-read the approved rules files through the guard
+        // alone, so a file replaced by a hard link with the same bytes passed the re-check although
+        // the resolver refuses it. The re-read now applies the resolver's rules.
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        let consult = Arc::new(CountingConsult::default());
+        let runner = production_runner(&ws, consult.clone());
+        let plan = runner
+            .plan(&ReviewInput::File("src".into()), options)
+            .expect("plans");
+        let rules = ws.join("docs").join("s.toml");
+        let twin = ws.join("twin.toml");
+        std::fs::rename(&rules, &twin).expect("move");
+        std::fs::hard_link(&twin, &rules).expect("hard link");
+        let run = runner
+            .run(plan, ReviewBudget::Unbounded, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(run, Err(ReviewError::ContentChanged)),
+            "{:?}",
+            run.err()
+        );
+        assert_eq!(
+            consult.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no trio call"
+        );
+    }
+
+    #[tokio::test]
     async fn an_untracked_rules_file_is_declared_uncommitted_by_a_branch_review_through_real_git() {
         // C-S18 / REQ-C17 through the production git runner (E9a real measurement): the pipeline
         // tests script git's answer, so they never saw what `ScrubbedGit` really returns for the
