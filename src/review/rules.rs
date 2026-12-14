@@ -240,7 +240,7 @@ fn outward_rules_text(text: &str) -> Result<String, &'static str> {
 /// | over 100 entries | `more than 100 entries (MAX_SUPPRESSION_ENTRIES): entry 101` |
 /// | an unknown key | ``entry {n}: unknown key `{k}` `` |
 /// | a private-key block in any value | `entry {n}: holds a private-key block` |
-/// | a secret masking cannot hide in any value | `entry {n}: holds a secret that cannot be masked` |
+/// | a secret masking cannot hide | `entry {n}: holds a secret that cannot be masked` |
 /// | `file` / `reason` missing or blank | ``entry {n}: key `file` is missing or empty`` (same for `reason`) |
 /// | `line` and `lines` together | ``entry {n}: keys `line` and `lines` exclude each other`` |
 /// | a bad `line` | ``entry {n}: key `line` must be an integer of at least 1`` |
@@ -368,19 +368,26 @@ fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
 }
 
 /// Validates one `[[suppress]]` entry; the error is the cause without its `entry {n}: ` prefix.
+///
+/// Every string value is stored as [`outward_rules_text`] gives it: a key block is refused, a
+/// one-line secret (split by a hidden character or not) is masked, and a secret-free value is kept
+/// byte for byte, so matching on `file` and `title` is unchanged for it. Every consumer (the
+/// prompt, the text report, the JSON, the agent tool's result) reads the masked value.
 fn parse_entry(entry: &toml::Table) -> Result<Suppression, String> {
     if let Some(key) = entry.keys().find(|k| !ENTRY_KEYS.contains(&k.as_str())) {
         return Err(format!("unknown key `{key}`"));
     }
     // MAGI FIX (Loop 1, I-1): every string value is held to the views-aware egress, so a key
     // header or a token a hidden character splits is refused here, before any spend.
-    if let Some(cause) = entry
-        .values()
-        .filter_map(toml::Value::as_str)
-        .find_map(|v| outward_rules_text(v).err())
-    {
-        return Err(cause.into());
+    // MAGI FIX (Loop 1, m1): and stored masked, once, here: the text report's plain mask let a
+    // split token in `reason` reach stdout with only its splitter escaped.
+    let mut masked = entry.clone();
+    for (_, value) in masked.iter_mut() {
+        if let toml::Value::String(text) = value {
+            *text = outward_rules_text(text.as_str())?;
+        }
     }
+    let entry = &masked;
     let file =
         non_empty_str(entry, "file").ok_or_else(|| "key `file` is missing or empty".to_string())?;
     let reason = non_empty_str(entry, "reason")
@@ -753,8 +760,8 @@ pub const SUPPRESSIONS_HEADING: &str = "## Resolved findings (already decided by
 /// * the entries: `"\n"`, [`SUPPRESSIONS_HEADING`], `"\n"`, then one line per entry in file
 ///   order, `"- "` plus its `"; "`-joined fields `file: …`, `line: n` or `lines: a-b`,
 ///   `category: label`, `title: pattern`, `reason: …` (absent ones omitted). Each text value is
-///   masked ([`mask_secrets_in_views`]) and then its control characters escaped, so no value can open a
-///   line of its own.
+///   masked ([`mask_secrets_in_views`]) and then its control characters escaped, so no value
+///   can open a line of its own.
 ///
 /// Every entry goes to every batch (DD5): a constant per-batch cost, so the planner is not
 /// circular; filtering per batch would change what the mages see. The DD3 caps bound it. The
