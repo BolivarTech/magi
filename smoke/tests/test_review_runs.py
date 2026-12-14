@@ -1791,6 +1791,16 @@ class RefusalRunModelCallTests(unittest.TestCase):
                                stdin=b"", needs_trio=False, payload_size=runs.PAYLOAD_SMALL,
                                timeout_s=1, forbids_model_calls=True, unreachable_embedder=True)
 
+    def test_pointing_the_embedder_away_on_a_run_with_an_error_backend_is_refused(self) -> None:
+        # MAGI FIX (S6 B2 loop1): both counts land in `backend_requests`, so R6's reader would see
+        # the embedder's requests as the error backend's (and R17's the reverse).
+        with self.assertRaises(HarnessError) as raised:
+            runs.RunDefinition(run_id="Rx", argv=("code-review", runs.REVIEW_WORKSPACE_TOKEN),
+                               stdin=b"", needs_trio=False, payload_size=runs.PAYLOAD_SMALL,
+                               timeout_s=1, unreachable_embedder=True,
+                               env=(("OPENAI_BASE_URL", runs.ERROR_BACKEND_TOKEN),))
+        self.assertIn("backend_requests", str(raised.exception))
+
     @unittest.skipUnless(_git_available(), "git is required")
     def test_a_refusal_run_that_reaches_a_model_records_the_request(self) -> None:
         for run_id in ("R13", "R14", "R15", "R16"):
