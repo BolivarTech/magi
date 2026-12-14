@@ -568,8 +568,12 @@ class ContextDefinitionTests(unittest.TestCase):
         self.assertIn(runs.RULES_CONTEXT_PATH, [path for path, _ in definition.files])
 
     def test_every_suppression_file_the_runs_write_is_valid_toml(self) -> None:
-        for run_id in ("R29", "R30", "R31", "R32", "R36", "R37", "R38"):
-            for path, body in runs.DEFINITIONS[run_id].files:
+        # MAGI FIX (S6 A loop2): every run, its files and its setup commits, as the seat-marker
+        # guard below reads them; R34 and R39-R42 stage rules/a.toml and were not read.
+        for run_id, definition in runs.DEFINITIONS.items():
+            staged = tuple(definition.files) + tuple(
+                pair for step in definition.setup if isinstance(step, runs.Commit) for pair in step.files)
+            for path, body in staged:
                 if path.endswith(".toml"):
                     with self.subTest(run=run_id, path=path):
                         tomllib.loads(body.decode("utf-8"))
