@@ -133,6 +133,21 @@ class ConfigureGuardTests(unittest.TestCase):
         self.assertEqual(0, output.exit_code)
         binary.invoke.assert_called_once()
 
+    def test_invoking_without_a_configuration_never_reaches_the_binary(self) -> None:
+        # MAGI FIX (S6 B2 loop1): the guard checked the binary and the environment only, so the
+        # product ran and the archive then failed for want of the passphrase in the configuration.
+        binary = mock.Mock(spec=ReleaseBinary)
+        binary.invoke.return_value = ProductOutput(
+            stdout=b"out", stderr=b"", exit_code=0, command=["magi-rs", "--version"]
+        )
+        env = mock.Mock(spec=Environment)
+        env.runs_dir = support.scratch_dir(self)
+        runs.configure(binary, env, None)
+        with self.assertRaises(HarnessError) as caught:
+            runs.invoke(["--version"], timeout_s=5, label="probe")
+        self.assertIn("configure", str(caught.exception))
+        binary.invoke.assert_not_called()
+
 
 class FacadeStateTests(unittest.TestCase):
     """The facade's module state follows configure and reset_for_test (no stale binding)."""
