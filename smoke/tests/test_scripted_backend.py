@@ -143,6 +143,9 @@ class ScriptedBackendTests(unittest.TestCase):
         # R25 measured 98 requests against the release binary: 16 probe shows and 16 tag lists for the
         # eight pool models, 48 embedding calls for the documentation index and 18 trio calls (six
         # batches). The record must hold such a review whole; only a flood past the cap is refused.
+        # MAGI FIX (S6 A loop4): a cap below R25's review fails here by name, not as an opaque HarnessError.
+        self.assertGreaterEqual(runs.SCRIPTED_MAX_RECORDED, R25_MEASURED_REQUESTS,
+                                "the record cap no longer holds R25's measured review")
         backend = self._backend()
         tags = backend.url.rsplit("/v1", 1)[0] + "/api/tags"
         for _ in range(R25_MEASURED_REQUESTS):

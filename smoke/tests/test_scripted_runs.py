@@ -68,14 +68,18 @@ class ScriptedDefinitionTests(unittest.TestCase):
         # The product refuses a [code_review] model without a min_confidence in [0, 1] (REQ-RV14,
         # src/review/config.rs MissingMinConfidence): exit 2 before any request, so a scripted run
         # whose chain lacks one measures the harness's config, never the gate it scripts.
+        scripted = 0
         for run_id, definition in sorted(runs.DEFINITIONS.items()):
             if definition.scripted is None:
                 continue
+            scripted += 1
             for model in definition.scripted.gate_chain:
                 threshold = model.min_confidence
                 with self.subTest(run=run_id, model=model.name):
                     self.assertIsInstance(threshold, float)
                     self.assertTrue(0.0 <= threshold <= 1.0)
+        # MAGI FIX (S6 A loop4): with no scripted run the loop above checks nothing.
+        self.assertGreater(scripted, 0, "no scripted run definition: the check above was vacuous")
 
     def test_a_commit_setup_step_is_accepted(self) -> None:
         commit = runs.Commit(files=(("a.txt", b"a"),), message="seed")
@@ -149,8 +153,10 @@ class RewriteCodeReviewTests(unittest.TestCase):
 
     def test_a_key_already_in_the_table_is_replaced_in_place(self) -> None:
         # [CP2-14-C2] One key in the written toml, holding the script's value.
-        path = self._config(CONFIG.replace('timeout_secs   = 60\n',
-                                           'timeout_secs   = 60\ncontext_file   = "old.md"\n'))
+        seeded = CONFIG.replace('timeout_secs   = 60\n', 'timeout_secs   = 60\ncontext_file   = "old.md"\n')
+        # MAGI FIX (S6 A loop4): a fixture the replace no longer matches would seed no key to replace.
+        self.assertIn('"old.md"', seeded, "the fixture no longer seeds context_file")
+        path = self._config(seeded)
         runs.rewrite_code_review(path, (), (("context_file", "new.md"),))
         text = path.read_text(encoding="utf-8")
         self.assertEqual("new.md", tomllib.loads(text)["code_review"]["context_file"])
