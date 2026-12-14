@@ -224,6 +224,17 @@ class ArchiveTests(unittest.TestCase):
                            if p.is_file())
         self.assertIn(b"s3cr3t-value", written)
 
+    def test_an_archive_that_cannot_be_written_is_a_harness_error(self) -> None:
+        """A raw OSError is untyped: the run dies on a traceback, not on exit 3's report."""
+        # MAGI FIX (S6 B2 loop2): the module's archive let OSError escape where RunExecutor.archive
+        # raises HarnessError for the same failure.
+        blocker = self.root / "not-a-directory"
+        blocker.write_bytes(b"")
+        self.env.runs_dir = blocker
+        with self.assertRaises(HarnessError) as caught:
+            runs.attempt(["query"], timeout_s=5, label="r6")
+        self.assertIn("could not archive", str(caught.exception))
+
 
 class InvocationOptionsTests(unittest.TestCase):
     """A scenario cannot chdir or export, so the door has to carry both."""
