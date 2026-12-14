@@ -449,6 +449,16 @@ class JudgeDispatchTests(unittest.TestCase):
         with self.assertRaises(HarnessError):
             rules._judge(unknown, {})
 
+    def test_a_review_read_for_a_tuple_without_checks_is_a_harness_error_not_judged_as_s64(self) -> None:
+        # MAGI FIX (S6 A loop3, melchior): _reviewed fell through to S64's option check for any tuple and
+        # any run but R29, so an unknown pairing was judged as S64.2 instead of stopping the harness.
+        unknown = ("an assertion no scenario of this module declares",)
+        reviewed = _result("R30", _summary(), [_chat("review")])
+        for texts, run_id in ((unknown, "R30"), (unknown, "R29"), (rules.S64_ASSERTIONS, "R31")):
+            with self.subTest(run=run_id, known=texts is rules.S64_ASSERTIONS):
+                with self.assertRaises(HarnessError):
+                    rules._reviewed(texts, (0,), run_id, reviewed)
+
 
 class S66Tests(unittest.TestCase):
     RESTS = [{"mage": "melchior", "verdict": "reject", "entries": [0]}]
