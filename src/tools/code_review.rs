@@ -42,8 +42,8 @@ use magi_rs::review::report::{
     distinct_key, failed_batch_lines, render_batch_reports, render_text, summary_json,
 };
 use magi_rs::review::rules::{
-    context_bytes, fixed_block, load_context, load_suppressions, resolve_review_options,
-    suppressions_bytes, ReviewContext, ReviewOptions, SuppressionSet, CONTEXT_OPTION,
+    fixed_block, reread_review_options, resolve_review_options, RereadRules, ReviewOptions,
+    CONTEXT_OPTION,
 };
 use magi_rs::review::secrets::{
     is_hidden_format_char, mask_secrets, mask_secrets_in_views, views_hold_key_block,
@@ -1089,10 +1089,7 @@ impl ReviewRulesConfig {
         let root = guard.workspace_root().to_path_buf();
         let git = ScrubbedGit::new(root.clone());
         let guarded = |p: &Path| review_path_guard(&guard, p);
-        let is_ignored = |shown: &str| -> Result<bool, ReviewError> {
-            ignored_paths(&ReviewInput::File(PathBuf::from(shown)), shown, &root, &git)
-                .map(|ignored| ignored.contains(shown))
-        };
+        let is_ignored = |shown: &str| named_file_ignored(shown, &root, &git);
         resolve_review_options(
             context,
             suppress,
@@ -1759,8 +1756,36 @@ pub(crate) struct ProductionReviewRunner {
 const RULES_RELOAD_FAILED: &str =
     "a rules file could not be read again before the run; the approved plan is refused";
 
-/// A capped raw reader of one kind of rules file ([`context_bytes`], [`suppressions_bytes`]).
-type RawReader = fn(&Path, &str) -> Result<Vec<u8>, ReviewError>;
+/// The SHA-256 of `options` and its rules files (REQ-C18): length-prefixed parts over
+/// `fixed_block(options)` and, per file in `files` (context first), its shown path and its raw
+/// bytes. All zero exactly when `options` is the default. O(size of the parts).
+fn rules_digest_of(options: &ReviewOptions, files: &[(String, Vec<u8>)]) -> [u8; 32] {
+    if *options == ReviewOptions::default() {
+        return [0; 32];
+    }
+    let mut hash = Sha256::new();
+    let mut part = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    part(fixed_block(options).as_bytes());
+    for (shown, bytes) in files {
+        part(shown.as_bytes());
+        part(bytes);
+    }
+    hash.finalize().into()
+}
+
+/// The review's named-file ignore rule for a rules file (REQ-C11 [U-CP2-2]): whether
+/// `ignored_paths(&ReviewInput::File(shown), shown, root, git)` contains `shown`; outside a work
+/// tree that set is empty, as for a review.
+///
+/// # Errors
+/// Any error of `ignored_paths`, never an empty set (fail closed).
+fn named_file_ignored(shown: &str, root: &Path, git: &dyn GitCommand) -> Result<bool, ReviewError> {
+    ignored_paths(&ReviewInput::File(PathBuf::from(shown)), shown, root, git)
+        .map(|ignored| ignored.contains(shown))
+}
 
 impl ProductionReviewRunner {
     /// Builds the runner.
@@ -1987,81 +2012,47 @@ impl ProductionReviewRunner {
         review_path_guard(&self.guard, p)
     }
 
-    /// The SHA-256 that binds `options` to its rules files (REQ-C18): length-prefixed parts over
-    /// `fixed_block(options)` and, per rules file in use (context first), its shown path and its
-    /// raw bytes as read now through the workspace guard, under the loaders' caps (a file grown
-    /// past its cap fails closed, never read whole). All zero exactly when `options` is the
-    /// default, so a review without rules reads nothing.
+    /// The rules files of `options` read again now, under every rule the resolver applies
+    /// ([`reread_review_options`]: guard, hard link, the handle bound to the path, never sent,
+    /// `.gitignore`), with the review's own named-file ignore query.
     ///
     /// # Errors
-    /// Any guard error, or [`ReviewError::RulesFile`] when a rules file cannot be read or is
-    /// over its cap.
+    /// As [`reread_review_options`].
+    fn reread(&self, options: &ReviewOptions) -> Result<RereadRules, ReviewError> {
+        let guard = |p: &Path| self.guard(p);
+        let is_ignored = |shown: &str| named_file_ignored(shown, &self.workspace, &self.git);
+        reread_review_options(options, &self.workspace, &guard, &is_ignored)
+    }
+
+    /// The SHA-256 that binds `options` to its rules files (REQ-C18): [`rules_digest_of`] over
+    /// `options` and the rules files as read now ([`Self::reread`]), under the loaders' caps (a
+    /// file grown past its cap fails closed, never read whole). All zero exactly when `options`
+    /// is the default, so a review without rules reads nothing.
+    ///
+    /// # Errors
+    /// As [`Self::reread`].
     ///
     /// Complexity: O(size of the rules files).
     fn rules_digest(&self, options: &ReviewOptions) -> Result<[u8; 32], ReviewError> {
         if *options == ReviewOptions::default() {
             return Ok([0; 32]);
         }
-        let mut hash = Sha256::new();
-        let mut part = |bytes: &[u8]| {
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
-        };
-        part(fixed_block(options).as_bytes());
-        let files: [(Option<&str>, RawReader); 2] = [
-            (
-                options.context.as_ref().map(ReviewContext::path),
-                context_bytes,
-            ),
-            (
-                options.suppressions.as_ref().map(SuppressionSet::path),
-                suppressions_bytes,
-            ),
-        ];
-        for (shown, read) in files {
-            let Some(shown) = shown else { continue };
-            let bytes = read(&self.guard(&self.workspace.join(shown))?, shown)?;
-            part(shown.as_bytes());
-            part(&bytes);
-        }
-        Ok(hash.finalize().into())
+        Ok(rules_digest_of(options, &self.reread(options)?.files))
     }
 
-    /// The approved options loaded again from disk, through the same loaders, at the shown paths
-    /// the plan kept: context first, then suppressions; the first failure ends the reload.
+    /// Refuses a run whose rules files changed since the approval (REQ-C18, C-S19): reads them
+    /// again ([`Self::reread`]) and compares [`rules_digest_of`] over what they load to now with
+    /// the approved digest. No re-plan: the run keeps the approved options in memory, so no later
+    /// edit reaches it.
     ///
     /// # Errors
-    /// Any guard error or loader error ([`ReviewError::RulesFile`]).
-    fn reload_options(&self, approved: &ReviewOptions) -> Result<ReviewOptions, ReviewError> {
-        let context = match &approved.context {
-            Some(c) => load_context(&self.guard(&self.workspace.join(c.path()))?, c.path())?,
-            None => None,
-        };
-        let suppressions = match &approved.suppressions {
-            Some(s) => Some(load_suppressions(
-                &self.guard(&self.workspace.join(s.path()))?,
-                s.path(),
-            )?),
-            None => None,
-        };
-        Ok(ReviewOptions {
-            context,
-            suppressions,
-        })
-    }
-
-    /// Refuses a run whose rules files changed since the approval (REQ-C18, C-S19): reloads them
-    /// and compares the recomputed [`Self::rules_digest`] with the approved one. No re-plan: the
-    /// run keeps the approved options in memory, so no later edit reaches it.
-    ///
-    /// # Errors
-    /// [`ReviewError::ContentChanged`] when the digests differ, or when the reload or the digest
-    /// fails (fail closed); that failure's cause goes to the run log first, in one WARN entry.
+    /// [`ReviewError::ContentChanged`] when the digests differ, or when the re-read fails (fail
+    /// closed); that failure's cause goes to the run log first, in one WARN entry.
     fn check_rules(&self, approved: &ReviewOptions, digest: &[u8; 32]) -> Result<(), ReviewError> {
         // Synchronous reads on purpose: two small files, each bounded by its loader's cap.
         match self
-            .reload_options(approved)
-            .and_then(|now| self.rules_digest(&now))
+            .reread(approved)
+            .map(|now| rules_digest_of(&now.options, &now.files))
         {
             Ok(now) if &now == digest => Ok(()),
             Ok(_) => Err(ReviewError::ContentChanged),

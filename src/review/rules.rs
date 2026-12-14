@@ -1177,6 +1177,88 @@ fn resolve_with(
     })
 }
 
+/// The approved rules files as read again before a run (REQ-C18): the options they load to now
+/// and the raw bytes each one holds now, with its shown path (context first).
+#[derive(Debug, PartialEq)]
+pub struct RereadRules {
+    /// The options the files load to now.
+    pub options: ReviewOptions,
+    /// Each rules file in use: its shown path and its raw bytes, as read through the checked
+    /// handle under the loader's cap.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// Reads the rules files of `approved` again, at the shown paths it kept, under every rule
+/// [`resolve_review_options`] applies (guard, link resolution, regular file, hard link, the
+/// handle bound to the path, never sent, `.gitignore`), and loads them with the same loaders. A
+/// default `approved` reads nothing.
+///
+/// What binds an approved plan to its rules files (REQ-C18) therefore never reads a file the
+/// resolver would refuse: a file replaced after the approval by a hard link, a link into `.git`
+/// or an ignored file fails here, whatever bytes it holds.
+///
+/// # Arguments
+/// * `approved` - The options the plan was approved with.
+/// * `workspace`, `guard`, `is_ignored` - As [`resolve_review_options`].
+///
+/// # Errors
+/// As [`resolve_review_options`], with the keys `context_file` / `suppress_file`.
+///
+/// Complexity: O(size of the two files) plus at most two calls of `is_ignored`.
+// MAGI FIX (S6 B1 loop2): the run re-read the approved files through the guard alone, so a file
+// swapped after the approval for one the resolver refuses (a hard link with the same bytes)
+// passed the re-check.
+pub fn reread_review_options(
+    approved: &ReviewOptions,
+    workspace: &Path,
+    guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
+    is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
+) -> Result<RereadRules, ReviewError> {
+    let locator = RulesLocator {
+        workspace,
+        guard,
+        is_ignored,
+        open: &super::source::open_for_review,
+    };
+    let mut files = Vec::new();
+    let context = match &approved.context {
+        None => None,
+        Some(context) => {
+            let path = Path::new(context.path());
+            let (bytes, shown) = locator.read(path, CONTEXT_FILE_KEY, context_bytes_of)?;
+            let loaded = context_from(bytes.clone(), &shown)?;
+            files.push((shown, bytes));
+            loaded
+        }
+    };
+    let suppressions = match &approved.suppressions {
+        None => None,
+        Some(set) => {
+            let path = Path::new(set.path());
+            let (bytes, shown) = locator.read(path, SUPPRESS_FILE_KEY, suppressions_bytes_of)?;
+            let loaded = suppressions_from(bytes.clone(), &shown)?;
+            files.push((shown, bytes));
+            Some(loaded)
+        }
+    };
+    Ok(RereadRules {
+        options: ReviewOptions {
+            context,
+            suppressions,
+        },
+        files,
+    })
+}
+
+/// `error` with the key of a [`ReviewError::RulesFile`] rewritten to `key`; any other error as
+/// it is.
+fn rekey(error: ReviewError, key: &'static str) -> ReviewError {
+    match error {
+        ReviewError::RulesFile { path, cause, .. } => ReviewError::RulesFile { key, path, cause },
+        other => other,
+    }
+}
+
 /// The path a rules file is declared at and the key or option that declared it: the CLI's when
 /// given, else the toml's, else none.
 fn declared<'a>(
@@ -1212,15 +1294,21 @@ impl RulesLocator<'_> {
         read: fn(&std::fs::File, &str) -> Result<Vec<u8>, ReviewError>,
         parse: fn(Vec<u8>, &str) -> Result<T, ReviewError>,
     ) -> Result<T, ReviewError> {
+        let (bytes, shown) = self.read(path, key, read)?;
+        parse(bytes, &shown).map_err(|error| rekey(error, key))
+    }
+
+    /// Locates `path` and returns the raw bytes of the very file it validated, read through the
+    /// handle `locate` checked (`read`, capped), with the shown path; an error carries `key`.
+    fn read(
+        &self,
+        path: &Path,
+        key: &'static str,
+        read: fn(&std::fs::File, &str) -> Result<Vec<u8>, ReviewError>,
+    ) -> Result<(Vec<u8>, String), ReviewError> {
         let (opened, shown) = self.locate(path, key)?;
-        read(opened.as_file(), &shown)
-            .and_then(|bytes| parse(bytes, &shown))
-            .map_err(|error| match error {
-                ReviewError::RulesFile { path, cause, .. } => {
-                    ReviewError::RulesFile { key, path, cause }
-                }
-                other => other,
-            })
+        let bytes = read(opened.as_file(), &shown).map_err(|error| rekey(error, key))?;
+        Ok((bytes, shown))
     }
 
     /// Validates a declared path (blank, guard, link resolution, regular file, the open, hard
