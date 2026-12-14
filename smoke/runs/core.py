@@ -1383,6 +1383,9 @@ STALE_REASON = "stale entry"
 #: containment check can name it outside (``PathGuard::validate`` resolves a missing tail).
 _RULES_OUTSIDE_PATH = "../outside.toml"
 
+#: R48's ``--context``: a path that leaves the workspace and does not exist, like R31's ``--suppress``.
+_CONTEXT_OUTSIDE_PATH = "../outside.md"
+
 #: R32's ``context_file`` in the toml: a workspace path no run writes.
 _MISSING_CONTEXT_PATH = "docs/missing.md"
 
@@ -1443,7 +1446,7 @@ _TOOL_RUN_TIMEOUT_S = 300
 
 #: The tool's ``context`` argument in R45 (a path that leaves the workspace and does not exist) and in R45b
 #: (the product's own configuration, a file the review never sends).
-_TOOL_OUTSIDE_CONTEXT = "../outside.md"
+_TOOL_OUTSIDE_CONTEXT = _CONTEXT_OUTSIDE_PATH
 _TOOL_NEVER_SENT_CONTEXT = ".magi/magi.toml"
 
 
@@ -1928,6 +1931,16 @@ DEFINITIONS: dict[str, RunDefinition] = {
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_source_files(),
         scripted=_suppression_script()),
+    # MAGI FIX (S6 B2 loop1): R48 feeds S64.5 (C-S9, REQ-S01 «Contexto»): the toml names a valid
+    # context_file and --context a path outside the workspace. Only the option can refuse the run,
+    # so a refusal naming --context shows both the containment check and CLI over toml.
+    "R48": RunDefinition(
+        run_id="R48",
+        argv=("code-review",) + REVIEW_FLAGS + ("--context", _CONTEXT_OUTSIDE_PATH, SCRIPTED_DIR),
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        files=scripted_source_files() + context_file(_context_body()),
+        scripted=_suppression_script((("context_file", CONTEXT_PATH),))),
 }
 
 

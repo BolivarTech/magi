@@ -18,7 +18,9 @@ or nothing at all is read off the bytes that left the process:
   refused before any model call, naming the limit.
 * S64 (R29-R32, C-S9): the toml's ``suppress_file`` applies, ``--suppress``
   replaces it for the run, and a ``--suppress`` outside the workspace or a
-  missing ``context_file`` is refused before any model call, naming it.
+  missing ``context_file`` is refused before any model call, naming it; so is a
+  ``--context`` outside the workspace beside a valid ``context_file`` (R48),
+  naming the option, which shows the option replaced the key.
 * S65 (R29, C-S5, C-S6, C-S15): the suppressed finding leaves the main list
   for ``suppressed`` and the text's ``## Suppressed``, never reaches the gate,
   the entry that matched nothing is reported, and every entry reaches the
@@ -81,6 +83,8 @@ S64_ASSERTIONS = (
     "--suppress replaces the toml's suppress_file for the run",
     "a --suppress path outside the workspace is refused before any model call, naming --suppress",
     "a context_file that does not exist is refused before any model call, naming context_file",
+    "a --context path outside the workspace is refused before any model call, naming --context, "
+    "though the toml's context_file is valid",
 )
 S65_ASSERTIONS = (
     "the suppressed finding is listed under code_review.suppressed with its reason, entry and suppress_file",
@@ -633,11 +637,11 @@ def _check_s64_option(section):
 
 
 def _check_s64(pair):
-    """Judge S64 over R29-R32.
+    """Judge S64 over R29-R32 and R48.
 
     Args:
-        pair: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ...}``, a ``None`` entry for a run
-            without a capture.
+        pair: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ..., "R48": ...}``, a ``None`` entry for a
+            run without a capture.
 
     Returns:
         list: One :class:`Finding` per entry of :data:`S64_ASSERTIONS`, in order.
@@ -648,7 +652,9 @@ def _check_s64(pair):
     texts = S64_ASSERTIONS
     return (_reviewed(texts, (0,), "R29", pair.get("R29")) + _reviewed(texts, (1,), "R30", pair.get("R30"))
             + [_refusal(texts, 2, "R31", pair.get("R31"), (SUPPRESS_OPTION, runs.RULES_OUTSIDE_CAUSE)),
-               _refusal(texts, 3, "R32", pair.get("R32"), (CONTEXT_FILE_KEY,))])
+               _refusal(texts, 3, "R32", pair.get("R32"), (CONTEXT_FILE_KEY,)),
+               # MAGI FIX (S6 B2 loop1): REQ-S01 «Contexto», an outside --context over a valid toml key.
+               _refusal(texts, 4, "R48", pair.get("R48"), (CONTEXT_OPTION, runs.RULES_OUTSIDE_CAUSE))])
 
 
 def _check_s65(section, text, requests):
@@ -980,12 +986,13 @@ def an_oversized_context_is_refused(run):
     yield from _judge(S63_ASSERTIONS, run)
 
 
-@scenario("S64", assertions=S64_ASSERTIONS, run=("R29", "R30", "R31", "R32"))
+@scenario("S64", assertions=S64_ASSERTIONS, run=("R29", "R30", "R31", "R32", "R48"))
 def the_suppression_file_follows_cli_over_toml(run):
-    """Check the suppression file's precedence and the refusal of an outside or missing rules path.
+    """Check the rules files' precedence and the refusal of an outside or missing rules path.
 
     Args:
-        run: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ...}``, each a ``RunResult`` or ``None``.
+        run: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ..., "R48": ...}``, each a ``RunResult`` or
+            ``None``.
 
     Yields:
         Finding: One per entry of :data:`S64_ASSERTIONS`, in that order.

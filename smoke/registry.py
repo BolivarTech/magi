@@ -150,7 +150,11 @@ DECLARED_SCENARIO_COUNT = 72
 #: 222 on 2026-12-12: S72 adds 2 assertions (a review given no context and no suppression file keeps the
 #: v0.27.2 report: the new summary keys present and empty, the two file paths null, no Suppressed section,
 #: both findings in the main list), REQ-C10 and C09, v0.28.0. The scenario count goes 71 -> 72.
-DECLARED_ASSERTION_COUNT = 222
+#:
+#: 223 on 2026-12-14: S64 adds 1 assertion (a --context path outside the workspace is refused before any
+#: model call, naming the option, beside a valid context_file in the toml: REQ-S01's out-of-workspace
+#: context and CLI over toml for the context), REQ-C09 and C11, v0.28.0. The scenario count stays 72.
+DECLARED_ASSERTION_COUNT = 223
 
 #: A scenario takes the run it declared, and -- only when it declares
 #: needs_ambient -- the ambient state as a second argument. The union is
