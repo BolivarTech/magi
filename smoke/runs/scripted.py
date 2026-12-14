@@ -510,7 +510,8 @@ class ScriptedBackend:
         Raises:
             HarnessError: When a seat is missing or repeated, a verdict is not one of
                 :data:`SCRIPTED_VERDICTS`, a gate action is not one of
-                :data:`SCRIPTED_GATE_ACTIONS`, or *embedding_dim* is not an integer of at least 1.
+                :data:`SCRIPTED_GATE_ACTIONS`, a gate model is named twice, or *embedding_dim* is not an
+                integer of at least 1.
         """
         seats = [seat for seat, _ in script.mages]
         if sorted(seats) != sorted(SEATS):
@@ -519,10 +520,16 @@ class ScriptedBackend:
             if reply.verdict not in SCRIPTED_VERDICTS:
                 raise HarnessError("the scripted verdict of %s is %r, not one of %s"
                                    % (seat, reply.verdict, ", ".join(SCRIPTED_VERDICTS)))
+        named = set()
         for model in script.gate_chain:
             if model.action not in SCRIPTED_GATE_ACTIONS:
                 raise HarnessError("gate model %r has action %r, not one of %s"
                                    % (model.name, model.action, ", ".join(SCRIPTED_GATE_ACTIONS)))
+            # MAGI FIX (S6 A loop1): the responder keys the chain by name, so a repeated name
+            # silently replaced the earlier entry's action.
+            if model.name in named:
+                raise HarnessError("gate model %r is named twice in the chain" % (model.name,))
+            named.add(model.name)
         if isinstance(embedding_dim, bool) or not isinstance(embedding_dim, int) or embedding_dim < 1:
             raise HarnessError("the embedding dimension must be an integer of at least 1, not %r" % (embedding_dim,))
         self._responder = _Responder(script, embedding_dim)
