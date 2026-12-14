@@ -314,7 +314,7 @@ def _judge(texts, run):
         list: One :class:`Finding` per entry of *texts*, in order.
 
     Raises:
-        HarnessError: When a run carries no scripted record.
+        HarnessError: When a run carries no scripted record, or *texts* is no scenario's tuple.
     """
     if texts is S61_ASSERTIONS:
         return _reviewed(texts, range(len(texts)), "R25", run)
@@ -336,8 +336,12 @@ def _judge(texts, run):
         return _check_s70(run)
     if texts is S72_ASSERTIONS:
         return _reviewed(texts, range(len(texts)), "R47", run)
-    return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD,))
-            for index, run_id in zip(range(len(texts)), ("R36", "R37", "R38"))]
+    # MAGI FIX (S6 A loop2): S68 is named, so a tuple with no checks is a harness defect (exit 3)
+    # rather than being judged as S68's refusals.
+    if texts is S68_ASSERTIONS:
+        return [_refusal(texts, index, run_id, run.get(run_id), (runs.RULES_BAD,))
+                for index, run_id in zip(range(len(texts)), ("R36", "R37", "R38"))]
+    raise HarnessError("no checks judge the assertions %r" % (texts,))
 
 
 def _observed(texts, run):
