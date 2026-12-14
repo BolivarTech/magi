@@ -397,7 +397,7 @@ def _reviewed(texts, indexes, run_id, run):
         not JSON.
 
     Raises:
-        HarnessError: When the run carries no scripted record.
+        HarnessError: When the run carries no scripted record, or no checks read *run_id* for *texts*.
     """
     if run is None:
         return _no_capture(texts, indexes, run_id)
@@ -432,9 +432,13 @@ def _reviewed(texts, indexes, run_id, run):
         return _check_s70_run(run_id, section, text)
     if texts is S72_ASSERTIONS:
         return _check_s72(section, text, run.output.stdout)
-    if run_id == "R29":
+    # MAGI FIX (S6 A loop3): S64 is named with both of its runs, so any other pairing is a harness
+    # defect (exit 3) rather than being judged as S64.2.
+    if texts is S64_ASSERTIONS and run_id == "R29":
         return [_check_s64_toml(section)]
-    return [_check_s64_option(section)]
+    if texts is S64_ASSERTIONS and run_id == "R30":
+        return [_check_s64_option(section)]
+    raise HarnessError("no checks read run %s for the assertions %r" % (run_id, texts))
 
 
 def _check_s61(section, requests):
