@@ -510,7 +510,8 @@ class RunDefinition:
                 :data:`REVIEW_WORKSPACE_TOKEN`: only the review workspace is
                 written, so the files would silently never exist and the ban
                 would guard nothing. Also when the combinations below are
-                refused, or when the setup invocations' timeouts leave the
+                refused (an embedder pointed away beside the error backend
+                among them), or when the setup invocations' timeouts leave the
                 measured invocation under :data:`MIN_MEASURED_ALLOWANCE_S`.
         """
         # MAGI FIX (S6 loop 14): such files were ignored, and the run executed
@@ -538,6 +539,11 @@ class RunDefinition:
         if (self.records_requests or self.setup) and REVIEW_WORKSPACE_TOKEN not in self.argv:
             raise HarnessError("run %s records its requests or has setup steps but no %s"
                                % (self.run_id, REVIEW_WORKSPACE_TOKEN))
+        # MAGI FIX (S6 B2 loop1): the error backend and the embedder pointed away both count into
+        # `backend_requests`, so one run with both would make each reader see the other's requests.
+        if self.unreachable_embedder and any(value == ERROR_BACKEND_TOKEN for _, value in self.env):
+            raise HarnessError("run %s both points its embedder away and serves the error backend; both "
+                               "count into backend_requests" % self.run_id)
         if self.records_requests and (self.forbids_model_calls or self.unreachable_embedder):
             raise HarnessError("run %s records its requests through the relay, which rewrites "
                                "every endpoint the counter or the error backend needs" % self.run_id)
@@ -654,10 +660,13 @@ class RunResult:
     #: Empty for every other run. Any entry is a product defect, which the
     #: runner reports as ``FAIL`` for every scenario reading the run.
     model_requests: tuple[str, ...] = ()
-    #: How many requests the run's loopback error backend
-    #: (:data:`ERROR_BACKEND_TOKEN`, R6) answered; ``None`` for a run without
-    #: one. Zero means the product never reached it, so nothing it printed
-    #: walked the error path the backend plants a credential on.
+    #: How many requests the run's served-error stand-in answered: the loopback
+    #: error backend (:data:`ERROR_BACKEND_TOKEN`, R6), or the embedder an
+    #: ``unreachable_embedder`` run points away (R17, R22). A definition never has
+    #: both (``RunDefinition`` refuses it), so the count is one stand-in's.
+    #: ``None`` for a run with neither. Zero means the product never reached it:
+    #: for R6, nothing it printed walked the error path the backend plants a
+    #: credential on; for R17/R22, the degradation was declared without one request.
     backend_requests: int | None = None
     #: ``(path, body)`` of every request a ``records_requests`` run sent through
     #: the relay, in arrival order; ``None`` for a run that records none, or
