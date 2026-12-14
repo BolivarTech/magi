@@ -1250,7 +1250,7 @@ RULES_CONTEXT_PATH = "docs/review-context.md"
 RULES_CONTEXT_SENTINEL = "RATIFIED-DECISION-7f3a"
 
 #: The bytes of R25's context file: about 2 KB of plain prose around :data:`RULES_CONTEXT_SENTINEL`.
-_CONTEXT_FILL_BYTES = 2048
+_RULES_CONTEXT_FILL_BYTES = 2048
 
 #: The size of R28's context file: one byte over the product's ``MAX_CONTEXT_FILE_BYTES`` (8192,
 #: ``src/review/rules.rs``). Pinned against the scenario module's synced copy by
@@ -1322,11 +1322,11 @@ def _context_body() -> bytes:
     """R25's context file: :data:`RULES_CONTEXT_SENTINEL` and ratified decisions, about 2 KB of Markdown.
 
     Returns:
-        bytes: The file, :data:`_CONTEXT_FILL_BYTES` long or a line more.
+        bytes: The file, :data:`_RULES_CONTEXT_FILL_BYTES` long or a line more.
     """
     lines = ["# Review context", "", "%s: the values below are set by hand on purpose." % RULES_CONTEXT_SENTINEL, ""]
     index = 0
-    while sum(len(line) + 1 for line in lines) < _CONTEXT_FILL_BYTES:
+    while sum(len(line) + 1 for line in lines) < _RULES_CONTEXT_FILL_BYTES:
         index += 1
         lines.append("- Decision %d: the hand set value %d is ratified and needs no check." % (index, index))
     return ("\n".join(lines) + "\n").encode("ascii")
@@ -1370,8 +1370,8 @@ RULES_CONTEXT_REVIEW_ARGV = ("code-review",) + REVIEW_FLAGS + ("--context", RULE
 _APPROVING_MAGES = tuple((seat, MageReply("approve")) for seat in SEATS)
 
 #: The wall clock of a context run that reaches the trio, and of one refused before any model.
-_CONTEXT_RUN_TIMEOUT_S = 600
-_CONTEXT_REFUSED_TIMEOUT_S = 60
+_RULES_CONTEXT_RUN_TIMEOUT_S = 600
+_RULES_CONTEXT_REFUSED_TIMEOUT_S = 60
 
 #: The suppression files of R29-R38 (S64, S65, S68), workspace-relative: R29 declares
 #: :data:`RULES_A` in the toml, R30 overrides it with ``--suppress`` :data:`RULES_B`, and R36-R38
@@ -1397,7 +1397,7 @@ STALE_REASON = "stale entry"
 _RULES_OUTSIDE_PATH = "../outside.toml"
 
 #: R48's ``--context``: a path that leaves the workspace and does not exist, like R31's ``--suppress``.
-_CONTEXT_OUTSIDE_PATH = "../outside.md"
+_RULES_CONTEXT_OUTSIDE_PATH = "../outside.md"
 
 #: R32's ``context_file`` in the toml: a workspace path no run writes.
 _MISSING_CONTEXT_PATH = "docs/missing.md"
@@ -1459,7 +1459,7 @@ _TOOL_RUN_TIMEOUT_S = 300
 
 #: The tool's ``context`` argument in R45 (a path that leaves the workspace and does not exist) and in R45b
 #: (the product's own configuration, a file the review never sends).
-_TOOL_OUTSIDE_CONTEXT = _CONTEXT_OUTSIDE_PATH
+_TOOL_OUTSIDE_CONTEXT = _RULES_CONTEXT_OUTSIDE_PATH
 _TOOL_NEVER_SENT_CONTEXT = ".magi/magi.toml"
 
 
@@ -1797,28 +1797,28 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R25",
         argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_batch_files() + context_file(_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
     "R26": RunDefinition(
         run_id="R26",
         argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_source_files() + context_file(_masked_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
     "R27": RunDefinition(
         run_id="R27",
         argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_keyblock_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
     "R28": RunDefinition(
         run_id="R28",
         argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_oversized_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
     # R29-R32 feed S64 (C-S9): the toml's suppress_file applies (R29, also S65: C-S5, C-S6,
@@ -1828,28 +1828,28 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R29",
         argv=SCRIPTED_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),),
         scripted=_suppression_script((("suppress_file", RULES_A),))),
     "R30": RunDefinition(
         run_id="R30",
         argv=_suppress_argv(RULES_B),
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_A, _RULES_A_BODY), (RULES_B, _RULES_B_BODY)),
         scripted=_suppression_script((("suppress_file", RULES_A),))),
     "R31": RunDefinition(
         run_id="R31",
         argv=_suppress_argv(_RULES_OUTSIDE_PATH),
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files(),
         scripted=_suppression_script()),
     "R32": RunDefinition(
         run_id="R32",
         argv=SCRIPTED_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files(),
         scripted=_suppression_script((("context_file", _MISSING_CONTEXT_PATH),))),
     # R34 feeds S66 (C-S16): one seat reports the covered finding and rejects, the others approve
@@ -1859,7 +1859,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R34",
         argv=SCRIPTED_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_A, _RULES_A_BODY),),
         scripted=Script(mages=tuple((seat, _REPORTING_MAGE_REPLY if seat == REPORTING_SEAT else MageReply("approve"))
                                     for seat in SEATS),
@@ -1875,21 +1875,21 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R36",
         argv=_suppress_argv(RULES_BAD),
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_BAD, _RULES_BAD_KEY_BODY),),
         scripted=_suppression_script()),
     "R37": RunDefinition(
         run_id="R37",
         argv=_suppress_argv(RULES_BAD),
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_BAD, _RULES_EMPTY_REASON_BODY),),
         scripted=_suppression_script()),
     "R38": RunDefinition(
         run_id="R38",
         argv=_suppress_argv(RULES_BAD),
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + ((RULES_BAD, _RULES_TOO_BROAD_BODY),),
         scripted=_suppression_script()),
     # R39-R42 feed S69 and S70 (C-S13, C-S17, C-S18): the review of the last commit with RULES_A in the
@@ -1899,7 +1899,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R39",
         argv=_REVIEW_HEAD_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         setup=(Commit(scripted_source_files()),
                Commit(scripted_edited_source_files() + ((RULES_A, _RULES_A_BODY),))),
         scripted=_suppression_script((("suppress_file", RULES_A),))),
@@ -1907,7 +1907,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R40",
         argv=_REVIEW_HEAD_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         setup=(Commit(scripted_source_files() + ((RULES_A, _RULES_A_BODY),)),
                Commit(scripted_edited_source_files())),
         scripted=_suppression_script((("suppress_file", RULES_A),))),
@@ -1915,7 +1915,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R41",
         argv=_REVIEW_HEAD_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=((RULES_A, _RULES_A_V2_BODY),),
         setup=(Commit(scripted_source_files() + ((RULES_A, _RULES_A_BODY),)),
                Commit(scripted_edited_source_files())),
@@ -1924,7 +1924,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R42",
         argv=_REVIEW_HEAD_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=((RULES_A, _RULES_A_BODY),),
         setup=(Commit(scripted_source_files()), Commit(scripted_edited_source_files())),
         scripted=_suppression_script((("suppress_file", RULES_A),))),
@@ -1941,7 +1941,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         run_id="R47",
         argv=SCRIPTED_REVIEW_ARGV,
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_source_files(),
         scripted=_suppression_script()),
     # MAGI FIX (S6 B2 loop1): R48 feeds S64.5 (C-S9, REQ-S01 «Contexto»): the toml names a valid
@@ -1949,9 +1949,9 @@ DEFINITIONS: dict[str, RunDefinition] = {
     # so a refusal naming --context shows both the containment check and CLI over toml.
     "R48": RunDefinition(
         run_id="R48",
-        argv=("code-review",) + REVIEW_FLAGS + ("--context", _CONTEXT_OUTSIDE_PATH, SCRIPTED_DIR),
+        argv=("code-review",) + REVIEW_FLAGS + ("--context", _RULES_CONTEXT_OUTSIDE_PATH, SCRIPTED_DIR),
         stdin=b"",
-        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_context_body()),
         scripted=_suppression_script((("context_file", RULES_CONTEXT_PATH),))),
 }
