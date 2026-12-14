@@ -215,7 +215,8 @@ def scratch_root():
 
     Raises:
         HarnessError: If :func:`configure` has not run, or the directory cannot
-            be created.
+            be created (``Environment.prepare_scratch`` already raises it typed,
+            with the ``OSError`` as its cause, so no ``try`` is needed here).
     """
     if _env is None:
         raise HarnessError(_UNCONFIGURED % "the scratch area")

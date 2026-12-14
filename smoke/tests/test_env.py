@@ -96,6 +96,24 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertTrue(env.scratch_dir.is_dir())
 
+    def test_a_scratch_area_that_cannot_be_created_is_a_harness_error(self) -> None:
+        """An ``OSError`` there is the harness's own failure, so it arrives typed.
+
+        :func:`smoke.runs.scratch_root` calls this without a ``try`` of its
+        own; that is correct only while this method raises ``HarnessError``
+        (exit 3) and never a bare ``OSError`` a scenario would surface as a
+        product failure.
+        """
+        # MAGI FIX (S6 B2 loop3): pins the typing scratch_root() relies on.
+        env = Environment(self.root)
+        env.scratch_dir.parent.mkdir(parents=True, exist_ok=True)
+        env.scratch_dir.write_text("a file where the directory goes",
+                                   encoding="utf-8")
+        with self.assertRaises(HarnessError) as caught:
+            env.prepare_scratch()
+        self.assertIn("could not create the scratch area", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, OSError)
+
     def test_exists_is_false_before_init_and_true_after(self) -> None:
         env = Environment(self.root)
         self.assertFalse(env.exists())
