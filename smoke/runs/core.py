@@ -520,7 +520,7 @@ class RunDefinition:
     forbids_model_calls: bool = False
     unreachable_embedder: bool = False
     records_requests: bool = False
-    setup: tuple["Commit | Invocation", ...] = ()
+    setup: tuple[Commit | Invocation, ...] = ()
     scripted: Script | None = None
 
     def __post_init__(self) -> None:
@@ -1134,7 +1134,8 @@ _HISTORY_FIXED = (b"/// Returns the mean of the values, 0 for none, without over
 #: The review R20 and R21 run (and R21's setup runs twice): ``HEAD``'s commit.
 _REVIEW_HEAD_ARGV = ("code-review",) + REVIEW_FLAGS
 
-#: Each review R21 runs before the measured one; R18's provisional figure each.
+#: The timeout of each review R21 runs before the measured one: R20's ``timeout_s`` (900 s, three
+#: times R18's provisional 300 s figure), so R21's ``timeout_s`` of 3 x 900 bounds all three reviews.
 _HISTORY_SETUP_TIMEOUT_S = 900
 
 #: How R21 and R22 seed the history: a buggy commit reviewed, a commit rewriting it, and that
@@ -2287,6 +2288,8 @@ class RunExecutor:
             return
         with recording_relay(upstream) as (url, bodies):
             try:
+                # MAGI FIX (S6 B2 loop3): this call REWRITES the config (point_config_at) and then
+                # checks it; the restore below undoes that rewrite.
                 off = _staging_problems(original_text, config, url)
                 if off:
                     raise HarnessError("run %s records its requests, but its configuration "
@@ -2359,6 +2362,10 @@ class RunExecutor:
                 escaping.add_note("requests the scripted backend saw before this failure: %s"
                                   % "; ".join("%s %s" % (request.method, request.path) for request in seen))
             raise
+        # MAGI FIX (S6 B2 loop3): unguarded on purpose. The server is joined, so the record is settled;
+        # the one HarnessError requests() raises is a record past SCRIPTED_MAX_RECORDED, which IS the
+        # harness's own failure (exit 3). The failure path above guards it only so it cannot replace
+        # the exception already in flight.
         scripted.append(backend.requests())
 
     def _run_setup(self, definition: RunDefinition, workspace: pathlib.Path) -> None:
