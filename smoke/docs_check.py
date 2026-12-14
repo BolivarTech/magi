@@ -255,9 +255,12 @@ def extract_invocations(text: str) -> list[Invocation]:
     return found
 
 
-#: The table header of a ``code-review`` suppression file, the one TOML file
-#: the guides show that is not a ``magi.toml``.
-SUPPRESSION_HEADER = "[[suppress]]"
+#: The ``[[suppress]]`` table header of a ``code-review`` suppression file, the
+#: one TOML file the guides show that is not a ``magi.toml``, in every form TOML
+#: allows: spaces inside the brackets, a comment after it. MAGI FIX (S6 A
+#: loop4): an exact string match took ``[[suppress]] # note`` for a
+#: ``magi.toml`` table.
+_SUPPRESSION_HEADER_LINE = re.compile(r"^\[\[\s*suppress\s*\]\]\s*(#.*)?$")
 #: An uncommented line opening a table or an array of tables.
 _TABLE_LINE = re.compile(r"^\s*\[")
 
@@ -279,9 +282,9 @@ def _is_suppression_file(body: list[str]) -> bool:
     """
     meaningful = [line.strip() for line in body
                   if line.strip() and not _COMMENT.match(line)]
-    if not meaningful or meaningful[0] != SUPPRESSION_HEADER:
+    if not meaningful or not _SUPPRESSION_HEADER_LINE.match(meaningful[0]):
         return False
-    return all(line == SUPPRESSION_HEADER for line in meaningful
+    return all(_SUPPRESSION_HEADER_LINE.match(line) for line in meaningful
                if _TABLE_LINE.match(line))
 
 
