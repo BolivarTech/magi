@@ -1062,10 +1062,39 @@ pub fn resolve_review_options(
     guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
     is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
 ) -> Result<ReviewOptions, ReviewError> {
+    resolve_with(
+        cli_context,
+        cli_suppress,
+        section,
+        workspace,
+        guard,
+        is_ignored,
+        &super::source::open_for_review,
+    )
+}
+
+/// The opener of a rules file: [`super::source::open_for_review`] in production, so a test can
+/// stand in for a path swapped between the check and the open.
+type RulesOpener = dyn Fn(&Path) -> std::io::Result<std::fs::File>;
+
+/// [`resolve_review_options`] with the rules files opened by `open`.
+///
+/// # Errors
+/// As [`resolve_review_options`].
+fn resolve_with(
+    cli_context: Option<&Path>,
+    cli_suppress: Option<&Path>,
+    section: &CodeReviewSection,
+    workspace: &Path,
+    guard: &(dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
+    is_ignored: &(dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
+    open: &RulesOpener,
+) -> Result<ReviewOptions, ReviewError> {
     let locator = RulesLocator {
         workspace,
         guard,
         is_ignored,
+        open,
     };
     let context = match declared(
         cli_context,
@@ -1111,6 +1140,8 @@ struct RulesLocator<'a> {
     guard: &'a (dyn Fn(&Path) -> Result<PathBuf, ReviewError> + Sync),
     /// The named-file ignore query.
     is_ignored: &'a (dyn Fn(&str) -> Result<bool, ReviewError> + Sync),
+    /// The opener of the located file.
+    open: &'a RulesOpener,
 }
 
 impl RulesLocator<'_> {
@@ -1162,7 +1193,7 @@ impl RulesLocator<'_> {
         }
         // The review's hard-link rule (`WorktreeSource`), checked on an open handle without
         // reading: a link inside the workspace may alias any file on the filesystem.
-        let links = super::source::open_for_review(&guarded)
+        let links = (self.open)(&guarded)
             .and_then(|file| {
                 let meta = file.metadata()?;
                 super::source::link_count(&file, &meta)
@@ -2706,5 +2737,82 @@ mod resolve_tests {
             &gitignore_of(ws.clone()),
         );
         assert_eq!(key_and_cause(r), ("--context", CAUSE_OUTSIDE.to_string()));
+    }
+
+    #[test]
+    fn a_rules_file_swapped_between_the_check_and_the_open_is_refused_and_never_loaded() {
+        // MAGI FIX (S6 B1 loop1): TOCTOU. The checks ran on the path and the loader opened it
+        // again, so a file swapped in between reached the trio unchecked. The opener stands in
+        // for that swap: the path is checked, the handle is another file's.
+        let (_tmp, ws) = workspace();
+        write(&ws, "docs/ctx.md", "Ratified.\n");
+        write(&ws, "docs/swapped.md", "SWAPPED-IN SENTINEL\n");
+        let swapped = ws.join("docs").join("swapped.md");
+        let open = move |_: &Path| std::fs::File::open(&swapped);
+        let r = resolve_with(
+            Some(Path::new("docs/ctx.md")),
+            None,
+            &section(None, None),
+            &ws,
+            &guard_of(ws.clone()),
+            &gitignore_of(ws.clone()),
+            &open,
+        );
+        assert_eq!(key_and_cause(r), ("--context", CAUSE_OUTSIDE.to_string()));
+    }
+
+    /// Makes `link` a directory link to `target`: a symlink on Unix, a junction (no privilege
+    /// needed, unlike a symlink) on Windows.
+    fn dir_link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("symlink");
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .expect("mklink");
+            assert!(made.status.success(), "mklink /J failed: {made:?}");
+        }
+    }
+
+    #[test]
+    fn a_rules_path_through_a_link_is_judged_by_the_file_it_resolves_to_whatever_the_guard() {
+        // MAGI FIX (S6 B1 loop1): `locate` derived the shown path from the guard's answer and
+        // trusted it to be canonical; a guard that is not (the lexical double here) let a link
+        // inside the workspace load a never-sent, an ignored or an outside file. It now resolves
+        // the path itself.
+        let (tmp, ws) = workspace();
+        std::fs::create_dir_all(ws.join(".magi")).expect("dir");
+        std::fs::create_dir_all(ws.join("private")).expect("dir");
+        write(&ws, ".magi/notes.md", "ratified\n");
+        write(&ws, "private/s.toml", SUPPRESSIONS);
+        write(&ws, ".gitignore", "private/s.toml\n");
+        dir_link(&ws.join(".magi"), &ws.join("docs").join("cfg"));
+        dir_link(&ws.join("private"), &ws.join("docs").join("priv"));
+        let base = dunce::canonicalize(tmp.path()).expect("canonical");
+        dir_link(&base, &ws.join("docs").join("up"));
+        assert_eq!(
+            key_and_cause(resolve(
+                &ws,
+                (Some("docs/cfg/notes.md"), None),
+                (None, None)
+            )),
+            ("--context", CAUSE_NEVER_SENT.to_string())
+        );
+        assert_eq!(
+            key_and_cause(resolve(&ws, (None, Some("docs/priv/s.toml")), (None, None))),
+            ("--suppress", CAUSE_IGNORED.to_string())
+        );
+        assert_eq!(
+            key_and_cause(resolve(
+                &ws,
+                (None, None),
+                (None, Some("docs/up/outside.toml"))
+            )),
+            ("suppress_file", CAUSE_OUTSIDE.to_string())
+        );
     }
 }
