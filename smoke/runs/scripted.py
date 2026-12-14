@@ -325,8 +325,11 @@ class _Responder:
         if len(systems) != 1 or not isinstance(systems[0].get("content"), str):
             return None
         content = systems[0]["content"]
-        named = [seat for seat in SEATS for _ in range(content.count(SEAT_MARKER % seat))]
-        return named[0] if len(named) == 1 else None
+        # MAGI FIX (S6 A loop3): counted per seat, so a marker repeated many times builds no list.
+        counts = {seat: content.count(SEAT_MARKER % seat) for seat in SEATS}
+        if sum(counts.values()) != 1:
+            return None
+        return next(seat for seat, count in counts.items() if count)
 
     def _principal(self, request) -> tuple[int, str, bytes]:
         """The principal's SSE turn: the scripted tool call first, text once a tool result is back.
