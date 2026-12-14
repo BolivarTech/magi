@@ -1473,8 +1473,18 @@ class GitEnvTests(unittest.TestCase):
         env = self._env({"GIT_CONFIG_COUNT": "+1", "GIT_CONFIG_KEY_0": "k", "GIT_CONFIG_VALUE_0": "v"})
         self.assertEqual({"GIT_CONFIG_COUNT": "+1"}, env)
 
+    def test_a_count_with_leading_zeros_forwards_the_entries_its_value_names(self) -> None:
+        # MAGI FIX (S6 A loop4): the product's usize parse reads 21 or 5000 digits with leading zeros
+        # as their value; the harness skipped any count longer than 20 digits and forwarded nothing.
+        for count in ("0" * 20 + "1", "0" * 5000 + "1"):
+            with self.subTest(digits=len(count)):
+                env = self._env({"GIT_CONFIG_COUNT": count, "GIT_CONFIG_KEY_0": "k", "GIT_CONFIG_VALUE_0": "v"})
+                self.assertEqual({"GIT_CONFIG_COUNT": count, "GIT_CONFIG_KEY_0": "k",
+                                  "GIT_CONFIG_VALUE_0": "v"}, env)
+
     def test_a_count_too_large_to_parse_forwards_no_entry(self) -> None:
-        # The product's usize parse fails on it and reads 0; int() would raise past 4300 digits.
+        # The product's usize parse fails on it and reads 0; Python's int() refuses a string past
+        # sys.get_int_max_str_digits() (4300 by default), so the harness never converts one.
         count = "1" * 5000
         env = self._env({"GIT_CONFIG_COUNT": count, "GIT_CONFIG_KEY_0": "k", "GIT_CONFIG_VALUE_0": "v"})
         self.assertEqual({"GIT_CONFIG_COUNT": count}, env)
