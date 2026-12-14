@@ -2460,10 +2460,14 @@ pub struct App {
     /// sees one delta cannot recognise a value that spans three. Cleared by
     /// [`App::finalize_stream`], so the buffer is one turn wide.
     pub stream_raw: String,
-    /// The review runner of this session, if one could be built.
-    pub code_review_runner: Option<std::sync::Arc<dyn crate::tools::code_review::CodeReviewRunner>>,
-    /// What `/code-review` resolves its rules files against; set together with the runner.
-    pub code_review_rules: Option<crate::tools::code_review::ReviewRulesConfig>,
+    /// The review runner of this session, if one could be built, with what `/code-review`
+    /// resolves its rules files against.
+    // MAGI FIX (S6 A loop3): one `Option` holds both, so a runner without its rules (which the
+    // fallback arm reported as a generic "unavailable") cannot be represented.
+    pub code_review: Option<(
+        std::sync::Arc<dyn crate::tools::code_review::CodeReviewRunner>,
+        crate::tools::code_review::ReviewRulesConfig,
+    )>,
     /// Why there is no review runner, redacted, when its build said.
     pub code_review_unavailable: Option<String>,
     /// A `/code-review` waiting for `y` (run) or `c`/`Esc` (cancel).
@@ -2526,8 +2530,7 @@ impl App {
             spinner_frame: 0,
             status_row: StatusRow::new(),
             stream_raw: String::new(),
-            code_review_runner: None,
-            code_review_rules: None,
+            code_review: None,
             code_review_unavailable: None,
             pending_code_review: None,
         }
@@ -3828,10 +3831,7 @@ pub async fn run_tui_ext(
     let mut app = App::new(event_tx, response_rx, approval_rx);
     app.status_row = status_row;
     match code_review {
-        Ok(runner) => {
-            app.code_review_runner = Some(runner);
-            app.code_review_rules = Some(code_review_rules);
-        }
+        Ok(runner) => app.code_review = Some((runner, code_review_rules)),
         Err(reason) => app.code_review_unavailable = Some(reason),
     }
     let res = run_app(&mut terminal, app).await;
@@ -4611,11 +4611,8 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Re
                                     match parse_tui_code_review(trimmed) {
                                         Ok(cmd) => {
                                             app.push_message(format!("User: {trimmed}"));
-                                            match (
-                                                app.code_review_runner.clone(),
-                                                app.code_review_rules.clone(),
-                                            ) {
-                                                (Some(runner), Some(rules)) => {
+                                            match app.code_review.clone() {
+                                                Some((runner, rules)) => {
                                                     match plan_tui_code_review(&cmd, runner, &rules)
                                                     {
                                                         Ok((runner, plan)) => app
@@ -4630,7 +4627,7 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, mut app: App) -> io::Re
                                                         ),
                                                     }
                                                 }
-                                                _ => {
+                                                None => {
                                                     let text = code_review_unavailable_message(
                                                         app.code_review_unavailable.as_deref(),
                                                     );
