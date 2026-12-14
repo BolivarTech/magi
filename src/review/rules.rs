@@ -1677,6 +1677,14 @@ mod tests {
     }
 
     #[test]
+    fn a_whitespace_only_title_is_refused_like_an_empty_one() {
+        // MAGI FIX (S6 B1 loop1): `"  "` passed the non-empty check and matched only a title of
+        // exactly those spaces, so the entry looked declared and silently suppressed nothing.
+        let m = suppress_error("[[suppress]]\nfile = \"a.py\"\ntitle = \"  \"\nreason = \"r\"\n");
+        assert!(m.contains("entry 1") && m.contains("`title`"), "{m}");
+    }
+
+    #[test]
     fn the_hundredth_entry_loads_and_the_hundred_and_first_is_refused_naming_the_cap() {
         let entry = "[[suppress]]\nfile = \"a.py\"\nline = 1\nreason = \"r\"\n";
         let dir = tempfile::tempdir().expect("tempdir");
