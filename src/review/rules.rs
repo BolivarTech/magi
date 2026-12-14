@@ -157,8 +157,16 @@ pub struct ReviewOptions {
 ///
 /// Complexity: O(n · s) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`], s the patterns.
 pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
+    context_from(context_bytes(path, shown)?, shown)
+}
+
+/// [`load_context`] over the bytes already read (capped) from the context file.
+///
+/// # Errors
+/// As [`load_context`], but for the read.
+fn context_from(bytes: Vec<u8>, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
     let fail = |cause: String| rules_error(CONTEXT_FILE_KEY, shown, cause);
-    let text = decode_text(context_bytes(path, shown)?).map_err(fail)?;
+    let text = decode_text(bytes).map_err(fail)?;
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -251,8 +259,16 @@ fn outward_rules_text(text: &str) -> Result<String, &'static str> {
 ///
 /// Complexity: O(n) in the file's bytes, n ≤ 65 536.
 pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
+    suppressions_from(suppressions_bytes(path, shown)?, shown)
+}
+
+/// [`load_suppressions`] over the bytes already read (capped) from the suppressions file.
+///
+/// # Errors
+/// As [`load_suppressions`], but for the read.
+fn suppressions_from(bytes: Vec<u8>, shown: &str) -> Result<SuppressionSet, ReviewError> {
     let fail = |cause: String| rules_error(SUPPRESS_FILE_KEY, shown, cause);
-    let text = decode_text(suppressions_bytes(path, shown)?).map_err(fail)?;
+    let text = decode_text(bytes).map_err(fail)?;
     let table = toml::from_str::<toml::Table>(&text).map_err(|e| {
         fail(match e.span().and_then(|s| text.get(..s.start)) {
             Some(before) => format!(
@@ -316,12 +332,27 @@ fn rules_error(key: &'static str, shown: &str, cause: String) -> ReviewError {
 ///
 /// Complexity: O(n), n ≤ [`MAX_CONTEXT_FILE_BYTES`].
 pub fn context_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
-    read_capped(
-        path,
-        MAX_CONTEXT_FILE_BYTES,
-        &format!("is larger than the {MAX_CONTEXT_FILE_BYTES}-byte limit (MAX_CONTEXT_FILE_BYTES)"),
-    )
-    .map_err(|cause| rules_error(CONTEXT_FILE_KEY, shown, cause))
+    read_capped(path, MAX_CONTEXT_FILE_BYTES, &context_over())
+        .map_err(|cause| rules_error(CONTEXT_FILE_KEY, shown, cause))
+}
+
+/// [`context_bytes`] from the context file already open (and checked) as `file`.
+///
+/// # Errors
+/// As [`context_bytes`].
+fn context_bytes_of(file: &std::fs::File, shown: &str) -> Result<Vec<u8>, ReviewError> {
+    read_open_capped(file, MAX_CONTEXT_FILE_BYTES, &context_over())
+        .map_err(|cause| rules_error(CONTEXT_FILE_KEY, shown, cause))
+}
+
+/// The cause of a context file over [`MAX_CONTEXT_FILE_BYTES`].
+fn context_over() -> String {
+    format!("is larger than the {MAX_CONTEXT_FILE_BYTES}-byte limit (MAX_CONTEXT_FILE_BYTES)")
+}
+
+/// The cause of a suppressions file over [`MAX_SUPPRESSION_FILE_BYTES`].
+fn suppressions_over() -> String {
+    format!("is larger than the {MAX_SUPPRESSION_FILE_BYTES}-byte limit")
 }
 
 /// The raw bytes of the suppressions file at `path`, under the same cap and with the same errors
@@ -333,12 +364,17 @@ pub fn context_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
 ///
 /// Complexity: O(n), n ≤ 65 536.
 pub fn suppressions_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
-    read_capped(
-        path,
-        MAX_SUPPRESSION_FILE_BYTES,
-        &format!("is larger than the {MAX_SUPPRESSION_FILE_BYTES}-byte limit"),
-    )
-    .map_err(|cause| rules_error(SUPPRESS_FILE_KEY, shown, cause))
+    read_capped(path, MAX_SUPPRESSION_FILE_BYTES, &suppressions_over())
+        .map_err(|cause| rules_error(SUPPRESS_FILE_KEY, shown, cause))
+}
+
+/// [`suppressions_bytes`] from the suppressions file already open (and checked) as `file`.
+///
+/// # Errors
+/// As [`suppressions_bytes`].
+fn suppressions_bytes_of(file: &std::fs::File, shown: &str) -> Result<Vec<u8>, ReviewError> {
+    read_open_capped(file, MAX_SUPPRESSION_FILE_BYTES, &suppressions_over())
+        .map_err(|cause| rules_error(SUPPRESS_FILE_KEY, shown, cause))
 }
 
 /// Reads at most `limit` bytes of the regular file at `path`; a longer file is the cause `over`.
@@ -348,7 +384,18 @@ fn read_capped(path: &Path, limit: usize, over: &str) -> Result<Vec<u8>, String>
     if !meta.is_file() {
         return Err(CAUSE_NOT_REGULAR.into());
     }
-    let file = std::fs::File::open(path).map_err(|_| CAUSE_UNREADABLE.to_string())?;
+    let file = super::source::open_for_review(path).map_err(|_| CAUSE_UNREADABLE.to_string())?;
+    read_open_capped(&file, limit, over)
+}
+
+/// Reads at most `limit` bytes of the open file `file`, which must be a regular file (checked on
+/// the handle, never on a path); a longer file is the cause `over`. Never reads more than
+/// `limit + 1` bytes.
+fn read_open_capped(file: &std::fs::File, limit: usize, over: &str) -> Result<Vec<u8>, String> {
+    let meta = file.metadata().map_err(|_| CAUSE_UNREADABLE.to_string())?;
+    if !meta.is_file() {
+        return Err(CAUSE_NOT_REGULAR.into());
+    }
     let mut bytes = Vec::new();
     file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut bytes)
@@ -1027,7 +1074,11 @@ const CAUSE_UNREADABLE: &str = "cannot be read";
 /// guard's canonical root. The shown path is derived from the path the guard returns, stripped
 /// of that root, with `/` separators — never from the value as written — so `./docs/s.toml` and
 /// `docs/../docs/s.toml` both show `docs/s.toml` (REQ-C14 compares it with the reviewed files and
-/// REQ-C17 hands it to git). The loaders open the guarded path, never the joined one.
+/// REQ-C17 hands it to git). The guard's answer is resolved again here, so a link is judged by
+/// the file it resolves to whatever the guard does. The file is opened once and every check that
+/// can be made on the handle is (type, hard links); after the open the path must still name that
+/// very file, and the loaders read the handle, never the path: a file swapped between the checks
+/// and the read is refused as outside the workspace.
 ///
 /// A rules file goes to the trio, so it obeys the review's egress rule for a named file: after
 /// the regular-file check and before any read, its shown path is refused when
@@ -1103,7 +1154,7 @@ fn resolve_with(
         CONTEXT_FILE_KEY,
     ) {
         None => None,
-        Some((path, key)) => locator.load(path, key, load_context)?,
+        Some((path, key)) => locator.load(path, key, context_bytes_of, context_from)?,
     };
     let suppressions = match declared(
         cli_suppress,
@@ -1112,7 +1163,9 @@ fn resolve_with(
         SUPPRESS_FILE_KEY,
     ) {
         None => None,
-        Some((path, key)) => Some(locator.load(path, key, load_suppressions)?),
+        Some((path, key)) => {
+            Some(locator.load(path, key, suppressions_bytes_of, suppressions_from)?)
+        }
     };
     Ok(ReviewOptions {
         context,
@@ -1145,26 +1198,43 @@ struct RulesLocator<'a> {
 }
 
 impl RulesLocator<'_> {
-    /// Locates `path` and runs `loader` on the guarded path with the shown path, rewriting the
-    /// key of a loader error to `key`.
+    /// Locates `path` and reads the very file it validated, through the handle `locate` checked
+    /// (`read`, capped), then `parse`s the bytes with the shown path, rewriting the key of an
+    /// error to `key`.
     fn load<T>(
         &self,
         path: &Path,
         key: &'static str,
-        loader: fn(&Path, &str) -> Result<T, ReviewError>,
+        read: fn(&std::fs::File, &str) -> Result<Vec<u8>, ReviewError>,
+        parse: fn(Vec<u8>, &str) -> Result<T, ReviewError>,
     ) -> Result<T, ReviewError> {
         let (opened, shown) = self.locate(path, key)?;
-        loader(&opened, &shown).map_err(|error| match error {
-            ReviewError::RulesFile { path, cause, .. } => {
-                ReviewError::RulesFile { key, path, cause }
-            }
-            other => other,
-        })
+        read(opened.as_file(), &shown)
+            .and_then(|bytes| parse(bytes, &shown))
+            .map_err(|error| match error {
+                ReviewError::RulesFile { path, cause, .. } => {
+                    ReviewError::RulesFile { key, path, cause }
+                }
+                other => other,
+            })
     }
 
-    /// Validates a declared path (blank, guard, regular file, never sent, ignored, in that order)
-    /// and returns the guarded path to open and the shown path.
-    fn locate(&self, path: &Path, key: &'static str) -> Result<(PathBuf, String), ReviewError> {
+    /// Validates a declared path (blank, guard, link resolution, regular file, the open, hard
+    /// link, the path still naming the file opened, never sent, ignored, in that order) and
+    /// returns the open file and the shown path.
+    ///
+    /// The checks bind the object read, not a name: the file is opened once, its type and link
+    /// count are read from that handle, and after the open the path must still resolve to the
+    /// name checked and to that very file (same volume and file index, or device and inode, as
+    /// `WorktreeSource` checks). A file or a component swapped between the check and the open is
+    /// refused as outside the workspace; the loader then reads that handle, never the path.
+    // MAGI FIX (S6 B1 loop1): TOCTOU. The checks ran on the path and the loader reopened it, so a
+    // file swapped in between (a link to `.git/config`, an ignored file) reached the trio.
+    fn locate(
+        &self,
+        path: &Path,
+        key: &'static str,
+    ) -> Result<(same_file::Handle, String), ReviewError> {
         let written = path.to_string_lossy();
         let fail = |shown: &str, cause: &str| rules_error(key, shown, cause.into());
         if written.trim().is_empty() {
@@ -1173,6 +1243,14 @@ impl RulesLocator<'_> {
         let guarded = match (self.guard)(&self.workspace.join(path)) {
             Ok(guarded) => guarded,
             Err(ReviewError::OutsideWorkspace(_)) => return Err(fail(&written, CAUSE_OUTSIDE)),
+            Err(_) => return Err(fail(&written, CAUSE_UNREADABLE)),
+        };
+        // MAGI FIX (S6 B1 loop1): resolved here, whatever the guard returns: the shown path, and
+        // with it the never-sent and ignore checks, is the file a link resolves to. A link whose
+        // target is gone stays as it is, for the check below to call it missing.
+        let guarded = match dunce::canonicalize(&guarded) {
+            Ok(canonical) => canonical,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => guarded,
             Err(_) => return Err(fail(&written, CAUSE_UNREADABLE)),
         };
         let shown = guarded
@@ -1191,22 +1269,41 @@ impl RulesLocator<'_> {
             }
             Err(_) => return Err(fail(&shown, CAUSE_UNREADABLE)),
         }
-        // The review's hard-link rule (`WorktreeSource`), checked on an open handle without
-        // reading: a link inside the workspace may alias any file on the filesystem.
-        let links = (self.open)(&guarded)
-            .and_then(|file| {
-                let meta = file.metadata()?;
-                super::source::link_count(&file, &meta)
-            })
+        let file = (self.open)(&guarded).map_err(|_| fail(&shown, CAUSE_UNREADABLE))?;
+        let meta = file
+            .metadata()
             .map_err(|_| fail(&shown, CAUSE_UNREADABLE))?;
+        if !meta.is_file() {
+            return Err(fail(&shown, CAUSE_NOT_REGULAR));
+        }
+        // The review's hard-link rule (`WorktreeSource`), on the handle: a link inside the
+        // workspace may alias any file on the filesystem.
+        let links =
+            super::source::link_count(&file, &meta).map_err(|_| fail(&shown, CAUSE_UNREADABLE))?;
         if links > 1 {
             return Err(fail(&shown, CAUSE_HARD_LINK));
+        }
+        let opened =
+            same_file::Handle::from_file(file).map_err(|_| fail(&shown, CAUSE_UNREADABLE))?;
+        // After the open the path must still resolve to the name checked, and that name to the
+        // file opened (reopened through `open_for_review`, never the injected opener, so a FIFO
+        // swapped in never blocks).
+        // A failure to resolve or reopen is the I/O failure it is, never an escape.
+        let now = dunce::canonicalize(&guarded).map_err(|_| fail(&shown, CAUSE_UNREADABLE))?;
+        if now != guarded {
+            return Err(fail(&shown, CAUSE_OUTSIDE));
+        }
+        let named = super::source::open_for_review(&now)
+            .and_then(same_file::Handle::from_file)
+            .map_err(|_| fail(&shown, CAUSE_UNREADABLE))?;
+        if named != opened {
+            return Err(fail(&shown, CAUSE_OUTSIDE));
         }
         if super::source::is_never_reviewed(&shown) {
             return Err(fail(&shown, CAUSE_NEVER_SENT));
         }
         match (self.is_ignored)(&shown) {
-            Ok(false) => Ok((guarded, shown)),
+            Ok(false) => Ok((opened, shown)),
             Ok(true) => Err(fail(&shown, CAUSE_IGNORED)),
             Err(_) => Err(fail(&shown, CAUSE_UNREADABLE)),
         }
