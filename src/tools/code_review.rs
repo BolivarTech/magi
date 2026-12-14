@@ -1471,11 +1471,26 @@ fn plan_in_place(
     input: &ReviewInput,
     options: ReviewOptions,
 ) -> Result<ReviewPlan, ReviewError> {
+    off_worker(|| runner.plan(input, options))
+}
+
+/// Runs blocking git or filesystem work from an async or synchronous caller without holding an
+/// async worker: on a multi-thread runtime the worker is handed over first (`block_in_place`);
+/// on any other runtime, or outside one, `work` runs inline.
+///
+/// # Arguments
+/// * `work` - The blocking work.
+///
+/// # Returns
+/// What `work` returns.
+// MAGI FIX (Loop 1, M-1): loading the round-rules files (a read and a `git status`) ran inline
+// on the async worker, around the off-runtime planning of MS3 §6 loop13.
+fn off_worker<T>(work: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| runner.plan(input, options))
+            tokio::task::block_in_place(work)
         }
-        _ => runner.plan(input, options),
+        _ => work(),
     }
 }
 /// A review error as the tool's execution error, redacted.
@@ -1536,7 +1551,7 @@ impl Tool for CodeReviewTool {
         let input = parse_tool_input(&args)?;
         // A refused `context` ends the call before the budget and the plan: the runner never
         // sees a review with a rules file the resolution refused.
-        let options = self.options_for(&args).map_err(|e| tool_error(&e))?;
+        let options = off_worker(|| self.options_for(&args)).map_err(|e| tool_error(&e))?;
         let budget = self.review_budget()?;
         let plan = self
             .plan_for(&args, &input, options)
@@ -1604,8 +1619,7 @@ impl Tool for CodeReviewTool {
         // its worker (plan_in_place); a surface that awaits uses plan_blocking.
         // Refused options show no detail and are remembered like a failed plan: a later success
         // for the same arguments was never shown.
-        let plan = self
-            .options_for(args)
+        let plan = off_worker(|| self.options_for(args))
             .ok()
             .and_then(|options| plan_in_place(self.runner.as_ref(), &input, options).ok());
         let detail = plan
