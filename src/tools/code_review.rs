@@ -3070,11 +3070,22 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("```").next())
             .expect("the section must carry a fenced toml example");
-        let dir = tempfile::tempdir().expect("tmp");
-        let path = dir.path().join("suppressions.toml");
-        std::fs::write(&path, example).expect("write");
-        let set = magi_rs::review::rules::load_suppressions(&path, "suppressions.toml")
-            .expect("the documented example must load");
+        // Loaded through the resolver, the only production loader (S6 B1 loop2).
+        let (_tmp, ws) = guarded_workspace();
+        std::fs::write(ws.join("suppressions.toml"), example).expect("write");
+        let section: magi_rs::review::config::CodeReviewSection =
+            toml::from_str("model = \"g\"\nmin_confidence = 0.5\n").expect("section");
+        let nothing_ignored = |_: &str| -> Result<bool, ReviewError> { Ok(false) };
+        let options = magi_rs::review::rules::resolve_review_options(
+            None,
+            Some(Path::new("suppressions.toml")),
+            &section,
+            &ws,
+            &rules_guard(&ws),
+            &nothing_ignored,
+        )
+        .expect("the documented example must load");
+        let set = options.suppressions.expect("a suppressions file");
         assert_eq!(set.entries().len(), 1);
     }
 

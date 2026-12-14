@@ -156,7 +156,13 @@ pub struct ReviewOptions {
 /// `is not UTF-8`, `holds a private-key block`, `holds a secret that cannot be masked`.
 ///
 /// Complexity: O(n · s) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`], s the patterns.
-pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
+///
+/// Test-only: it reads a path with no check of its own. Production reads every rules file
+/// through [`resolve_review_options`] or [`reread_review_options`].
+// MAGI FIX (S6 B1 loop2): the path readers bypassed the resolver's rules; no production caller is
+// left, so they are compiled for tests only.
+#[cfg(test)]
+pub(crate) fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
     context_from(context_bytes(path, shown)?, shown)
 }
 
@@ -258,7 +264,10 @@ fn outward_rules_text(text: &str) -> Result<String, &'static str> {
 /// | only `file` and `reason` | ``entry {n}: too broad: declare `line`, `lines`, `category` or `title` `` |
 ///
 /// Complexity: O(n) in the file's bytes, n ≤ 65 536.
-pub fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
+///
+/// Test-only, as [`load_context`].
+#[cfg(test)]
+pub(crate) fn load_suppressions(path: &Path, shown: &str) -> Result<SuppressionSet, ReviewError> {
     suppressions_from(suppressions_bytes(path, shown)?, shown)
 }
 
@@ -330,8 +339,9 @@ fn rules_error(key: &'static str, shown: &str, cause: String) -> ReviewError {
 /// [`ReviewError::RulesFile`] with key `context_file`: `cannot be read`, `is not a regular file`,
 /// or `is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)`.
 ///
-/// Complexity: O(n), n ≤ [`MAX_CONTEXT_FILE_BYTES`].
-pub fn context_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
+/// Complexity: O(n), n ≤ [`MAX_CONTEXT_FILE_BYTES`]. Test-only, as [`load_context`].
+#[cfg(test)]
+fn context_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
     read_capped(path, MAX_CONTEXT_FILE_BYTES, &context_over())
         .map_err(|cause| rules_error(CONTEXT_FILE_KEY, shown, cause))
 }
@@ -362,8 +372,9 @@ fn suppressions_over() -> String {
 /// [`ReviewError::RulesFile`] with key `suppress_file`: `cannot be read`, `is not a regular
 /// file`, or `is larger than the 65536-byte limit`.
 ///
-/// Complexity: O(n), n ≤ 65 536.
-pub fn suppressions_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
+/// Complexity: O(n), n ≤ 65 536. Test-only, as [`load_context`].
+#[cfg(test)]
+fn suppressions_bytes(path: &Path, shown: &str) -> Result<Vec<u8>, ReviewError> {
     read_capped(path, MAX_SUPPRESSION_FILE_BYTES, &suppressions_over())
         .map_err(|cause| rules_error(SUPPRESS_FILE_KEY, shown, cause))
 }
@@ -378,7 +389,8 @@ fn suppressions_bytes_of(file: &std::fs::File, shown: &str) -> Result<Vec<u8>, R
 }
 
 /// Reads at most `limit` bytes of the regular file at `path`; a longer file is the cause `over`.
-/// Never reads more than `limit + 1` bytes.
+/// Never reads more than `limit + 1` bytes. Test-only, as [`load_context`].
+#[cfg(test)]
 fn read_capped(path: &Path, limit: usize, over: &str) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|_| CAUSE_UNREADABLE.to_string())?;
     if !meta.is_file() {
