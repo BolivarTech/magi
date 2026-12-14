@@ -4,6 +4,7 @@
 """Tests for the one door between a scenario and the product."""
 
 import contextlib
+import dataclasses
 import io
 import math
 import os
@@ -1138,6 +1139,21 @@ class ExecutorTests(unittest.TestCase):
             for path in (pathlib.Path(runs._env.runs_dir) / "RT").iterdir())
         self.assertNotIn(b"s3cr3t-value", written)
         self.assertIn(b"backend credential", written)
+
+    def test_the_archive_records_each_setup_invocation_scrubbed(self) -> None:
+        # MAGI FIX (S6 B2 loop1): setup outputs rode only on the in-memory result, so the archive
+        # of a run whose setup review explains its verdict held nothing of it.
+        setup = ProductOutput(stdout=b"setup saw s3cr3t-value", stderr=b"warn", exit_code=0,
+                              command=["magi-rs", "code-review"])
+        result = dataclasses.replace(self.executor.execute(self.definition), setup_outputs=(setup,))
+        self.executor.archive(result)
+        directory = pathlib.Path(runs._env.runs_dir) / "RT" / "setup-1"
+        for name in ("command", "stdout", "stderr", "exit_code"):
+            with self.subTest(part=name):
+                self.assertTrue((directory / name).is_file())
+        stdout = (directory / "stdout").read_bytes()
+        self.assertNotIn(b"s3cr3t-value", stdout)
+        self.assertIn(b"setup saw", stdout)
 
 
 class TimeoutTests(unittest.TestCase):
