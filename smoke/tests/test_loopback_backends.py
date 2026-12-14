@@ -182,6 +182,87 @@ class ErrorBackendReachedTests(unittest.TestCase):
         self.assertIs(Outcome.CANNOT_TEST, outcomes[1], outcomes)
 
 
+class ErrorBackendShutdownTests(unittest.TestCase):
+    """[MAGI FIX (S6 A loop1)] the error backend counts a request left waiting at shutdown, as the counter does.
+
+    ``serve_forever`` stops with a connection still in the listen backlog and ``server_close`` dropped it,
+    and a drained request ran on a daemon thread nobody joined, so ``backend_requests`` could read 0 for a
+    product that did reach the backend: S55 reads that as a product FAIL.
+    """
+
+    _REQUEST = b"POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"
+
+    def _serve_accepting_nothing(self):
+        """Patches under which the server's loop accepts nothing and returns once shutdown is asked for."""
+        import http.server
+        import threading
+        shutdown_requested = threading.Event()
+        return (mock.patch.object(http.server.ThreadingHTTPServer, "serve_forever",
+                                  lambda server, poll_interval=0.5: shutdown_requested.wait(30)),
+                mock.patch.object(http.server.ThreadingHTTPServer, "shutdown",
+                                  lambda server: shutdown_requested.set()))
+
+    def _left_in_the_backlog(self, log) -> None:
+        loop, shutdown = self._serve_accepting_nothing()
+        with loop, shutdown:
+            with runs.error_backend(log) as url:
+                client = socket.create_connection(("127.0.0.1", _port(url)))
+                client.sendall(self._REQUEST)
+                client.shutdown(socket.SHUT_WR)
+            client.close()
+
+    def test_a_request_left_in_the_backlog_at_shutdown_is_still_counted(self) -> None:
+        log = runs.RequestLog()
+        self._left_in_the_backlog(log)
+        self.assertEqual(1, log.total)
+
+    def test_a_request_drained_at_shutdown_is_recorded_before_the_block_ends(self) -> None:
+        # The record is slowed down so a drained handler thread nobody joins shows as a missing count.
+        import time
+        real_record = runs.RequestLog.record
+
+        def slow_record(log, method, path):
+            time.sleep(0.5)
+            real_record(log, method, path)
+
+        log = runs.RequestLog()
+        with mock.patch.object(runs.RequestLog, "record", slow_record):
+            self._left_in_the_backlog(log)
+        self.assertEqual(1, log.total)
+
+    def test_a_client_trickling_its_body_cannot_hold_the_backend_open(self) -> None:
+        # Passes before the fix (daemon threads were never joined); guards the join the fix adds.
+        import threading
+        import time
+        stop, exited = threading.Event(), threading.Event()
+
+        def trickle(port: int) -> None:
+            client = socket.create_connection(("127.0.0.1", port))
+            try:
+                client.sendall(b"POST /v1/chat HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000\r\n\r\n")
+                while not stop.wait(0.05):
+                    client.sendall(b"x")
+            except OSError:
+                pass
+            finally:
+                client.close()
+
+        def serve() -> None:
+            log = runs.RequestLog()
+            with runs.error_backend(log) as url:
+                threading.Thread(target=trickle, args=(_port(url),), daemon=True).start()
+                deadline = time.monotonic() + 30
+                while log.total == 0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            exited.set()
+
+        with mock.patch.object(runs.loopback, "MODEL_COUNTER_CONNECTION_DEADLINE_S", 0.5):
+            threading.Thread(target=serve, daemon=True).start()
+            finished = exited.wait(30)
+        stop.set()
+        self.assertTrue(finished, "the error backend never closed while a client kept trickling its body")
+
+
 class _BrokenWriter:
     """A response stream whose every write fails, as when the client hangs up before the answer."""
 
