@@ -1831,15 +1831,30 @@ class GitConfigTests(unittest.TestCase):
                              "MAX_OPERATOR_GIT_CONFIG_ENTRIES")
         self.assertEqual(int(cap.group(1)), runs.PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES)
 
+    def _product_git_variables(self, review_git: str) -> set:
+        """The GIT_* variables the product's git gets: allowlisted ones plus those *review_git*'s spawn fixes."""
+        allowlist = one_definition(_source("src/tools/proc_group.rs"),
+                                   r"pub\(crate\) const TOOL_ENV_ALLOWLIST: &\[&str\] = &\[(.*?)\];",
+                                   "src/tools/proc_group.rs", re.S)
+        spawn = one_definition(review_git, self._SPAWN_CHAIN, "src/system/review_git.rs", re.S)
+        inherited = {name for name in re.findall(r'"([^"]*)"', without_comments(allowlist.group(1)))
+                     if name.upper().startswith(runs.GIT_ENV_PREFIX)}
+        return inherited | set(re.findall(r'\.env\("([^"]*)"', spawn.group(1)))
+
     def test_a_new_fixed_variable_in_the_spawn_turns_the_sync_red(self) -> None:
         # H-S2: a variable the product starts passing and the harness never assessed must fail the check.
+        # MAGI FIX (S6 A loop1): the inherited set is computed as the real check computes it (not a
+        # hardcoded pair), the unmutated baseline is asserted equal and the injected variable captured,
+        # so the inequality below can only come from the mutation.
         source = without_comments(_source("src/system/review_git.rs"))
+        injected = "GIT_CEILING_DIRECTORIES"
         mutated = source.replace('.env("GIT_NO_LAZY_FETCH", "1")',
-                                 '.env("GIT_NO_LAZY_FETCH", "1")\n            .env("GIT_CEILING_DIRECTORIES", "/")', 1)
+                                 '.env("GIT_NO_LAZY_FETCH", "1")\n            .env("%s", "/")' % injected, 1)
         self.assertNotEqual(source, mutated, "the anchor of the mutation moved")
-        spawn = one_definition(mutated, self._SPAWN_CHAIN, "mutated review_git.rs", re.S)
-        fixed = set(re.findall(r'\.env\("([^"]*)"', spawn.group(1)))
-        self.assertNotEqual(set(runs.PRODUCT_GIT_VARIABLES), fixed | {"GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"})
+        self.assertEqual(set(runs.PRODUCT_GIT_VARIABLES), self._product_git_variables(source))
+        seen = self._product_git_variables(mutated)
+        self.assertIn(injected, seen, "the spawn pattern did not capture the injected variable")
+        self.assertNotEqual(set(runs.PRODUCT_GIT_VARIABLES), seen)
 
 
 class SecretPrefixDocTests(unittest.TestCase):
