@@ -106,6 +106,12 @@ class PatchTargetTests(unittest.TestCase):
         self.assertEqual({(FACADE, "gone")}, _patch_targets('mock.patch.object(runs, "gone", 1)\n'))
         self.assertEqual([], _looked_up_in("a_name_no_runs_module_uses_42"))
 
+    def test_a_patch_through_a_scenario_modules_runs_is_a_target(self) -> None:
+        # MAGI FIX (S6 A loop4): `<module>.runs` is the facade under another name, and
+        # `<module>.runs.<sub>` a submodule; a dead patch written that way went unchecked.
+        self.assertEqual({(FACADE, "gone")}, _patch_targets('mock.patch.object(docs.runs, "gone", 1)\n'))
+        self.assertEqual({("core", "gone")}, _patch_targets('mock.patch.object(docs.runs.core, "gone", 1)\n'))
+
     def test_a_patch_on_a_facade_re_export_is_live(self) -> None:
         # [CP2-2-C9] `from smoke.runs.core import invoke` binds `invoke` in the facade without an
         # ast.Name load there; scenarios still look it up as `runs.invoke`.
