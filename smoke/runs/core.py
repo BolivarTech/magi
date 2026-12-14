@@ -389,16 +389,23 @@ def _archive(output, label, planted) -> None:
         output: The capture to persist.
         label: What to call it on disk.
         planted: Secrets to remove before writing.
+
+    Raises:
+        HarnessError: If the directory or its file cannot be written.
     """
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     directory = pathlib.Path(_env.runs_dir) / ("%s-%s" % (label, stamp))
-    directory.mkdir(parents=True, exist_ok=True)
     body = b"$ %s\n%s" % (
         " ".join(output.command).encode("utf-8", errors="replace"),
         output.raw(),
     )
     secrets = tuple(planted) + (PlantedSecret(passphrase(), "vault passphrase"),)
-    (directory / "invocation.log").write_bytes(scrub(body, secrets))
+    # MAGI FIX (S6 B2 loop2): typed like RunExecutor.archive, so a failed write is exit 3's report.
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "invocation.log").write_bytes(scrub(body, secrets))
+    except OSError as exc:
+        raise HarnessError("could not archive invocation %s to %s: %s" % (label, directory, exc)) from exc
 
 
 @dataclasses.dataclass(frozen=True)
