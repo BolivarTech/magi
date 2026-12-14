@@ -1694,6 +1694,64 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_free_context_with_tabs_and_a_zero_width_space_loads_unchanged() {
+        // Loop 1, m3: the views-aware masking must not refuse or rewrite ordinary text.
+        let text = "Decision:\tkeep the retry\u{200b}loop.\n\tIndented note.\n";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write(dir.path(), "ctx.md", text.as_bytes());
+        let ctx = load_context(&path, "docs/ctx.md")
+            .expect("loads")
+            .expect("not blank");
+        assert_eq!(ctx.text(), text);
+    }
+
+    #[test]
+    fn every_loaded_suppression_value_is_stored_masked_or_refused() {
+        // Loop 1, m1/m3: every consumer (prompt, text report, JSON, tool result) reads the stored
+        // value, so a split token is masked once, at load, in `file`, `title` and `reason`.
+        for key in ["file", "reason", "title"] {
+            let value = format!("ghp_AAAA\\u200B{}", "A".repeat(40)); // allow-secret-scan
+            let toml = match key {
+                "file" => format!("[[suppress]]\nfile = \"{value}\"\nline = 3\nreason = \"ok\"\n"),
+                other => entry_toml(other, &value),
+            };
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = write(dir.path(), "s.toml", toml.as_bytes());
+            match load_suppressions(&path, "rules/s.toml") {
+                Ok(set) => {
+                    for e in set.entries() {
+                        let stored = [
+                            e.file.as_str(),
+                            e.reason.as_str(),
+                            e.title.as_deref().unwrap_or(""),
+                        ];
+                        for v in stored {
+                            assert!(!carries_split_token(v), "{key}: {v:?}");
+                        }
+                    }
+                }
+                Err(e @ ReviewError::RulesFile { .. }) => {
+                    assert!(!carries_split_token(&e.to_string()), "{key}: {e}");
+                }
+                Err(other) => panic!("{key}: expected RulesFile, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_free_suppression_loads_its_values_unchanged() {
+        let toml = "[[suppress]]\nfile = \"src/a b.py\"\nline = 3\ntitle = \"Config\\tchange*\"\n\
+                    reason = \"Ratified\\u200Bin round 12\"\n";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write(dir.path(), "s.toml", toml.as_bytes());
+        let set = load_suppressions(&path, "rules/s.toml").expect("loads");
+        let e = set.entries().first().expect("one entry");
+        assert_eq!(e.file, "src/a b.py");
+        assert_eq!(e.title.as_deref(), Some("Config\tchange*"));
+        assert_eq!(e.reason, "Ratified\u{200b}in round 12");
+    }
+
+    #[test]
     fn a_suppression_key_header_split_by_a_hidden_character_is_refused_without_quoting_it() {
         let header = split_key_header()
             .replace('\u{200b}', "\\u200B")

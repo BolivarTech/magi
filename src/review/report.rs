@@ -3294,6 +3294,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_loaded_reason_holding_a_split_token_reaches_text_and_json_masked() {
+        // Loop 1, m1: the text report masks with the plain detector, so the loader must store the
+        // reason already masked through every strip view; escaping alone wrote `\u{200b}` beside
+        // a readable token.
+        use crate::review::rules::load_suppressions;
+        let tail = "A".repeat(40);
+        let toml = format!(
+            "[[suppress]]\nfile = \"config.py\"\nline = 135\nreason = \"old ghp_AAAA\\u200B{tail}\"\n" // allow-secret-scan
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("s.toml");
+        std::fs::write(&path, toml).expect("write");
+        let set = load_suppressions(&path, "docs/s.toml").expect("a maskable token loads");
+        let applied = set.apply(vec![suppressed_finding("unused").finding]);
+        let mut s = summary_with_rules();
+        s.suppressed = applied.suppressed;
+        let text = render_text(&any_consolidated().await, &s);
+        let json = summary_json(&s).to_string();
+        for out in [&text, &json] {
+            assert!(!out.contains("ghp_AAAA"), "{out}");
+            assert!(!out.contains(&tail), "{out}");
+        }
+        assert!(text.contains("<redacted:"), "{text}");
+    }
+
+    #[tokio::test]
     async fn a_suppression_reason_can_neither_forge_a_line_nor_carry_a_secret() {
         let mut s = summary_with_rules();
         s.suppressed = vec![suppressed_finding(
