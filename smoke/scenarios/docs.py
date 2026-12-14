@@ -29,10 +29,11 @@ reading the invalid-input code separates a configuration the product refused
 from one it accepted and could not act on.
 
 One limit is declared rather than left to be discovered: every ``toml`` fence
-in a published guide is treated as a candidate ``magi.toml``. Today every one
-of them is. A fence holding some other TOML file would be reported as a defect
-it is not, and the answer then is to narrow the rule here -- never to soften
-the assertion.
+in a published guide is treated as a candidate ``magi.toml``, except one that
+holds only ``[[suppress]]`` tables, which is a ``code-review`` suppression file
+(``smoke.docs_check.extract_configs``). A fence holding some other TOML file
+would be reported as a defect it is not, and the answer then is to narrow the
+rule there -- never to soften the assertion.
 """
 
 import pathlib

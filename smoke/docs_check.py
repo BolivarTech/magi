@@ -255,8 +255,41 @@ def extract_invocations(text: str) -> list[Invocation]:
     return found
 
 
+#: The table header of a ``code-review`` suppression file, the one TOML file
+#: the guides show that is not a ``magi.toml``.
+SUPPRESSION_HEADER = "[[suppress]]"
+#: An uncommented line opening a table or an array of tables.
+_TABLE_LINE = re.compile(r"^\s*\[")
+
+
+def _is_suppression_file(body: list[str]) -> bool:
+    """Whether a fenced TOML body is a suppression file rather than a config.
+
+    It is when its first uncommented line is ``[[suppress]]`` and every
+    table it opens is ``[[suppress]]``; a ``[[suppress]]`` mixed into
+    other tables stays a candidate, because that is a broken ``magi.toml``.
+
+    Complexity: ``O(lines)``.
+
+    Args:
+        body: The fence's lines.
+
+    Returns:
+        bool: True for a suppression file.
+    """
+    meaningful = [line.strip() for line in body
+                  if line.strip() and not _COMMENT.match(line)]
+    if not meaningful or meaningful[0] != SUPPRESSION_HEADER:
+        return False
+    return all(line == SUPPRESSION_HEADER for line in meaningful
+               if _TABLE_LINE.match(line))
+
+
 def extract_configs(text: str) -> list[str]:
     """Every fenced body in *text* that is a candidate ``magi.toml``.
+
+    A suppression file (only ``[[suppress]]`` tables) is another TOML file and
+    is set aside.
 
     Complexity: ``O(lines)``.
 
@@ -269,7 +302,7 @@ def extract_configs(text: str) -> list[str]:
     return [
         "\n".join(body)
         for language, _first_line, body in _fenced_blocks(text)
-        if language in CONFIG_LANGUAGES
+        if language in CONFIG_LANGUAGES and not _is_suppression_file(body)
     ]
 
 
