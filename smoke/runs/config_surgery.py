@@ -383,12 +383,9 @@ def point_config_at(config_path, url: str) -> None:
         lines.append(original)
     if not root_declared:
         lines.insert(0, line)
-    try:
-        pathlib.Path(config_path).write_text("\n".join(lines) + "\n",
-                                             encoding="utf-8")
-    except OSError as exc:
-        raise HarnessError("could not point %s at the request counter: %s"
-                           % (config_path, exc)) from exc
+    # MAGI FIX (S6 A loop1): atomic like its siblings, so a failed write leaves the file whole.
+    _replace_bytes(config_path, ("\n".join(lines) + "\n").encode("utf-8"),
+                   "point %s at the request counter" % config_path)
 
 
 def endpoints_off_the_counter(config_path, url: str) -> tuple[str, ...]:
