@@ -24,6 +24,39 @@ def _submodules() -> set[str]:
     return {p.stem for p in PACKAGE.glob("*.py") if p.stem != FACADE}
 
 
+def _is_facade(node: ast.expr) -> bool:
+    """Whether *node* names the facade: ``runs``, or ``<module>.runs`` (a scenario's own binding).
+
+    Args:
+        node: The expression a patch is put on.
+
+    Returns:
+        bool: True for ``runs`` and for ``x.runs``.
+    """
+    return (isinstance(node, ast.Name) and node.id == "runs") or (
+        isinstance(node, ast.Attribute) and node.attr == "runs" and isinstance(node.value, ast.Name))
+
+
+def _runs_owner(node: ast.expr, subs: set[str]) -> str | None:
+    """The package module a ``mock.patch.object`` owner names, or ``None`` outside the package.
+
+    MAGI FIX (S6 A loop4): ``<module>.runs`` and ``<module>.runs.<sub>`` are the facade and its
+    submodules under a scenario module's binding; they were not read as targets.
+
+    Args:
+        node: The patch's first argument.
+        subs: The submodule stems (:func:`_submodules`).
+
+    Returns:
+        str | None: ``FACADE``, a submodule stem, or ``None``.
+    """
+    if _is_facade(node):
+        return FACADE
+    if isinstance(node, ast.Attribute) and node.attr in subs and _is_facade(node.value):
+        return node.attr
+    return None
+
+
 def _patch_targets(source: str) -> set[tuple[str, str]]:
     """Where each patch a test module puts on ``smoke.runs`` lands, as ``(module stem, name)``.
 
@@ -31,7 +64,8 @@ def _patch_targets(source: str) -> set[tuple[str, str]]:
         source: The test module's text.
 
     Returns:
-        set[tuple[str, str]]: ``(FACADE, "X")`` for ``mock.patch.object(runs, "X")`` and for
+        set[tuple[str, str]]: ``(FACADE, "X")`` for ``mock.patch.object(runs, "X")`` (or a
+        scenario module's ``<module>.runs``, :func:`_runs_owner`) and for
         ``mock.patch("smoke.runs.X...")`` when ``X`` is not a submodule; ``(sub, "X")`` for
         ``mock.patch.object(runs.<sub>, "X")`` and ``mock.patch("smoke.runs.<sub>.X...")``. So
         ``smoke.runs.os.replace`` yields ``(FACADE, "os")`` and ``smoke.runs.capture.os.replace``
@@ -45,12 +79,9 @@ def _patch_targets(source: str) -> set[tuple[str, str]]:
             continue
         args = node.args
         if node.func.attr == "object" and len(args) >= 2 and isinstance(args[1], ast.Constant):
-            owner = args[0]
-            if isinstance(owner, ast.Name) and owner.id == "runs":
-                targets.add((FACADE, args[1].value))
-            elif isinstance(owner, ast.Attribute) and isinstance(owner.value, ast.Name) \
-                    and owner.value.id == "runs" and owner.attr in subs:
-                targets.add((owner.attr, args[1].value))
+            module = _runs_owner(args[0], subs)
+            if module is not None:
+                targets.add((module, args[1].value))
         if node.func.attr == "patch" and args and isinstance(args[0], ast.Constant) \
                 and isinstance(args[0].value, str) and args[0].value.startswith("smoke.runs."):
             parts = args[0].value[len("smoke.runs."):].split(".")
