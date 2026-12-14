@@ -1664,8 +1664,10 @@ class ReviewLogChainTests(unittest.TestCase):
 
             with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
                     mock.patch.object(executor, "_first_link_down_to", side_effect=check_then_swap), \
-                    mock.patch.object(runs.core, "_read_bounded", side_effect=recording_read):
+                    mock.patch.object(runs.core, "_read_bounded", side_effect=recording_read) as reader:
                 executor._capture_review_log(runs.DEFINITIONS["R15"], [])
+            # MAGI FIX (S6 A loop3, caspar): an empty record is no proof unless the read step ran.
+            self.assertTrue(reader.called, "the capture never reached its read step")
             self.assertNotIn(b"not this run's log", b"".join(read))
 
     def test_an_ancestor_swapped_for_a_link_before_the_walk_is_never_read_once(self) -> None:
@@ -1701,8 +1703,10 @@ class ReviewLogChainTests(unittest.TestCase):
             unreadable = []
             with mock.patch.object(runs.workspace, "REPOSITORY_ROOT", root), \
                     mock.patch.object(executor, "_first_link_down_to", side_effect=check_then_swap), \
-                    mock.patch.object(runs.core, "_read_bounded", side_effect=recording_read):
+                    mock.patch.object(runs.core, "_read_bounded", side_effect=recording_read) as reader:
                 captured = executor._capture_review_log(runs.DEFINITIONS["R15"], unreadable)
+            # MAGI FIX (S6 A loop3, caspar): an empty record is no proof unless the read step ran.
+            self.assertTrue(reader.called, "the capture never reached its read step")
             self.assertNotIn(b"not this run's log", b"".join(read))
             self.assertEqual((), captured)
             self.assertTrue(any(runs.LINK_NOT_FOLLOWED in entry for entry in unreadable), unreadable)
