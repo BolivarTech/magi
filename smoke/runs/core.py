@@ -629,7 +629,9 @@ class RunResult:
     timed_out: bool
     planted: tuple[PlantedSecret, ...]
     #: Defaulted so the doubles in the tests stay short. In production there is
-    #: exactly one constructor -- the executor -- and it always sets it.
+    #: exactly one constructor -- the executor -- and it sets it for every run
+    #: that started; a run that could not be staged (:attr:`not_runnable`) never
+    #: started a child, so the default 0 is what it carried.
     stdin_bytes: int = 0
     #: Per-table row counts taken BEFORE the run changed anything, for the one
     #: run that rotates. ``None`` means no baseline was recorded, which is a
@@ -2080,6 +2082,9 @@ class RunExecutor:
         self._setup_outputs = []
         self._setup_expired = None
         self._unrunnable_cause = ""
+        # MAGI FIX (S6 B2 loop1): reset with the rest of the run's state, before the setup runs, so a
+        # setup step can never append into the previous run's count only to have it wiped.
+        self._reached = []
         # MAGI FIX (MS3 §6 loop16, R7a1): the setup shares the clock minus the measured review's
         # own allowance, which no setup overrun can take.
         setup_clock = (definition.timeout_s - measured_allowance(definition) if definition.setup
@@ -2094,7 +2099,6 @@ class RunExecutor:
         contacted: list[str] = []
         recorded: list[RequestBodies] = []
         scripted: list[tuple[ScriptedRequest, ...]] = []
-        self._reached = []
         with self._embedder_away(definition, workspace), \
                 self._counted_endpoints(definition, workspace, contacted) as counted, \
                 self._scripted(counted, workspace, scripted) as staged, \
@@ -2372,6 +2376,12 @@ class RunExecutor:
         the timeout is caught inside this block. Any other exception that
         leaves the block carries them as a note (``add_note``), which
         :mod:`smoke.__main__` prints beside the harness failure.
+
+        Unlike the relay and the scripted backend, the rewritten file is not put
+        back: every run rebuilds the review workspace from nothing, and these
+        refusal runs (R15) include a product that swaps the workspace for a link,
+        through which nothing may be written
+        (``test_a_product_that_swaps_its_workspace_for_a_link_has_nothing_read_through_it``).
 
         The proof covers exactly what the configuration and these variables
         steer. A product defect that reached a model some other way
