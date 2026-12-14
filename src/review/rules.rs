@@ -23,7 +23,10 @@ use super::config::CodeReviewSection;
 use super::consolidate::{rank, ConsolidatedFinding};
 use super::error::ReviewError;
 use super::input::ReviewFile;
-use super::secrets::{display_path, escape_controls, holds_key_block, mask_secrets};
+use super::secrets::{
+    display_path, escape_controls, leaks_secret, mask_secrets_in_views, views_hold_key_block,
+    KEY_BLOCK_WITHHELD,
+};
 use super::source::GitCommand;
 use super::window::estimate_tokens;
 
@@ -136,7 +139,8 @@ pub struct ReviewOptions {
 /// Loads the round's context file (REQ-C01, C02, C04).
 ///
 /// The text drops a leading UTF-8 BOM and turns every CRLF into LF; the byte cap applies to the
-/// file as read, before that normalization. A one-line secret is masked with [`mask_secrets`].
+/// file as read, before that normalization. A one-line secret is masked through every strip view
+/// of the egress, as reviewed code is ([`outward_rules_text`]).
 ///
 /// # Arguments
 /// * `path` - The file to read (already accepted by the workspace's path guard).
@@ -149,22 +153,56 @@ pub struct ReviewOptions {
 /// [`ReviewError::RulesFile`] with key `context_file` (the resolver rewrites the key when the
 /// path came from the CLI or the agent tool) and one of these causes: `cannot be read`,
 /// `is not a regular file`, `is larger than the 8192-byte limit (MAX_CONTEXT_FILE_BYTES)`,
-/// `is not UTF-8`, `holds a private-key block`.
+/// `is not UTF-8`, `holds a private-key block`, `holds a secret that cannot be masked`.
 ///
-/// Complexity: O(n) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`].
+/// Complexity: O(n · s) in the file's bytes, n ≤ [`MAX_CONTEXT_FILE_BYTES`], s the patterns.
 pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, ReviewError> {
     let fail = |cause: String| rules_error(CONTEXT_FILE_KEY, shown, cause);
     let text = decode_text(context_bytes(path, shown)?).map_err(fail)?;
     if text.trim().is_empty() {
         return Ok(None);
     }
-    if holds_key_block(&text) {
-        return Err(fail("holds a private-key block".into()));
-    }
+    // MAGI FIX (Loop 1, I-1): the plain detector let a token or a key header a hidden character
+    // split reach every batch prompt; the context now goes through the egress's strip views.
+    let text = outward_rules_text(&text).map_err(|cause| fail(cause.into()))?;
     Ok(Some(ReviewContext {
         path: shown.into(),
-        text: mask_secrets(&text),
+        text,
     }))
+}
+
+/// Cause of a rules text one of whose strip views holds a multi-line private-key block.
+const CAUSE_KEY_BLOCK: &str = "holds a private-key block";
+
+/// Cause of a rules text that still holds a secret once masked (fail closed).
+const CAUSE_UNMASKABLE: &str = "holds a secret that cannot be masked";
+
+/// A rules text (the context file, a suppression value) as it may reach the trio: masked through
+/// every strip view of the egress ([`mask_secrets_in_views`]), as reviewed code is, so a token or
+/// a key header a zero-width space, a tab, a lone CR or U+FFFD splits is masked or refused like
+/// one written whole. O(n · s).
+///
+/// # Arguments
+/// * `text` - The raw rules text.
+///
+/// # Returns
+/// The masked text (the text itself when nothing in it is secret-shaped).
+///
+/// # Errors
+/// [`CAUSE_KEY_BLOCK`] when a strip view holds a private-key block ([`views_hold_key_block`]);
+/// [`CAUSE_UNMASKABLE`] when the masked text still leaks a secret ([`leaks_secret`], fail
+/// closed). Neither quotes the text.
+// MAGI FIX (Loop 1, I-1): one routine for every rules text, the views-aware egress, never the
+// plain `holds_key_block`/`mask_secrets` pair.
+fn outward_rules_text(text: &str) -> Result<String, &'static str> {
+    if views_hold_key_block(text) {
+        return Err(CAUSE_KEY_BLOCK);
+    }
+    let masked = mask_secrets_in_views(text).ok_or(CAUSE_KEY_BLOCK)?;
+    if leaks_secret(&masked) {
+        return Err(CAUSE_UNMASKABLE);
+    }
+    Ok(masked)
 }
 
 /// Loads and validates the suppressions file (REQ-C05, C08).
@@ -202,6 +240,7 @@ pub fn load_context(path: &Path, shown: &str) -> Result<Option<ReviewContext>, R
 /// | over 100 entries | `more than 100 entries (MAX_SUPPRESSION_ENTRIES): entry 101` |
 /// | an unknown key | ``entry {n}: unknown key `{k}` `` |
 /// | a private-key block in any value | `entry {n}: holds a private-key block` |
+/// | a secret masking cannot hide in any value | `entry {n}: holds a secret that cannot be masked` |
 /// | `file` / `reason` missing or blank | ``entry {n}: key `file` is missing or empty`` (same for `reason`) |
 /// | `line` and `lines` together | ``entry {n}: keys `line` and `lines` exclude each other`` |
 /// | a bad `line` | ``entry {n}: key `line` must be an integer of at least 1`` |
@@ -333,11 +372,14 @@ fn parse_entry(entry: &toml::Table) -> Result<Suppression, String> {
     if let Some(key) = entry.keys().find(|k| !ENTRY_KEYS.contains(&k.as_str())) {
         return Err(format!("unknown key `{key}`"));
     }
-    if entry
+    // MAGI FIX (Loop 1, I-1): every string value is held to the views-aware egress, so a key
+    // header or a token a hidden character splits is refused here, before any spend.
+    if let Some(cause) = entry
         .values()
-        .any(|v| v.as_str().is_some_and(holds_key_block))
+        .filter_map(toml::Value::as_str)
+        .find_map(|v| outward_rules_text(v).err())
     {
-        return Err("holds a private-key block".into());
+        return Err(cause.into());
     }
     let file =
         non_empty_str(entry, "file").ok_or_else(|| "key `file` is missing or empty".to_string())?;
@@ -711,7 +753,7 @@ pub const SUPPRESSIONS_HEADING: &str = "## Resolved findings (already decided by
 /// * the entries: `"\n"`, [`SUPPRESSIONS_HEADING`], `"\n"`, then one line per entry in file
 ///   order, `"- "` plus its `"; "`-joined fields `file: …`, `line: n` or `lines: a-b`,
 ///   `category: label`, `title: pattern`, `reason: …` (absent ones omitted). Each text value is
-///   masked ([`mask_secrets`]) and then its control characters escaped, so no value can open a
+///   masked ([`mask_secrets_in_views`]) and then its control characters escaped, so no value can open a
 ///   line of its own.
 ///
 /// Every entry goes to every batch (DD5): a constant per-batch cost, so the planner is not
@@ -768,10 +810,16 @@ pub fn fixed_block_tokens(options: &ReviewOptions) -> usize {
 }
 
 /// One suppression entry as a prompt line, without its `- ` and newline: its fields joined by
-/// `"; "`, each text value masked then escaped. O(bytes of the entry).
+/// `"; "`, each text value masked through every strip view ([`mask_secrets_in_views`]) then
+/// escaped. A value one of whose views holds a key block (the loader refuses it, so only a
+/// hand-built entry) is written as [`KEY_BLOCK_WITHHELD`], fail closed. O(bytes of the entry).
 fn entry_line(entry: &Suppression) -> String {
-    let field =
-        |name: &str, value: &str| format!("{name}: {}", escape_controls(&mask_secrets(value)));
+    // MAGI FIX (Loop 1, I-1): the plain `mask_secrets` let a token a hidden character split
+    // through, and `escape_controls` then wrote the splitter as visible text beside it.
+    let field = |name: &str, value: &str| {
+        let masked = mask_secrets_in_views(value).unwrap_or_else(|| KEY_BLOCK_WITHHELD.to_string());
+        format!("{name}: {}", escape_controls(&masked))
+    };
     let mut fields = vec![field("file", &entry.file)];
     if let Some(line) = entry.line {
         fields.push(format!("line: {line}"));

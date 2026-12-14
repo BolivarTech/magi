@@ -47,6 +47,7 @@ use super::rules::{
 };
 use super::secrets::{
     display_path, find_secret, holds_key_block, leaks_secret, mask_secrets, masked_pattern,
+    views_hold_key_block,
 };
 use super::source::{
     CachedSource, ContentSource, Face, GitCommand, RevisionSource, WorktreeSource,
@@ -1978,7 +1979,8 @@ fn render_prompts_with(
 /// [`render_prompts_noted`] with the code's mask as a parameter: the seam that lets a test hand the
 /// re-scan below a prompt the mask left unmasked (the backstop is otherwise unreachable by
 /// construction, `the_rescan_backstop_fails_a_prompt_the_mask_left_a_secret_in`). Production
-/// always passes [`mask_secrets`].
+/// always passes [`mask_secrets`]. The `rules` block is re-scanned with [`leaks_secret`] and
+/// [`views_hold_key_block`], the predicates its loader masked it with.
 fn render_noted_with(
     batches: &[ReviewBatch],
     contexts: &[Vec<ContextItem>],
@@ -1987,6 +1989,11 @@ fn render_noted_with(
     limit: usize,
     mask: &dyn Fn(&str) -> String,
 ) -> Result<Vec<String>, ReviewError> {
+    // MAGI FIX (Loop 1, I-1): the rules block is user text masked at load; its backstop is the
+    // egress predicate and every strip view's key-block reader, as reviewed code is held to, so
+    // a token or a key header a hidden character splits fails the review before any send. Scoped
+    // to the block: the code part was held to them by the cache already.
+    let rules_leak = views_hold_key_block(rules) || leaks_secret(rules);
     batches
         .iter()
         .enumerate()
@@ -2012,7 +2019,7 @@ fn render_noted_with(
             // MAGI FIX (S6 loop 17, R4): the fail-closed re-scan `context_egress` performs, on
             // the finished prompt: a secret the masks left (a backstop, as the key-block check
             // is) fails the review before any send.
-            if holds_key_block(&prompt) || find_secret(&prompt).is_some() {
+            if rules_leak || holds_key_block(&prompt) || find_secret(&prompt).is_some() {
                 return Err(key_block(batch));
             }
             let tokens =
