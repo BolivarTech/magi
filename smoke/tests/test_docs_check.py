@@ -146,6 +146,36 @@ class ExtractConfigTests(unittest.TestCase):
     def test_a_document_with_no_fences_yields_nothing(self) -> None:
         self.assertEqual([], extract_configs("plain prose about magi.toml\n"))
 
+    def test_a_suppression_file_fence_is_not_a_configuration(self) -> None:
+        text = "\n".join([
+            "```toml",
+            "# ratified findings",
+            "[[suppress]]",
+            'file = "src/config.py"',
+            'reason = "ratified"',
+            "",
+            "[[suppress]]",
+            'file = "src/app.py"',
+            'reason = "ratified"',
+            "```",
+        ])
+        self.assertEqual([], extract_configs(text))
+
+    def test_a_suppress_table_mixed_into_a_configuration_is_still_checked(
+            self) -> None:
+        # A `[[suppress]]` pasted into a magi.toml is exactly the mistake the
+        # parse check exists to catch, so only a fence holding nothing else is
+        # set aside.
+        text = "\n".join([
+            "```toml",
+            "[code_review]",
+            'suppress_file = "docs/suppressions.toml"',
+            "[[suppress]]",
+            'file = "src/app.py"',
+            "```",
+        ])
+        self.assertEqual(1, len(extract_configs(text)))
+
 
 class PublishedDocsTests(unittest.TestCase):
     """The list is derived from what cargo packages, never hardcoded."""
