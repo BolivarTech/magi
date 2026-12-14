@@ -10,6 +10,7 @@ import tomllib
 import unittest
 
 from smoke import runs
+from smoke.errors import HarnessError
 from smoke.outcome import Outcome
 from smoke.scenarios import review_rules as rules
 from smoke.tests import support
@@ -415,6 +416,15 @@ class S68Tests(unittest.TestCase):
             for case, wrong in (("unnamed", unnamed), ("reviewed", reviewed)):
                 with self.subTest(run=run_id, case=case):
                     self.assertEqual(Outcome.FAIL, self._outcomes(**{run_id: wrong})[rules.S68_ASSERTIONS[i]])
+
+
+class JudgeDispatchTests(unittest.TestCase):
+
+    def test_an_assertion_tuple_without_checks_is_a_harness_error_not_judged_as_s68(self) -> None:
+        # MAGI FIX (S6 A loop2): an unknown tuple fell through to S68's refusal checks.
+        unknown = ("an assertion no scenario of this module declares",)
+        with self.assertRaises(HarnessError):
+            rules._judge(unknown, {})
 
 
 class S66Tests(unittest.TestCase):
