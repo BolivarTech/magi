@@ -549,7 +549,7 @@ class RequestLog:
             return self._total > len(self._recorded)
 
 
-class _CountingHandler(_RecordingHandler):
+class _CountingHandler(_ConnectionDeadline, _RecordingHandler):
     """Records every request, then answers it :data:`MODEL_COUNTER_STATUS`.
 
     The request is recorded as soon as its line and headers are read, before
@@ -562,33 +562,11 @@ class _CountingHandler(_RecordingHandler):
     #: run (or the server's shutdown, which joins its threads) open.
     timeout = ERROR_BACKEND_TIMEOUT_S
 
-    def setup(self) -> None:
-        """Open the connection's streams and arm its total deadline.
-
-        MAGI FIX (S6 loop 27): the per-read :attr:`timeout` does not bound a
-        client that sends a byte at a time, and the counter's shutdown joins
-        this thread, so a trickling product held the smoke run open
-        (F1a1-caspar). After :data:`MODEL_COUNTER_CONNECTION_DEADLINE_S` the
-        socket is shut down, which ends any read in progress; the request,
-        recorded once its headers arrived, still counts.
-        """
-        super().setup()
-        self._deadline = threading.Timer(MODEL_COUNTER_CONNECTION_DEADLINE_S,
-                                         self._cut)
-        self._deadline.daemon = True
-        self._deadline.start()
-
-    def _cut(self) -> None:
-        """Shut the connection down once its deadline passes."""
-        try:
-            self.connection.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass  # already closed by the client or by finish()
-
-    def finish(self) -> None:
-        """Disarm the deadline, then close the connection's streams."""
-        self._deadline.cancel()
-        super().finish()
+    # MAGI FIX (S6 loop 27): the per-read timeout did not bound a client that sends a byte at a
+    # time, and the counter's shutdown joins this thread, so a trickling product held the smoke run
+    # open (F1a1-caspar). The total deadline is :class:`_ConnectionDeadline`'s (MAGI FIX, S6 A
+    # loop1: shared with the error backend); the request, recorded once its headers arrived, still
+    # counts.
 
     def _answer(self) -> None:
         """Drain this request's body and answer it unavailable."""
