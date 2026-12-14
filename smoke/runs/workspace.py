@@ -984,6 +984,12 @@ def _copy_tree_without_links(source, destination, ignore) -> None:
     the copy. Modes are kept; a directory's own is applied after its
     contents, so a read-only one can still be filled.
 
+    A copy that stops leaves what it had copied under *destination*: the
+    caller owns that directory. The executor builds it inside the review
+    workspace, which it removes whole before every build, and turns the
+    failure into a :class:`HarnessError` (exit 3), so a partial tree is
+    never reviewed and never outlives the next run.
+
     Complexity: ``O(entries + bytes)``.
 
     Args:
