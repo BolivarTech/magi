@@ -1244,12 +1244,12 @@ def _drop_mages(count: int) -> tuple:
 #: ``ContextDefinitionTests.test_no_scripted_run_carries_a_seat_marker_in_its_files`` holds it.
 #:
 #: The workspace-relative context file every context run declares with ``--context``.
-CONTEXT_PATH = "docs/review-context.md"
+RULES_CONTEXT_PATH = "docs/review-context.md"
 
 #: A word no fixed product text holds: its presence in a request is the context file's.
-CONTEXT_SENTINEL = "RATIFIED-DECISION-7f3a"
+RULES_CONTEXT_SENTINEL = "RATIFIED-DECISION-7f3a"
 
-#: The bytes of R25's context file: about 2 KB of plain prose around :data:`CONTEXT_SENTINEL`.
+#: The bytes of R25's context file: about 2 KB of plain prose around :data:`RULES_CONTEXT_SENTINEL`.
 _CONTEXT_FILL_BYTES = 2048
 
 #: The size of R28's context file: one byte over the product's ``MAX_CONTEXT_FILE_BYTES`` (8192,
@@ -1313,18 +1313,18 @@ def context_file(body: bytes) -> tuple[tuple[str, bytes], ...]:
         body: Its content.
 
     Returns:
-        tuple: One ``(CONTEXT_PATH, body)`` pair.
+        tuple: One ``(RULES_CONTEXT_PATH, body)`` pair.
     """
-    return ((CONTEXT_PATH, body),)
+    return ((RULES_CONTEXT_PATH, body),)
 
 
 def _context_body() -> bytes:
-    """R25's context file: :data:`CONTEXT_SENTINEL` and ratified decisions, about 2 KB of Markdown.
+    """R25's context file: :data:`RULES_CONTEXT_SENTINEL` and ratified decisions, about 2 KB of Markdown.
 
     Returns:
         bytes: The file, :data:`_CONTEXT_FILL_BYTES` long or a line more.
     """
-    lines = ["# Review context", "", "%s: the values below are set by hand on purpose." % CONTEXT_SENTINEL, ""]
+    lines = ["# Review context", "", "%s: the values below are set by hand on purpose." % RULES_CONTEXT_SENTINEL, ""]
     index = 0
     while sum(len(line) + 1 for line in lines) < _CONTEXT_FILL_BYTES:
         index += 1
@@ -1333,22 +1333,22 @@ def _context_body() -> bytes:
 
 
 def _masked_context_body() -> bytes:
-    """R26's context file: :data:`CONTEXT_SENTINEL` and a single-line toy key the product masks.
+    """R26's context file: :data:`RULES_CONTEXT_SENTINEL` and a single-line toy key the product masks.
 
     Returns:
         bytes: The file.
     """
-    return (b"# Review context\n\n" + CONTEXT_SENTINEL.encode("ascii")
+    return (b"# Review context\n\n" + RULES_CONTEXT_SENTINEL.encode("ascii")
             + b": the demo credential is " + REVIEW_MASKED_KEY + b".\n")
 
 
 def _keyblock_context_body() -> bytes:
-    """R27's context file: :data:`CONTEXT_SENTINEL` and a toy private-key block the product refuses.
+    """R27's context file: :data:`RULES_CONTEXT_SENTINEL` and a toy private-key block the product refuses.
 
     Returns:
         bytes: The file.
     """
-    return (b"# Review context\n\n" + CONTEXT_SENTINEL.encode("ascii") + b"\n\n"
+    return (b"# Review context\n\n" + RULES_CONTEXT_SENTINEL.encode("ascii") + b"\n\n"
             + b"\n".join(REVIEW_KEYBLOCK_LINES) + b"\n")
 
 
@@ -1364,7 +1364,7 @@ def _oversized_context_body() -> bytes:
 
 
 #: The review every context run invokes: the scripted directory with the context file.
-CONTEXT_REVIEW_ARGV = ("code-review",) + REVIEW_FLAGS + ("--context", CONTEXT_PATH, SCRIPTED_DIR)
+RULES_CONTEXT_REVIEW_ARGV = ("code-review",) + REVIEW_FLAGS + ("--context", RULES_CONTEXT_PATH, SCRIPTED_DIR)
 
 #: The trio of a context run: every seat approves with no finding, so the gate is never asked.
 _APPROVING_MAGES = tuple((seat, MageReply("approve")) for seat in SEATS)
@@ -1795,28 +1795,28 @@ DEFINITIONS: dict[str, RunDefinition] = {
     # R28 feeds S63 (C-S3): a context one byte over the limit is refused. All scripted, no gate.
     "R25": RunDefinition(
         run_id="R25",
-        argv=CONTEXT_REVIEW_ARGV,
+        argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_batch_files() + context_file(_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
     "R26": RunDefinition(
         run_id="R26",
-        argv=CONTEXT_REVIEW_ARGV,
+        argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_RUN_TIMEOUT_S,
         files=scripted_source_files() + context_file(_masked_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
     "R27": RunDefinition(
         run_id="R27",
-        argv=CONTEXT_REVIEW_ARGV,
+        argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_keyblock_context_body()),
         scripted=Script(mages=_APPROVING_MAGES)),
     "R28": RunDefinition(
         run_id="R28",
-        argv=CONTEXT_REVIEW_ARGV,
+        argv=RULES_CONTEXT_REVIEW_ARGV,
         stdin=b"",
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_oversized_context_body()),
@@ -1953,7 +1953,7 @@ DEFINITIONS: dict[str, RunDefinition] = {
         stdin=b"",
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_context_body()),
-        scripted=_suppression_script((("context_file", CONTEXT_PATH),))),
+        scripted=_suppression_script((("context_file", RULES_CONTEXT_PATH),))),
 }
 
 

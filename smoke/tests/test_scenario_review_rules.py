@@ -32,12 +32,12 @@ def _summary(**section):
     return {"run_id": "r", "response": section.pop("response", "## Review\n"), "code_review": section}
 
 
-SENTINEL = runs.CONTEXT_SENTINEL
+SENTINEL = runs.RULES_CONTEXT_SENTINEL
 PROBE = _req("/api/show", {"model": "m"})
 
 
 class S61Tests(unittest.TestCase):
-    HEALTHY = _summary(batches_planned=3, failed_batches=[], context_file=runs.CONTEXT_PATH)
+    HEALTHY = _summary(batches_planned=3, failed_batches=[], context_file=runs.RULES_CONTEXT_PATH)
 
     def _outcomes(self, document=HEALTHY, requests=None):
         if requests is None:
@@ -52,7 +52,7 @@ class S61Tests(unittest.TestCase):
         self.assertEqual(Outcome.FAIL, self._outcomes(requests=requests)[rules.S61_ASSERTIONS[0]])
 
     def test_fewer_than_three_batches_fail_the_planning_assertion(self) -> None:
-        document = _summary(batches_planned=2, failed_batches=[], context_file=runs.CONTEXT_PATH)
+        document = _summary(batches_planned=2, failed_batches=[], context_file=runs.RULES_CONTEXT_PATH)
         self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S61_ASSERTIONS[1]])
 
     def test_a_context_in_the_gate_state_fails(self) -> None:
@@ -71,12 +71,12 @@ class S61Tests(unittest.TestCase):
     def test_a_lost_batch_fails_the_planning_assertion(self) -> None:
         # [CP2-8-C3] S61.2's «lost none» half (failed_batches is a list of [batch, cause] pairs).
         document = _summary(batches_planned=3, failed_batches=[[3, "http error 500"]],
-                            context_file=runs.CONTEXT_PATH)
+                            context_file=runs.RULES_CONTEXT_PATH)
         self.assertEqual(Outcome.FAIL, self._outcomes(document=document)[rules.S61_ASSERTIONS[1]])
 
     def test_more_batches_and_trio_requests_than_the_minimum_pass(self) -> None:
         # [CP2-12-C2] S61.1 and S61.2 are «at least»: a larger context charge only adds batches (PM-P-6).
-        document = _summary(batches_planned=4, failed_batches=[], context_file=runs.CONTEXT_PATH)
+        document = _summary(batches_planned=4, failed_batches=[], context_file=runs.RULES_CONTEXT_PATH)
         requests = [PROBE] + [_chat("system\n" + SENTINEL + "\nbatch %d" % i) for i in range(12)]
         self.assertEqual({a: Outcome.PASS for a in rules.S61_ASSERTIONS},
                          self._outcomes(document=document, requests=requests))
@@ -541,11 +541,11 @@ class ReportedDespiteDefinitionTests(unittest.TestCase):
 class ContextDefinitionTests(unittest.TestCase):
 
     def test_r28_is_one_byte_over_the_products_limit(self) -> None:
-        (path, body), = [f for f in runs.DEFINITIONS["R28"].files if f[0] == runs.CONTEXT_PATH]
+        (path, body), = [f for f in runs.DEFINITIONS["R28"].files if f[0] == runs.RULES_CONTEXT_PATH]
         self.assertEqual(rules.MAX_CONTEXT_FILE_BYTES + 1, len(body))
 
     def test_r25_input_fills_three_batches(self) -> None:
-        total = sum(len(b) for p, b in runs.DEFINITIONS["R25"].files if p != runs.CONTEXT_PATH)
+        total = sum(len(b) for p, b in runs.DEFINITIONS["R25"].files if p != runs.RULES_CONTEXT_PATH)
         need = 3 * int(runs.SCRIPTED_WINDOW_TOKENS * runs.BATCH_WINDOW_FRACTION) * runs.BYTES_PER_TOKEN
         self.assertGreaterEqual(total, need)
 
@@ -554,8 +554,8 @@ class ContextDefinitionTests(unittest.TestCase):
         definition = runs.DEFINITIONS["R48"]
         argv = list(definition.argv)
         self.assertEqual("../outside.md", argv[argv.index("--context") + 1])
-        self.assertIn(("context_file", runs.CONTEXT_PATH), definition.scripted.toml_keys)
-        self.assertIn(runs.CONTEXT_PATH, [path for path, _ in definition.files])
+        self.assertIn(("context_file", runs.RULES_CONTEXT_PATH), definition.scripted.toml_keys)
+        self.assertIn(runs.RULES_CONTEXT_PATH, [path for path, _ in definition.files])
 
     def test_every_suppression_file_the_runs_write_is_valid_toml(self) -> None:
         for run_id in ("R29", "R30", "R31", "R32", "R36", "R37", "R38"):

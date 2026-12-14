@@ -140,7 +140,7 @@ TRIO_PATH_SUFFIX = "/api/chat"
 GATE_PATH_SUFFIX = "/systemone"
 
 #: The option that names the context file on the command line; a refusal names it.
-CONTEXT_OPTION = "--context"
+RULES_CONTEXT_OPTION = "--context"
 
 #: The fewest batches R25 must plan, and so the fewest trio requests: one per seat and batch.
 MIN_BATCHES = runs.REVIEW_MIN_BATCHES
@@ -151,13 +151,13 @@ MIN_TRIO_REQUESTS = MIN_BATCHES * len(runs.SEATS)
 MIN_MASKED_TRIO_REQUESTS = 1
 
 #: The context file's mark in a request body, and R26's toy key.
-SENTINEL = runs.CONTEXT_SENTINEL.encode("utf-8")
+SENTINEL = runs.RULES_CONTEXT_SENTINEL.encode("utf-8")
 MASKED_KEY = runs.REVIEW_MASKED_KEY
 
-#: The option and the key a rules-file refusal names (``SUPPRESS_OPTION`` and ``CONTEXT_FILE_KEY``
+#: The option and the key a rules-file refusal names (``SUPPRESS_OPTION`` and ``RULES_CONTEXT_FILE_KEY``
 #: in ``src/review/rules.rs``): the product's ``RulesFile`` error starts with the one in use.
 SUPPRESS_OPTION = "--suppress"
-CONTEXT_FILE_KEY = "context_file"
+RULES_CONTEXT_FILE_KEY = "context_file"
 
 #: The heading of the text report's suppressed list (``write_suppressed`` in ``src/review/report.rs``).
 SUPPRESSED_HEADING = "## Suppressed"
@@ -443,8 +443,9 @@ def _check_s61(section, requests):
         _verdict(texts, 1, run_id, planned_ok and failed == [],
                  "code_review.batches_planned is %r (at least %d expected) and failed_batches is %r (expected [])"
                  % (planned, MIN_BATCHES, failed)),
-        _verdict(texts, 2, run_id, section.get("context_file") == runs.CONTEXT_PATH,
-                 "code_review.context_file is %r, expected %r" % (section.get("context_file"), runs.CONTEXT_PATH)),
+        _verdict(texts, 2, run_id, section.get("context_file") == runs.RULES_CONTEXT_PATH,
+                 "code_review.context_file is %r, expected %r"
+                 % (section.get("context_file"), runs.RULES_CONTEXT_PATH)),
         _gate_finding(requests, run_id),
     ]
 
@@ -505,8 +506,8 @@ def _check_s62(pair):
         requests = _requests(refused, "R27")
         findings.append(_verdict(texts, 2, "R27", _refused(refused, requests),
                                  _refusal_detail(refused, requests)))
-        findings.append(_verdict(texts, 3, "R27", CONTEXT_OPTION.encode("utf-8") in refused.output.stderr,
-                                 "stderr does not name %s" % CONTEXT_OPTION))
+        findings.append(_verdict(texts, 3, "R27", RULES_CONTEXT_OPTION.encode("utf-8") in refused.output.stderr,
+                                 "stderr does not name %s" % RULES_CONTEXT_OPTION))
     return findings
 
 
@@ -652,9 +653,9 @@ def _check_s64(pair):
     texts = S64_ASSERTIONS
     return (_reviewed(texts, (0,), "R29", pair.get("R29")) + _reviewed(texts, (1,), "R30", pair.get("R30"))
             + [_refusal(texts, 2, "R31", pair.get("R31"), (SUPPRESS_OPTION, runs.RULES_OUTSIDE_CAUSE)),
-               _refusal(texts, 3, "R32", pair.get("R32"), (CONTEXT_FILE_KEY,)),
+               _refusal(texts, 3, "R32", pair.get("R32"), (RULES_CONTEXT_FILE_KEY,)),
                # MAGI FIX (S6 B2 loop1): REQ-S01 «Contexto», an outside --context over a valid toml key.
-               _refusal(texts, 4, "R48", pair.get("R48"), (CONTEXT_OPTION, runs.RULES_OUTSIDE_CAUSE))])
+               _refusal(texts, 4, "R48", pair.get("R48"), (RULES_CONTEXT_OPTION, runs.RULES_OUTSIDE_CAUSE))])
 
 
 def _check_s65(section, text, requests):

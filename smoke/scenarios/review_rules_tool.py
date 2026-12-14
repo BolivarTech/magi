@@ -57,9 +57,9 @@ TRIO_PATH_SUFFIX = "/api/chat"
 GATE_PATH_SUFFIX = "/systemone"
 
 #: The field a refusal names: R44 refuses ``suppress``, R45 and R45b refuse ``context``
-#: (``CONTEXT_FIELD`` and the unknown-field error in ``src/tools/code_review.rs``).
+#: (``RULES_CONTEXT_FIELD`` and the unknown-field error in ``src/tools/code_review.rs``).
 SUPPRESS_FIELD = "suppress"
-CONTEXT_FIELD = "context"
+RULES_CONTEXT_FIELD = "context"
 
 #: R46's finding: the first of the scripted findings, which ``runs.RULES_A`` suppresses.
 F135 = runs.SUPPRESSION_FINDINGS[0]
@@ -247,6 +247,6 @@ def the_agent_tool_takes_context_and_the_tomls_suppressions(run):
         HarnessError: When a run carries no scripted record.
     """
     yield _refusal(0, "R44", run.get("R44"), (SUPPRESS_FIELD,))
-    yield _refusal(1, "R45", run.get("R45"), (CONTEXT_FIELD, runs.RULES_OUTSIDE_CAUSE))
+    yield _refusal(1, "R45", run.get("R45"), (RULES_CONTEXT_FIELD, runs.RULES_OUTSIDE_CAUSE))
     yield _check_toml_suppression(run.get("R46"))
-    yield _refusal(3, "R45b", run.get("R45b"), (CONTEXT_FIELD, runs.RULES_NEVER_SENT_CAUSE))
+    yield _refusal(3, "R45b", run.get("R45b"), (RULES_CONTEXT_FIELD, runs.RULES_NEVER_SENT_CAUSE))
