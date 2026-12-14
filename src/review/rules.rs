@@ -518,11 +518,15 @@ fn category_of(value: &toml::Value) -> Option<Category> {
         .map(|(_, category)| *category)
 }
 
-/// A non-empty title glob of at most [`MAX_TITLE_PATTERN_CHARS`] characters.
+/// A title glob that is not blank, of at most [`MAX_TITLE_PATTERN_CHARS`] characters.
+///
+/// The glob itself is kept as written: only a pattern made of nothing but
+/// whitespace is refused, since no title a mage reports is all whitespace.
 fn title_pattern(value: &toml::Value) -> Option<String> {
+    // MAGI FIX (S6 B1 loop1): blank, not just empty, as `reason` already is.
     value
         .as_str()
-        .filter(|t| !t.is_empty() && t.chars().count() <= MAX_TITLE_PATTERN_CHARS)
+        .filter(|t| !t.trim().is_empty() && t.chars().count() <= MAX_TITLE_PATTERN_CHARS)
         .map(str::to_string)
 }
 
