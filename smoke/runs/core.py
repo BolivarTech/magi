@@ -372,8 +372,14 @@ def invoke(argv, stdin=None, *, timeout_s, label, planted=(), cwd=None,
             "runs.invoke was called before runs.configure; the module needs a "
             "binary, an environment and a configuration before it can reach the product"
         )
-    output = _binary.invoke(argv, stdin=stdin, env=env, timeout=timeout_s,
-                            cwd=cwd)
+    try:
+        output = _binary.invoke(argv, stdin=stdin, env=env, timeout=timeout_s,
+                                cwd=cwd)
+    except TimedOut as expired:
+        # MAGI FIX (S6 B2 loop2): a hang's partial capture is its post-mortem, archived like a finished one.
+        if expired.output is not None:
+            _archive(expired.output, label, planted)
+        raise
     _archive(output, label, planted)
     return output
 
