@@ -2016,14 +2016,28 @@ def needed_runs(registry, backend_reachable: bool) -> list[str]:
     return [run_id for run_id in DEFINITIONS if run_id in wanted]
 
 
+def _proxy_removal() -> tuple[tuple[str, str | None], ...]:
+    """The pairs that keep the harness's proxy away from a loopback server.
+
+    Every proxy variable is removed (a ``None`` value,
+    :func:`smoke.binary.child_environment`) and ``NO_PROXY`` is set to
+    loopback: reqwest honours an inherited proxy and does not exempt
+    ``127.0.0.1``, so without them a loopback server's requests go to the proxy.
+
+    Returns:
+        tuple[tuple[str, str | None], ...]: Pairs to append to a run's ``env``.
+    """
+    return (tuple((name, None) for name in _PROXY_VARIABLES)
+            + ((_NO_PROXY_VARIABLE, _LOOPBACK_HOSTS),))
+
+
 def _loopback_overlay(url: str) -> tuple[tuple[str, str | None], ...]:
     """The environment overlay that keeps a run on a loopback server at *url*.
 
     ``OPENAI_BASE_URL`` points at *url* (it overrides the root endpoint),
-    ``MAGI_PROVIDER`` is blanked, every proxy variable is removed (a ``None``
-    value, :func:`smoke.binary.child_environment`) and ``NO_PROXY`` is set to
-    loopback, so the harness's own shell cannot steer the run elsewhere.
-    Shared by the counter, the relay and the scripted backend.
+    ``MAGI_PROVIDER`` is blanked, and :func:`_proxy_removal` applies, so the
+    harness's own shell cannot steer the run elsewhere. Shared by the counter,
+    the relay and the scripted backend.
 
     Args:
         url: The loopback server's URL.
@@ -2032,8 +2046,7 @@ def _loopback_overlay(url: str) -> tuple[tuple[str, str | None], ...]:
         tuple[tuple[str, str | None], ...]: Pairs to append to a definition's ``env``.
     """
     return (((_BACKEND_URL_VARIABLE, url), (_PROVIDER_VARIABLE, ""))
-            + tuple((name, None) for name in _PROXY_VARIABLES)
-            + ((_NO_PROXY_VARIABLE, _LOOPBACK_HOSTS),))
+            + _proxy_removal())
 
 
 class RunExecutor:
@@ -2388,7 +2401,9 @@ class RunExecutor:
         exempt ``127.0.0.1``, so an inherited ``HTTP_PROXY`` would carry the
         counter's requests to the proxy and leave the counter empty.
 
-        Only these runs lose the proxy. Every other run keeps the harness's
+        Only the runs on a loopback stand-in lose the proxy: these, the relay
+        and scripted runs (:func:`_loopback_overlay`) and the error-backend run
+        (R6, :func:`_proxy_removal` only). Every other run keeps the harness's
         environment as it is, because some of them reach a real backend off
         loopback (the decide scenarios name ``openrouter.ai``) and an operator
         behind a proxy needs it there; a refusal run talks to nothing but the
@@ -2844,6 +2859,10 @@ class RunExecutor:
             with self._authenticated_backend(definition, log) as url:
                 resolved = {name: (url if value == ERROR_BACKEND_TOKEN else value)
                             for name, value in declared.items()}
+                # MAGI FIX (S6 B2 loop3): behind a proxy the error backend saw
+                # nothing; the proxy goes, MAGI_PROVIDER stays (the run measures
+                # the product's own provider path, not a forced one).
+                resolved.update(_proxy_removal())
                 return self._invoke_with(definition, resolved, stdin)
         finally:
             self._reached.append(log.total)
