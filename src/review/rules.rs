@@ -1681,6 +1681,62 @@ mod tests {
         assert!(set.entries().is_empty());
     }
 
+    // MAGI FIX (S6 B1 loop3): `Category` is magi-core's and `#[non_exhaustive]`, so no match
+    // here can be exhaustive over it. The tie is the vocabulary every mage's prompt names for
+    // `findings[].category`: a variant upstream adds to it without a label here turns this red.
+    #[test]
+    fn the_category_table_covers_exactly_the_vocabulary_every_mage_is_told_to_use() {
+        const VOCABULARY_LEAD: &str = "findings[].category (OPTIONAL): one of ";
+        let table: std::collections::BTreeSet<&str> =
+            CATEGORY_LABELS.iter().map(|(label, _)| *label).collect();
+        assert_eq!(
+            table.len(),
+            CATEGORY_LABELS.len(),
+            "a label is listed twice"
+        );
+        let distinct: std::collections::BTreeSet<String> = CATEGORY_LABELS
+            .iter()
+            .map(|(_, category)| format!("{category:?}"))
+            .collect();
+        assert_eq!(
+            distinct.len(),
+            CATEGORY_LABELS.len(),
+            "a category is listed twice"
+        );
+        let prompts = [
+            ("melchior", magi_core::prompts::melchior_prompt()),
+            ("balthasar", magi_core::prompts::balthasar_prompt()),
+            ("caspar", magi_core::prompts::caspar_prompt()),
+        ];
+        for (mage, prompt) in prompts {
+            let start = prompt
+                .find(VOCABULARY_LEAD)
+                .unwrap_or_else(|| panic!("{mage}: the category vocabulary line moved"))
+                + VOCABULARY_LEAD.len();
+            let rest = prompt.get(start..).expect("in bounds");
+            let end = rest.find('.').expect("the vocabulary ends with a period");
+            let vocabulary: std::collections::BTreeSet<&str> = rest
+                .get(..end)
+                .expect("in bounds")
+                .split(',')
+                .map(str::trim)
+                .collect();
+            assert_eq!(
+                vocabulary, table,
+                "{mage}: CATEGORY_LABELS drifted from the vocabulary"
+            );
+            for label in &vocabulary {
+                let category: Category =
+                    serde_json::from_value(serde_json::Value::String((*label).to_string()))
+                        .expect("deserializes");
+                assert!(
+                    *label == "other" || category != Category::Other,
+                    "{mage}: `{label}` has no variant of its own"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_category_label_is_the_one_the_report_serializes_and_no_other_spelling_is_accepted() {
         let dir = tempfile::tempdir().expect("tempdir");
