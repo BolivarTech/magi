@@ -2026,6 +2026,38 @@ def needed_runs(registry, backend_reachable: bool) -> list[str]:
     return [run_id for run_id in DEFINITIONS if run_id in wanted]
 
 
+def _restore_unless_linked(workspace, config, original: bytes) -> None:
+    """Put *original* back at *config* unless a link now lies on the way to it.
+
+    MAGI FIX (S6 B2 loop3): the relay and the scripted backend restored in a
+    ``finally``, so a product that swapped ``.magi`` (or the workspace) for a
+    link during the run had the harness write the original config through it.
+    A link is left alone, as :meth:`RunExecutor._counted_endpoints` leaves its
+    rewrite: every run rebuilds the workspace from nothing, and the log capture
+    after the run names the link. A component that cannot be inspected is
+    treated the same way, since writing is only safe when the chain is proven
+    free of links.
+
+    Args:
+        workspace: The review workspace; it and every component below it, down
+            to the config, are tested.
+        config: ``workspace / CONFIG_PATH_PARTS``.
+        original: The config's bytes before the rewrite.
+
+    Raises:
+        HarnessError: When the chain is free of links and both restore attempts
+            fail (:func:`smoke.runs.config_surgery._restore`).
+    """
+    workspace = pathlib.Path(workspace)
+    try:
+        linked = _linked_component(workspace.parent,
+                                   pathlib.PurePath(workspace.name, *CONFIG_PATH_PARTS))
+    except OSError:
+        return
+    if linked is None:
+        _restore(config, original)
+
+
 def _proxy_removal() -> tuple[tuple[str, str | None], ...]:
     """The pairs that keep the harness's proxy away from a loopback server.
 
@@ -2211,7 +2243,7 @@ class RunExecutor:
         before the run, and the proxy variables are removed so loopback is
         reached directly; the relay forwards to the one endpoint the file
         declared (:func:`relay_upstream`). The file is put back when the block
-        ends.
+        ends, unless a link now lies on the way to it (:func:`_restore_unless_linked`).
 
         Args:
             definition: The run about to execute.
@@ -2262,7 +2294,7 @@ class RunExecutor:
                                        % (definition.run_id, "; ".join(off)))
                 yield dataclasses.replace(definition, env=definition.env + _loopback_overlay(url))
             finally:
-                _restore(config, original)
+                _restore_unless_linked(workspace, config, original)
         recorded.append(bodies)
 
     @contextlib.contextmanager
@@ -2275,7 +2307,8 @@ class RunExecutor:
         by :func:`endpoints_off_the_counter`), and ``[code_review]`` carries the
         script's gate chain and keys (:func:`rewrite_code_review`). The
         environment is overlaid like :meth:`_recorded_requests` does. The file
-        is put back when the block ends.
+        is put back when the block ends, unless a link now lies on the way to it
+        (:func:`_restore_unless_linked`).
 
         Args:
             definition: The run about to execute.
@@ -2314,7 +2347,7 @@ class RunExecutor:
                                            "the scripted backend: %s" % (definition.run_id, "; ".join(off)))
                     yield dataclasses.replace(definition, env=definition.env + _loopback_overlay(backend.url))
                 finally:
-                    _restore(config, original)
+                    _restore_unless_linked(workspace, config, original)
         except BaseException as escaping:
             # Like _counted_endpoints (MAGI FIX S6 loop 27): the backend is joined here, so its record is
             # complete, and it rides on the exception so the exit-3 report explains itself.
@@ -2425,8 +2458,9 @@ class RunExecutor:
         leaves the block carries them as a note (``add_note``), which
         :mod:`smoke.__main__` prints beside the harness failure.
 
-        Unlike the relay and the scripted backend, the rewritten file is not put
-        back: every run rebuilds the review workspace from nothing, and these
+        Unlike the relay and the scripted backend (which put it back only through
+        a chain free of links, :func:`_restore_unless_linked`), the rewritten file
+        is not put back: every run rebuilds the review workspace from nothing, and these
         refusal runs (R15) include a product that swaps the workspace for a link,
         through which nothing may be written
         (``test_a_product_that_swaps_its_workspace_for_a_link_has_nothing_read_through_it``).
