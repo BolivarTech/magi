@@ -2109,6 +2109,9 @@ class RunExecutor:
         setup_clock = (definition.timeout_s - measured_allowance(definition) if definition.setup
                        else definition.timeout_s)
         self._clock_end = started + setup_clock
+        # MAGI FIX (S6 B2 loop2): a setup of commits only leaves setup_clock at 0, so this end is
+        # already past. Harmless by construction: only an Invocation step reads the clock, and an
+        # Invocation in the setup is exactly what makes setup_clock positive.
         workspace = self._prepare_review_workspace(definition)
         # A second listing, after the run's files are written and before the
         # product starts: what the product's own enumeration will see.
