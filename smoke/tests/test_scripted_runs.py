@@ -245,7 +245,12 @@ class ScriptedExecutionFailureTests(unittest.TestCase):
                 outcome = executor.execute(_definition())
             except (HarnessError, _ProductCrashed) as exc:
                 outcome = exc
-            after = (root / "scratch" / runs.REVIEW_WORKSPACE_DIR / ".magi" / "magi.toml").read_bytes()
+            staged = root / "scratch" / runs.REVIEW_WORKSPACE_DIR / ".magi" / "magi.toml"
+            # MAGI FIX (S6 A loop3, caspar): a failure before the workspace was staged surfaces as itself,
+            # not as the FileNotFoundError of reading a config that was never written.
+            if not staged.exists() and isinstance(outcome, BaseException):
+                raise outcome
+            after = staged.read_bytes()
         return outcome, after
 
     @unittest.skipUnless(shutil.which("git"), "git is required")

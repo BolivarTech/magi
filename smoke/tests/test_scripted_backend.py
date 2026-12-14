@@ -127,7 +127,10 @@ class ScriptedBackendTests(unittest.TestCase):
             {"role": "user", "content": "review"}]})
         events = [json.loads(line[6:]) for line in first.decode().splitlines()
                   if line.startswith("data: {")]
-        deltas = [e["choices"][0]["delta"].get("tool_calls") for e in events if e["choices"][0]["delta"]]
+        # MAGI FIX (S6 A loop3, melchior): filtered on tool_calls, the field indexed below, so a delta
+        # carrying only a role cannot turn a missing call into a TypeError.
+        deltas = [e["choices"][0]["delta"]["tool_calls"] for e in events if e["choices"][0]["delta"].get("tool_calls")]
+        self.assertTrue(deltas, events)
         self.assertEqual("code-review", deltas[0][0]["function"]["name"])
         self.assertEqual(call.arguments, deltas[0][0]["function"]["arguments"])
         self.assertEqual("tool_calls", events[-1]["choices"][0]["finish_reason"])

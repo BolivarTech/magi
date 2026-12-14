@@ -146,10 +146,11 @@ class ReviewRunDefinitionTests(unittest.TestCase):
         self.assertFalse(definition.needs_trio)
 
     def test_trio_review_runs(self) -> None:
-        # [MAGI S6 MS3 loop11, R7b Balthasar] Renamed: the old name said four context runs. Six
-        # reach the trio: R12 (S47) the large review; R17 (S52) a one-batch review whose embedder
+        # [MAGI S6 MS3 loop11, R7b Balthasar] Renamed: the old name said four context runs. Seven
+        # reach the real trio: R12 (S47) the large review; R17 (S52) a one-batch review whose embedder
         # is unreachable; R18 (S53) a file whose content holds a one-line key, masked; R20 (S56),
-        # R21 (S57) and R22 (S58) the revision and history reviews.
+        # R21 (S57) and R22 (S58) the revision and history reviews; R35 (S67) the suppression review
+        # observed against the real mages (MAGI FIX, S6 A loop3: the comment still said six).
         reviewing = {rid for rid, d in runs.DEFINITIONS.items()
                      if d.argv[0] == "code-review" and d.needs_trio}
         self.assertEqual({"R12", "R17", "R18", "R20", "R21", "R22", "R35"}, reviewing)
