@@ -2716,6 +2716,11 @@ class RunExecutor:
     def archive(self, result: RunResult) -> None:
         """Write one run's command and streams to the environment, scrubbed.
 
+        Each setup invocation's capture goes under ``<run>/setup-<n>`` the same
+        way. A setup invocation that hung is the run's own capture (the run's
+        hang), so it is under ``<run>`` itself: with the setup's command when it
+        left a partial capture, else an empty one carrying the measured command.
+
         Called per result and immediately, never in a batch at the end: a
         harness that dies mid-run should leave the outputs it already had.
 
@@ -2731,23 +2736,39 @@ class RunExecutor:
             HarnessError: If the directory or its files cannot be written.
         """
         directory = pathlib.Path(self._env.runs_dir) / result.run_id
-        parts = {
-            "command": " ".join(result.output.command).encode(
-                "utf-8", errors="replace"),
-            "stdout": result.output.stdout,
-            "stderr": result.output.stderr,
-            "exit_code": str(result.output.exit_code).encode("ascii"),
-        }
         secrets = tuple(result.planted) + (self._passphrase_secret(),)
+        # MAGI FIX (S6 B2 loop1): each setup invocation too, under ``setup-<n>`` (1-based, in order):
+        # they rode only on the in-memory result.
+        captures = [(directory, result.output)] + [
+            (directory / ("setup-%d" % number), output)
+            for number, output in enumerate(result.setup_outputs, start=1)]
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-            for name, body in parts.items():
-                (directory / name).write_bytes(scrub(body, secrets))
+            for where, output in captures:
+                where.mkdir(parents=True, exist_ok=True)
+                for name, body in self._archive_parts(output).items():
+                    (where / name).write_bytes(scrub(body, secrets))
         except OSError as exc:
             raise HarnessError(
                 "could not archive run %s to %s: %s"
                 % (result.run_id, directory, exc)
             ) from exc
+
+    @staticmethod
+    def _archive_parts(output: ProductOutput) -> dict:
+        """The four parts :meth:`archive` writes for one capture, unscrubbed.
+
+        Args:
+            output: The capture.
+
+        Returns:
+            dict: ``command``, ``stdout``, ``stderr`` and ``exit_code``, each as bytes.
+        """
+        return {
+            "command": " ".join(output.command).encode("utf-8", errors="replace"),
+            "stdout": output.stdout,
+            "stderr": output.stderr,
+            "exit_code": str(output.exit_code).encode("ascii"),
+        }
 
     def _command(self, definition: RunDefinition) -> list[str]:
         """The argv for one definition, with the workspace resolved.
