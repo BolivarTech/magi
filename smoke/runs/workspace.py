@@ -488,12 +488,15 @@ def _reject_links(top) -> None:
     (:func:`_copy_tree_without_links`) refuses the same entries again, so a
     link swapped in after this walk is refused there.
 
+    Complexity: ``O(entries)``, at most :data:`MAX_COPIED_MAGI_ENTRIES`.
+
     Args:
         top: The directory to check.
 
     Raises:
-        HarnessError: Naming the first link or hard-linked file found, or a directory the walk
-            could not list (a link inside it could not be ruled out).
+        HarnessError: Naming the first link or hard-linked file found, a directory the walk
+            could not list (a link inside it could not be ruled out), or a tree past
+            :data:`MAX_COPIED_MAGI_ENTRIES` (the copy would refuse it too).
         OSError: When a link test itself fails; the executor turns it into a
             :class:`HarnessError`.
     """
@@ -501,7 +504,15 @@ def _reject_links(top) -> None:
         raise HarnessError("refusing to copy %s: it is a link" % top)
     # MAGI FIX (S6 loop 13): os.walk skipped a directory it could not list, so a
     # link inside it went unchecked; the walk now fails instead (F1a-c1).
+    budget = MAX_COPIED_MAGI_ENTRIES
     for directory, dirs, files in os.walk(top, onerror=_walk_failed):
+        # MAGI FIX (S6 A loop3): the walk had no entry cap while the copy it
+        # precedes refused a tree past MAX_COPIED_MAGI_ENTRIES; it is counted
+        # the same way here, every entry listed.
+        budget -= len(dirs) + len(files)
+        if budget < 0:
+            raise HarnessError("refusing to copy %s: it holds more than %d "
+                               "entries" % (top, MAX_COPIED_MAGI_ENTRIES))
         for name in dirs + files:
             path = os.path.join(directory, name)
             if _is_link(path):
