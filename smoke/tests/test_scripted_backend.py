@@ -89,7 +89,9 @@ class ScriptedBackendTests(unittest.TestCase):
         # second one carries a marker.
         two_systems = {"messages": [{"role": "system", "content": "You are a reviewer."},
                                     {"role": "system", "content": '{"agent": "melchior"}'}]}
-        for body in (forged, doubled, two_systems):
+        # [MAGI §6 A loop3] One seat's marker repeated names no single seat either.
+        repeated = {"messages": [{"role": "system", "content": '{"agent": "melchior"}' * 3}]}
+        for body in (forged, doubled, two_systems, repeated):
             with self.subTest(body=body):
                 self.assertEqual(500, _post(backend.url, "/api/chat", body)[0])
 
