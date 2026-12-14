@@ -382,11 +382,19 @@ class S64Tests(unittest.TestCase):
 
 
 class S68Tests(unittest.TestCase):
-    STDERR = b"rules/bad.toml: invalid suppression entry"
+    # MAGI FIX (S6 A loop3): what the product writes for each refusal (the stderr of R36-R38 in the
+    # last certified run), so each assertion is held to its own cause and not only to the file name.
+    STDERR = {
+        "R36": b"error: --suppress rules/bad.toml: entry 1: unknown key `colour` review.error=rules_file",
+        "R37": b"error: --suppress rules/bad.toml: entry 1: key `reason` is missing or empty review.error=rules_file",
+        "R38": b"error: --suppress rules/bad.toml: entry 1: too broad: declare `line`, `lines`, `category` or "
+               b"`title` review.error=rules_file",
+    }
+    RUN_IDS = ("R36", "R37", "R38")
 
     def _runs(self, **overrides):
-        base = {run_id: _result(run_id, None, (PROBE,), exit_code=2, stderr=self.STDERR)
-                for run_id in ("R36", "R37", "R38")}
+        base = {run_id: _result(run_id, None, (PROBE,), exit_code=2, stderr=self.STDERR[run_id])
+                for run_id in self.RUN_IDS}
         base.update(overrides)
         return base
 
@@ -405,17 +413,32 @@ class S68Tests(unittest.TestCase):
         self.assertEqual(Outcome.FAIL, self._outcomes(R37=r37)[rules.S68_ASSERTIONS[1]])
 
     def test_a_too_broad_entry_that_reached_a_model_fails(self) -> None:
-        r38 = _result("R38", None, (PROBE, _chat("review")), exit_code=2, stderr=self.STDERR)
+        r38 = _result("R38", None, (PROBE, _chat("review")), exit_code=2, stderr=self.STDERR["R38"])
         self.assertEqual(Outcome.FAIL, self._outcomes(R38=r38)[rules.S68_ASSERTIONS[2]])
 
     def test_every_load_error_assertion_breaks_on_each_half(self) -> None:
         # [CP2-8-C4] Each S68.n judges its own run on both halves: the refusal and the named file.
-        for i, run_id in enumerate(("R36", "R37", "R38")):
+        for i, run_id in enumerate(self.RUN_IDS):
             unnamed = _result(run_id, None, (PROBE,), exit_code=2, stderr=b"invalid suppression entry")
-            reviewed = _result(run_id, _summary(), (PROBE, _chat("review")), exit_code=0, stderr=self.STDERR)
+            reviewed = _result(run_id, _summary(), (PROBE, _chat("review")), exit_code=0,
+                               stderr=self.STDERR[run_id])
             for case, wrong in (("unnamed", unnamed), ("reviewed", reviewed)):
                 with self.subTest(run=run_id, case=case):
                     self.assertEqual(Outcome.FAIL, self._outcomes(**{run_id: wrong})[rules.S68_ASSERTIONS[i]])
+
+    def test_r36_stages_the_unknown_key_its_cause_names(self) -> None:
+        (_, body), = [f for f in runs.DEFINITIONS["R36"].files if f[0] == runs.RULES_BAD]
+        self.assertIn(("\n%s = " % rules.S68_UNKNOWN_KEY).encode("ascii"), body)
+
+    def test_a_refusal_of_the_file_for_another_cause_fails(self) -> None:
+        # MAGI FIX (S6 A loop3, melchior): the three assertions shared the file name as their only needle,
+        # so R38 refused for an unknown key passed "refused as too broad". Each run is given another run's
+        # refusal: same file, same exit, no model call, the wrong cause.
+        for i, run_id in enumerate(self.RUN_IDS):
+            other = self.RUN_IDS[(i + 1) % len(self.RUN_IDS)]
+            wrong = _result(run_id, None, (PROBE,), exit_code=2, stderr=self.STDERR[other])
+            with self.subTest(run=run_id, cause_of=other):
+                self.assertEqual(Outcome.FAIL, self._outcomes(**{run_id: wrong})[rules.S68_ASSERTIONS[i]])
 
 
 class JudgeDispatchTests(unittest.TestCase):

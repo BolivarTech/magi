@@ -1767,6 +1767,16 @@ class ReviewRulesSyncTests(unittest.TestCase):
                 # The text before the list; the product may write ": " inside its format string.
                 self.assertIn('"' + line.rstrip(": "), report, "a C6 warning line drifted from the scenarios")
 
+    def test_the_s68_refusal_causes_are_the_products(self) -> None:
+        # MAGI FIX (S6 A loop3): S68 holds each refusal to its own cause, copied from parse_entry; the unknown
+        # key is the one R36 stages, which the product formats into `{key}`.
+        from smoke.scenarios import review_rules as rules
+        source = without_comments(_source("src/review/rules.rs"))
+        for cause in rules.S68_CAUSES:
+            template = cause.replace("`%s`" % rules.S68_UNKNOWN_KEY, "`{key}`")
+            with self.subTest(cause=cause):
+                self.assertIn('"' + template, source, "an S68 refusal cause drifted from the product")
+
 
 class GitConfigTests(unittest.TestCase):
     """The harness's git settings are a subset of the product's."""
