@@ -1022,6 +1022,26 @@ class ErrorBackendTests(unittest.TestCase):
                          overlay.get("OPENAI_BASE_URL", ""))
         self.assertIn("@127.0.0.1:", overlay.get("OPENAI_BASE_URL", ""))
 
+    def test_the_error_backend_run_drops_the_proxy_and_keeps_the_provider(self) -> None:
+        """reqwest does not exempt loopback from an inherited proxy.
+
+        MAGI FIX (S6 B2 loop3): R6 kept the harness's proxy variables, so behind
+        a proxy its requests went there and the error backend saw none. Like
+        every loopback stand-in it now removes them and sets ``NO_PROXY`` to
+        loopback; unlike them it keeps ``MAGI_PROVIDER``, because R6 measures
+        the product's own provider path against an authenticated endpoint.
+        """
+        binary = support.install_fake_runs(self, responder=support.vault_succeeds)
+        executor = runs.RunExecutor(runs._binary, runs._env, runs._config,
+                                    credential="the-real-credential")
+        executor.execute(runs.DEFINITIONS["R6"])
+        overlay = _query_call(binary).env or {}
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            self.assertIn(name, overlay, name)
+            self.assertIsNone(overlay[name], name)
+        self.assertEqual(",".join(runs.LOOPBACK_HOSTS), overlay.get("NO_PROXY"))
+        self.assertNotIn("MAGI_PROVIDER", overlay)
+
 
 class NeededRunsTests(unittest.TestCase):
     """Nothing expensive is paid for by a scenario that cannot execute."""
