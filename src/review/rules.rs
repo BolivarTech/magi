@@ -104,7 +104,9 @@ pub struct Suppression {
     pub category: Option<Category>,
     /// A title glob.
     pub title: Option<String>,
-    /// Why the finding is suppressed (raw; masked when rendered).
+    /// Why the finding is suppressed, stored masked at load like every string of the entry
+    /// (see [`load_suppressions`]): a one-line secret is masked, a secret-free value is kept
+    /// byte for byte.
     pub reason: String,
 }
 
@@ -233,8 +235,10 @@ fn outward_rules_text(text: &str) -> Result<String, &'static str> {
 /// ```
 ///
 /// Each entry needs at least one of `line`, `lines`, `category` or `title`. An empty file, or
-/// `suppress = []`, is a valid set with no entries. `reason` is kept raw; it is masked where it
-/// is rendered.
+/// `suppress = []`, is a valid set with no entries. Every string of an entry (`file`, `title`,
+/// `category`, `reason`) is stored masked, once, at load: a private-key block is refused, a
+/// one-line secret (split by a hidden character or not) is masked, and a secret-free value is
+/// kept byte for byte. Every consumer, matching included, reads the stored value.
 ///
 /// # Arguments
 /// * `path` - The file to read (already accepted by the workspace's path guard).
