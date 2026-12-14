@@ -912,5 +912,55 @@ class LoopSeventeenRelayTests(unittest.TestCase):
         self.assertNotIn(b"REALCREDENTIAL", rec.headers[0])
 
 
+class RestoreThroughLinkTests(unittest.TestCase):
+    """MAGI FIX (S6 B2 loop3): the config restore never writes through a link the product planted.
+
+    ``_counted_endpoints`` never puts its rewrite back for this reason (R15 swaps the workspace for a
+    link); the relay and the scripted backend restore in a ``finally``, so a product that swapped
+    ``.magi`` for a link during the run had the harness write the original config through it.
+    """
+
+    _OUTSIDE = b"# a config that is not the harness's\n"
+
+    def _assert_not_written_through(self, staged) -> None:
+        """Run *staged(ws)* as a context, swap ``ws/.magi`` for a link inside it, check the outside."""
+        from smoke.tests.test_review_runs import _make_directory_link
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ws = root / "review-ws"
+            (ws / ".magi").mkdir(parents=True)
+            (ws / ".magi" / "magi.toml").write_text(_SCRIPTED_CONFIG, encoding="utf-8")
+            outside = root / "outside" / ".magi"
+            outside.mkdir(parents=True)
+            (outside / "magi.toml").write_bytes(self._OUTSIDE)
+            with staged(ws):
+                shutil.move(str(ws / ".magi"), str(root / "moved-magi"))
+                _make_directory_link(outside, ws / ".magi")
+            self.assertEqual(self._OUTSIDE, (outside / "magi.toml").read_bytes())
+            self.assertEqual(["magi.toml"], sorted(p.name for p in outside.iterdir()))
+
+    def test_the_scripted_restore_never_writes_through_a_planted_link(self) -> None:
+        definition = runs.RunDefinition(
+            run_id="RX", argv=("code-review", "-w", runs.REVIEW_WORKSPACE_TOKEN), stdin=b"",
+            needs_trio=False, payload_size=runs.PAYLOAD_SMALL, timeout_s=60, scripted=_SCRIPT)
+        self._assert_not_written_through(
+            lambda ws: runs.RunExecutor(None, None, None)._scripted(definition, ws, []))
+
+    def test_the_relay_restore_never_writes_through_a_planted_link(self) -> None:
+        definition = runs.RunDefinition(
+            run_id="RX", stdin=b"", needs_trio=True, payload_size=runs.PAYLOAD_SMALL, timeout_s=60,
+            records_requests=True, argv=("code-review",) + runs.REVIEW_FLAGS)
+        self._assert_not_written_through(
+            lambda ws: runs.RunExecutor(None, None, None)._recorded_requests(definition, ws, []))
+
+
+#: A config the relay can stage (one endpoint) and the scripted backend can rewrite (an embedder dim).
+_SCRIPTED_CONFIG = ('base_url = "http://127.0.0.1:9/v1"\n'
+                    '[embedding]\nmodel = "nomic"\ndim = 4\n'
+                    '[code_review]\nmodel = "clef:cloud"\nmin_confidence = 0.40\n')
+_SCRIPT = runs.Script(mages=tuple((s, runs.MageReply("approve")) for s in runs.SEATS),
+                      gate_chain=(runs.GateModel("gate-a", runs.SCRIPTED_GATE_LEAN, 0.99),))
+
+
 if __name__ == "__main__":
     unittest.main()
