@@ -22,6 +22,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -87,6 +88,11 @@ VAULT_TIMEOUT_S = 60
 _binary = None
 _env = None
 _config = None
+
+#: What an archive label may keep: any other character, a path separator or a dot among them,
+#: becomes ``_``, so no label (S13 builds some from words the product's help lists) can leave the
+#: run directory. MAGI FIX (S6 B2 loop2).
+_ARCHIVE_LABEL_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 
 _UNCONFIGURED = (
     "smoke.runs was asked for %s before runs.configure ran; the module needs a "
@@ -394,7 +400,7 @@ def _archive(output, label, planted) -> None:
         HarnessError: If the directory or its file cannot be written.
     """
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-    directory = pathlib.Path(_env.runs_dir) / ("%s-%s" % (label, stamp))
+    directory = pathlib.Path(_env.runs_dir) / ("%s-%s" % (_ARCHIVE_LABEL_UNSAFE.sub("_", label), stamp))
     body = b"$ %s\n%s" % (
         " ".join(output.command).encode("utf-8", errors="replace"),
         output.raw(),
