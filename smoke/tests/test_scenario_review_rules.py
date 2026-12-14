@@ -279,14 +279,37 @@ KEPT_135 = {"file": "scripted/config.py", "line": 135, "title": "Config change b
 
 class S64Tests(unittest.TestCase):
 
-    def _runs(self, r29=None, r30=None, r31=None, r32=None):
+    def _runs(self, r29=None, r30=None, r31=None, r32=None, r48=None):
         return {
             "R29": r29 or _result("R29", _summary(suppressed=[SUPPRESSED_135], findings=[KEPT_151])),
             "R30": r30 or _result("R30", _summary(suppressed=[SUPPRESSED_151_B], findings=[KEPT_135])),
             "R31": r31 or _result("R31", None, (PROBE,), exit_code=2,
                                   stderr=b"--suppress ../outside.toml: is outside the workspace"),
             "R32": r32 or _result("R32", None, (PROBE,), exit_code=2, stderr=b"context_file: not found"),
+            "R48": r48 or _result("R48", None, (PROBE,), exit_code=2,
+                                  stderr=b"--context ../outside.md: is outside the workspace"),
         }
+
+    def test_an_outside_context_option_that_reached_the_trio_fails(self) -> None:
+        # MAGI FIX (S6 B2 loop1): REQ-S01 named an outside --context and CLI over toml for the context.
+        r48 = _result("R48", None, (PROBE, _chat("review")), exit_code=2,
+                      stderr=b"--context ../outside.md: is outside the workspace")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r48=r48)[rules.S64_ASSERTIONS[4]])
+
+    def test_an_outside_context_refused_under_the_toml_key_fails(self) -> None:
+        # The toml's valid context_file applied instead of the option: the refusal names the key.
+        r48 = _result("R48", None, (PROBE,), exit_code=2,
+                      stderr=b"context_file ../outside.md: is outside the workspace")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r48=r48)[rules.S64_ASSERTIONS[4]])
+
+    def test_an_outside_context_refused_only_as_missing_fails(self) -> None:
+        r48 = _result("R48", None, (PROBE,), exit_code=2, stderr=b"--context ../outside.md: does not exist")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r48=r48)[rules.S64_ASSERTIONS[4]])
+
+    def test_an_outside_context_run_that_was_reviewed_fails(self) -> None:
+        # The toml's valid file applied and the review ran: the option did not replace it.
+        r48 = _result("R48", _summary(suppressed=[], findings=[KEPT_151, KEPT_135]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r48=r48)[rules.S64_ASSERTIONS[4]])
 
     def _outcomes(self, **runs_):
         return {f.assertion: f.outcome for f in support.scenario_findings("S64", self._runs(**runs_))}
@@ -525,6 +548,14 @@ class ContextDefinitionTests(unittest.TestCase):
         total = sum(len(b) for p, b in runs.DEFINITIONS["R25"].files if p != runs.CONTEXT_PATH)
         need = 3 * int(runs.SCRIPTED_WINDOW_TOKENS * runs.BATCH_WINDOW_FRACTION) * runs.BYTES_PER_TOKEN
         self.assertGreaterEqual(total, need)
+
+    def test_r48_pairs_a_valid_toml_context_with_an_outside_context_option(self) -> None:
+        # MAGI FIX (S6 B2 loop1): only the option can make R48 refused, so its refusal shows CLI > toml.
+        definition = runs.DEFINITIONS["R48"]
+        argv = list(definition.argv)
+        self.assertEqual("../outside.md", argv[argv.index("--context") + 1])
+        self.assertIn(("context_file", runs.CONTEXT_PATH), definition.scripted.toml_keys)
+        self.assertIn(runs.CONTEXT_PATH, [path for path, _ in definition.files])
 
     def test_every_suppression_file_the_runs_write_is_valid_toml(self) -> None:
         for run_id in ("R29", "R30", "R31", "R32", "R36", "R37", "R38"):
