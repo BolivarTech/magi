@@ -64,6 +64,19 @@ class ScriptedDefinitionTests(unittest.TestCase):
             self.assertIn("scripted", str(caught.exception))
             self.assertIn(named, str(caught.exception))
 
+    def test_a_scripted_run_refuses_the_error_backend_and_a_rotation_naming_each(self) -> None:
+        # MAGI FIX (S6 B2 loop3): the error backend would be served beside the scripted one and
+        # count into backend_requests; a rotation turns the environment's credential, which a
+        # scripted run never reaches, so it would rotate for nothing and guard nothing.
+        cases = (({"env": (("OPENAI_BASE_URL", runs.ERROR_BACKEND_TOKEN),)}, "error backend"),
+                 ({"rotates": True}, "rotates"))
+        for overrides, named in cases:
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(HarnessError) as caught:
+                    _definition(**overrides)
+                self.assertIn("scripted", str(caught.exception))
+                self.assertIn(named, str(caught.exception))
+
     def test_every_scripted_gate_model_carries_a_threshold_the_product_accepts(self) -> None:
         # The product refuses a [code_review] model without a min_confidence in [0, 1] (REQ-RV14,
         # src/review/config.rs MissingMinConfidence): exit 2 before any request, so a scripted run
