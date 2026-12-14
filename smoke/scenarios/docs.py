@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.26.0
-# Date: 2026-11-26
+# Version: 0.28.0
+# Date: 2026-12-12
 """S13 -- the documentation that ships is still true about the binary that ships.
 
 The documents in the published package are the ones a user reads before they
