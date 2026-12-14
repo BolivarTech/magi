@@ -161,6 +161,18 @@ class ExtractConfigTests(unittest.TestCase):
         ])
         self.assertEqual([], extract_configs(text))
 
+    def test_a_suppression_header_with_a_comment_or_inner_spaces_is_recognized(
+            self) -> None:
+        # MAGI FIX (S6 A loop4): TOML allows a comment after a table header and
+        # spaces inside its brackets; such a suppression file was taken for a
+        # magi.toml and failed the config check as a product finding.
+        for header in ("[[suppress]] # ratified in round 14", "[[ suppress ]]",
+                       "  [[suppress]]\t#note"):
+            text = "\n".join(["```toml", header, 'file = "src/app.py"',
+                              'reason = "ratified"', "```"])
+            with self.subTest(header=header):
+                self.assertEqual([], extract_configs(text))
+
     def test_a_suppress_table_mixed_into_a_configuration_is_still_checked(
             self) -> None:
         # A `[[suppress]]` pasted into a magi.toml is exactly the mistake the
