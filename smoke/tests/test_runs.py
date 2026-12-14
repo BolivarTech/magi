@@ -235,6 +235,19 @@ class ArchiveTests(unittest.TestCase):
             runs.attempt(["query"], timeout_s=5, label="r6")
         self.assertIn("could not archive", str(caught.exception))
 
+    def test_a_label_with_a_path_component_stays_inside_the_archive(self) -> None:
+        """S13 builds labels from subcommand words the product's own help lists."""
+        # MAGI FIX (S6 B2 loop2): the label was joined into the path unchecked.
+        archive = self.root / "runs"
+        self.env.runs_dir = archive
+        for label in ("../escape", "..\\escape", "a/../../escape"):
+            with self.subTest(label=label):
+                runs.invoke(["query"], timeout_s=5, label=label)
+        written = [p for p in self.root.rglob("invocation.log")]
+        self.assertEqual(3, len(written))
+        for path in written:
+            self.assertEqual(archive, path.parent.parent)
+
 
 class InvocationOptionsTests(unittest.TestCase):
     """A scenario cannot chdir or export, so the door has to carry both."""
