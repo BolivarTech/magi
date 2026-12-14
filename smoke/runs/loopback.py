@@ -219,7 +219,35 @@ class _RecordingHandler(http.server.BaseHTTPRequestHandler):
         raise NotImplementedError
 
 
-class _EchoingHandler(_RecordingHandler):
+class _ConnectionDeadline:
+    """Arms a total deadline per connection, for a handler whose server joins its threads.
+
+    MAGI FIX (S6 A loop1): the per-read :attr:`timeout` does not bound a client that sends a
+    byte at a time; after :data:`MODEL_COUNTER_CONNECTION_DEADLINE_S` the socket is shut down,
+    which ends any read in progress, so a join on close is bounded.
+    """
+
+    def setup(self) -> None:
+        """Open the connection's streams and arm its total deadline."""
+        super().setup()
+        self._deadline = threading.Timer(MODEL_COUNTER_CONNECTION_DEADLINE_S, self._cut)
+        self._deadline.daemon = True
+        self._deadline.start()
+
+    def _cut(self) -> None:
+        """Shut the connection down once its deadline passes."""
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # already closed by the client or by finish()
+
+    def finish(self) -> None:
+        """Disarm the deadline, then close the connection's streams."""
+        self._deadline.cancel()
+        super().finish()
+
+
+class _EchoingHandler(_ConnectionDeadline, _RecordingHandler):
     """Answers every request with an error that repeats what it was sent.
 
     Echoing the Authorization header is the whole point rather than a
@@ -358,7 +386,10 @@ def error_backend(log=None):
         str: The base URL to point the product at, already ending in ``/v1``.
     """
     server = _BoundedThreadingServer(("127.0.0.1", 0), _EchoingHandler)
-    server.daemon_threads = True
+    # MAGI FIX (S6 A loop1): joined on close and drained like the counter, so a request still
+    # waiting at shutdown is counted before the block ends; each connection's total deadline
+    # (MODEL_COUNTER_CONNECTION_DEADLINE_S) bounds the join.
+    server.daemon_threads = False
     server.log = log
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -366,6 +397,7 @@ def error_backend(log=None):
         yield "http://127.0.0.1:%d/v1" % server.server_address[1]
     finally:
         server.shutdown()
+        _drain_backlog(server)
         server.server_close()
         thread.join(timeout=ERROR_BACKEND_TIMEOUT_S)
 
