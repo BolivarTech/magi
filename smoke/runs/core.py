@@ -359,10 +359,12 @@ def invoke(argv, stdin=None, *, timeout_s, label, planted=(), cwd=None,
             should call :func:`attempt` instead, which returns that failure
             rather than raising it.
     """
-    if _binary is None or _env is None:
+    # MAGI FIX (S6 B2 loop1): the configuration too, which the archive needs for the passphrase:
+    # without it the product ran and only then did the archive fail.
+    if _binary is None or _env is None or _config is None:
         raise HarnessError(
             "runs.invoke was called before runs.configure; the module needs a "
-            "binary and an environment before it can reach the product"
+            "binary, an environment and a configuration before it can reach the product"
         )
     output = _binary.invoke(argv, stdin=stdin, env=env, timeout=timeout_s,
                             cwd=cwd)
