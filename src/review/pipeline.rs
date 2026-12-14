@@ -4022,6 +4022,45 @@ mod tests {
     }
 
     #[test]
+    fn the_rescan_backstop_fails_a_rules_block_holding_a_token_a_hidden_character_split() {
+        // Loop 1, I-1: the rules block was re-scanned with the plain detector only, so a token or a
+        // key header a hidden character split passed the backstop. The rules block is held to
+        // the egress predicate (`leaks_secret`) and to every strip view's key-block reader.
+        let batch = || ReviewBatch {
+            index: 0,
+            tokens: 1,
+            companion_tokens: 0,
+            items: vec![BatchItem::WholeFile {
+                file: "a.rs".into(),
+                text: "fn f() {}\n".into(),
+                lines: 1,
+            }],
+        };
+        let token = format!("ghp_AAAA\u{200b}{}", "A".repeat(40)); // allow-secret-scan
+        let header = concat!("-----", "BEGIN RSA PRIV"); // allow-secret-scan
+        let key_block = format!("{header}\u{200b}ATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcN\n");
+        for rules in [
+            format!("\n## Rules\n{token}\n"),
+            format!("\n## Rules\n{key_block}"),
+        ] {
+            let r = render_prompts_noted(&[batch()], &[vec![]], &[], &rules, usize::MAX);
+            assert!(
+                matches!(
+                    r,
+                    Err(ReviewError::NotReviewable {
+                        cause: "secret",
+                        ..
+                    })
+                ),
+                "{rules:?}: {r:?}"
+            );
+        }
+        let clean =
+            render_prompts_noted(&[batch()], &[vec![]], &[], "\n## Rules\nok\n", usize::MAX);
+        assert!(clean.is_ok(), "{clean:?}");
+    }
+
+    #[test]
     fn prompt_grown_by_masks_refused() {
         // [MAGI S6 MS3 loop13, R4] RV04 was enforced on the accounting of the items, never on the
         // prompt sent: a mask is longer than many secrets, so a batch planned at the limit could

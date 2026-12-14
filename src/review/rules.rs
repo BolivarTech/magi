@@ -1544,6 +1544,122 @@ mod tests {
         assert!(!m.contains("MIIBVQ"), "{m}");
     }
 
+    use crate::review::secrets::leaks_secret;
+
+    /// The hidden characters that split a token or a key header for the eye of the plain
+    /// detector, as the views of the egress strip them: a zero-width space, a tab, a lone CR and
+    /// U+FFFD (what a lossy decoding writes for an invalid byte).
+    const SPLITTERS: [char; 4] = ['\u{200b}', '\t', '\r', '\u{fffd}'];
+
+    /// A GitHub token split by `gap`, the shape the egress corpus uses.
+    fn split_token(gap: char) -> String {
+        format!("ghp_AAAA{gap}{}", "A".repeat(40)) // allow-secret-scan
+    }
+
+    /// A multi-line RSA key block whose header a zero-width space splits.
+    fn split_key_header() -> String {
+        let begin = concat!("-----", "BEGIN RSA PRIV"); // allow-secret-scan
+        format!("{begin}\u{200b}ATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcN\nQQQQ\n")
+    }
+
+    /// Whether `text` still carries any readable part of a [`split_token`]: its prefix with the
+    /// first run, or its 40-character tail, in any escaping.
+    fn carries_split_token(text: &str) -> bool {
+        text.contains("ghp_AAAA") || text.contains(&"A".repeat(40))
+    }
+
+    #[test]
+    fn a_context_token_split_by_a_hidden_character_is_masked_or_refused_never_sent() {
+        // Loop 1, I-1: the rules channel masked with the plain detector, so a token a hidden
+        // character split reached every batch prompt readable.
+        for gap in SPLITTERS {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let text = format!("Old token {} is revoked.\n", split_token(gap));
+            let path = write(dir.path(), "ctx.md", text.as_bytes());
+            match load_context(&path, "docs/ctx.md") {
+                Ok(Some(ctx)) => {
+                    assert!(!carries_split_token(ctx.text()), "{gap:?}: {}", ctx.text());
+                    assert!(!leaks_secret(ctx.text()), "{gap:?}: {}", ctx.text());
+                    let block = fixed_block(&options_with(Some(ctx.text()), Vec::new()));
+                    assert!(!carries_split_token(&block), "{gap:?}: {block}");
+                }
+                Err(e @ ReviewError::RulesFile { .. }) => {
+                    assert!(!carries_split_token(&e.to_string()), "{gap:?}: {e}");
+                }
+                other => panic!("{gap:?}: expected masked or refused, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_context_key_header_split_by_a_hidden_character_is_refused_without_quoting_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text = format!("notes\n{}", split_key_header());
+        let path = write(dir.path(), "ctx.md", text.as_bytes());
+        match load_context(&path, "docs/ctx.md") {
+            Err(e @ ReviewError::RulesFile { .. }) => {
+                let m = e.to_string();
+                assert!(m.contains("private-key block"), "{m}");
+                assert!(!m.contains("MIIBOg"), "{m}");
+            }
+            other => panic!("expected RulesFile, got {other:?}"),
+        }
+    }
+
+    /// A one-entry suppressions file whose `key` (`reason` or `title`) holds `value`, a TOML
+    /// basic-string body (escapes allowed); every other required key is ordinary.
+    fn entry_toml(key: &str, value: &str) -> String {
+        let reason = if key == "reason" { value } else { "ok" };
+        let title = if key == "title" {
+            format!("title = \"{value}\"\n")
+        } else {
+            String::new()
+        };
+        format!("[[suppress]]\nfile = \"a.py\"\nline = 3\nreason = \"{reason}\"\n{title}")
+    }
+
+    #[test]
+    fn a_suppression_token_split_by_a_hidden_character_is_masked_or_refused_never_sent() {
+        for gap in SPLITTERS {
+            for key in ["reason", "title"] {
+                let escaped = format!("\\u{:04X}", u32::from(gap));
+                let value = format!("ghp_AAAA{escaped}{}", "A".repeat(40)); // allow-secret-scan
+                let toml = entry_toml(key, &value);
+                let dir = tempfile::tempdir().expect("tempdir");
+                let path = write(dir.path(), "s.toml", toml.as_bytes());
+                match load_suppressions(&path, "rules/s.toml") {
+                    Ok(set) => {
+                        let block = fixed_block(&ReviewOptions {
+                            context: None,
+                            suppressions: Some(set),
+                        });
+                        assert!(!carries_split_token(&block), "{gap:?} {key}: {block}");
+                        assert!(!leaks_secret(&block), "{gap:?} {key}: {block}");
+                    }
+                    Err(e @ ReviewError::RulesFile { .. }) => {
+                        assert!(!carries_split_token(&e.to_string()), "{gap:?} {key}: {e}");
+                    }
+                    Err(other) => panic!("{gap:?} {key}: expected RulesFile, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_suppression_key_header_split_by_a_hidden_character_is_refused_without_quoting_it() {
+        let header = split_key_header()
+            .replace('\u{200b}', "\\u200B")
+            .replace('\n', "\\n");
+        for key in ["reason", "title"] {
+            let m = suppress_error(&entry_toml(key, &header));
+            assert!(
+                m.contains("entry 1") && m.contains("private-key block"),
+                "{key}: {m}"
+            );
+            assert!(!m.contains("MIIBOg"), "{key}: {m}");
+        }
+    }
+
     #[test]
     fn a_rules_file_error_names_its_key_and_shown_path_and_masks_its_cause() {
         let e = ReviewError::RulesFile {
