@@ -248,6 +248,18 @@ class ArchiveTests(unittest.TestCase):
         for path in written:
             self.assertEqual(archive, path.parent.parent)
 
+    def test_a_timed_out_invocation_archives_its_partial_capture_scrubbed(self) -> None:
+        """The partial streams are the post-mortem of a hang; RunExecutor.archive keeps them too."""
+        # MAGI FIX (S6 B2 loop2): only a finished invocation reached the archive.
+        partial = ProductOutput(stdout=b"partial s3cr3t-value", stderr=b"", exit_code=0,
+                                command=["magi-rs", "query"])
+        self.binary.invoke.side_effect = TimedOut("did not finish", output=partial)
+        attempt = runs.attempt(["query"], timeout_s=5, label="r6", planted=(self.secret,))
+        self.assertFalse(attempt.ok)
+        written = b"".join(p.read_bytes() for p in self.root.rglob("*") if p.is_file())
+        self.assertIn(b"partial", written)
+        self.assertNotIn(b"s3cr3t-value", written)
+
 
 class InvocationOptionsTests(unittest.TestCase):
     """A scenario cannot chdir or export, so the door has to carry both."""
