@@ -408,6 +408,25 @@ class VisibilityPreflightTests(unittest.TestCase):
             root = self._repo(tmp, "gen/a.rs\n")
             runs.verify_hidden(root, ("gen/a.rs",))
 
+    @unittest.skipUnless(_git_available(), "git is required")
+    def test_a_tracked_file_the_gitignore_names_is_a_harness_error(self) -> None:
+        # MAGI loop 2 (0.28.1): .gitignore does not hide a tracked file, and git's untracked
+        # listing omits it either way, so only a positive "git reports it ignored" check sees it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp, "gen/a.rs\n")
+            subprocess.run(["git", "-C", str(root), "add", "-f", "gen/a.rs"], check=True)
+            with self.assertRaises(HarnessError):
+                runs.verify_hidden(root, ("gen/a.rs",))
+
+    @unittest.skipUnless(_git_available(), "git is required")
+    def test_a_path_never_written_is_a_harness_error(self) -> None:
+        # MAGI loop 2 (0.28.1): git cannot list a file that does not exist, so a typo would pass
+        # a "not listed" check; the hidden check requires git to report the file as ignored.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp, "gen/b.rs\n")
+            with self.assertRaises(HarnessError):
+                runs.verify_hidden(root, ("gen/b.rs",))
+
 
     @unittest.skipUnless(_git_available(), "git is required")
     def test_a_repository_selecting_environment_does_not_redirect_the_query(self) -> None:
