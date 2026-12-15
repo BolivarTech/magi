@@ -52,6 +52,10 @@ LOG_DIR_PARTS = (MAGI_DIR_NAME, "logs")
 #: it before a review so an input git cannot see is the harness's failure.
 GIT_VISIBLE_QUERY = ("ls-files", "--others", "--exclude-standard", "-z")
 
+#: The untracked files ``.gitignore`` excludes: what :func:`verify_hidden`
+#: requires every hidden path of a run to be.
+GIT_IGNORED_QUERY = ("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+
 #: The ``-c`` settings of every git call the harness makes, the subset of the
 #: product's ``NEUTRAL_GIT_CONFIG`` (``src/system/review_git.rs``) that applies
 #: to ``init`` and ``ls-files``: no filesystem monitor and no hooks. The rest of
@@ -213,11 +217,51 @@ def visible_paths(workspace) -> frozenset[str]:
     Raises:
         HarnessError: If git cannot be run or fails.
     """
+    return _git_listing(workspace, GIT_VISIBLE_QUERY)
+
+
+def ignored_paths(workspace) -> frozenset[str]:
+    """The untracked paths git, run from *workspace*, reports as ignored.
+
+    A tracked file is never in this set, whatever ``.gitignore`` says, and
+    neither is a path that does not exist (:data:`GIT_IGNORED_QUERY`).
+
+    Complexity: ``O(output bytes)``.
+
+    Args:
+        workspace: The review workspace (a git repository of its own).
+
+    Returns:
+        frozenset[str]: The listed paths, ``/``-separated and relative to
+        *workspace*.
+
+    Raises:
+        HarnessError: If git cannot be run or fails.
+    """
+    return _git_listing(workspace, GIT_IGNORED_QUERY)
+
+
+def _git_listing(workspace, query) -> frozenset[str]:
+    """Run a NUL-separated ``git ls-files`` *query* from *workspace*.
+
+    Complexity: ``O(output bytes)``.
+
+    Args:
+        workspace: The review workspace (a git repository of its own).
+        query: The ``git`` arguments, ending in ``-z``.
+
+    Returns:
+        frozenset[str]: The listed paths; the empty string the ``-z``
+        terminator leaves is dropped.
+
+    Raises:
+        HarnessError: If git cannot be run or fails.
+    """
     try:
         # MAGI FIX (S6 loop 6): git ran with the harness's own environment, so
         # an inherited GIT_DIR inspected another repository (F1a-c2).
         done = subprocess.run(
-            git_command(workspace, *GIT_VISIBLE_QUERY), env=git_env(),
+            git_command(workspace, *query), env=git_env(),
             capture_output=True, timeout=GIT_TIMEOUT_S, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise HarnessError("could not run git in %s: %s" % (workspace, exc)) from exc
@@ -255,11 +299,13 @@ def verify_visible(workspace, paths) -> None:
 
 
 def verify_hidden(workspace, paths) -> None:
-    """Check that git, run from *workspace*, lists none of *paths*.
+    """Check that git, run from *workspace*, reports every path of *paths* as ignored.
 
-    A run that exercises an ignored rules file proves nothing if git can see
-    the file, so a listed path is a fact about the harness's workspace and
-    raises the harness error (exit 3), as :func:`verify_visible` does.
+    A run that exercises an ignored rules file proves nothing unless git
+    really ignores the file. The check is positive: a path git does not report
+    as ignored (visible, tracked, or never written) is a fact about the
+    harness's workspace and raises the harness error (exit 3), as
+    :func:`verify_visible` does.
 
     Complexity: ``O(output bytes)``.
 
@@ -268,13 +314,13 @@ def verify_hidden(workspace, paths) -> None:
         paths: Workspace-relative paths that must be hidden, ``/``-separated.
 
     Raises:
-        HarnessError: If git fails, or lists any of *paths*.
+        HarnessError: If git fails, or does not report any of *paths* as ignored.
     """
-    listed = visible_paths(workspace)
-    shown = [path for path in paths if path in listed]
+    ignored = ignored_paths(workspace)
+    shown = [path for path in paths if path not in ignored]
     if shown:
         raise HarnessError(
-            "git lists %s in %s, which the run needs hidden by .gitignore"
+            "git does not report %s as ignored in %s, which the run needs hidden by .gitignore"
             % (", ".join(shown), workspace))
 
 
