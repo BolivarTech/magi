@@ -391,6 +391,14 @@ class DefinitionTableTests(unittest.TestCase):
         self.assertIn(runs.RULES_B, files)
         self.assertIn(runs.RULES_B, files[".gitignore"].decode("ascii").splitlines())
 
+    def test_every_ignored_path_is_a_file_the_run_writes(self) -> None:
+        # Loop 1 (0.28.1): a path git cannot list because it was never written passes
+        # verify_hidden trivially, so a typo in `ignored` would prove nothing.
+        for run_id, definition in runs.DEFINITIONS.items():
+            with self.subTest(run=run_id):
+                written = {path for path, _ in definition.files}
+                self.assertLessEqual(set(definition.ignored), written)
+
     def test_every_invocation_asks_for_json_and_names_the_workspace(self) -> None:
         for run_id, definition in runs.DEFINITIONS.items():
             with self.subTest(run=run_id):

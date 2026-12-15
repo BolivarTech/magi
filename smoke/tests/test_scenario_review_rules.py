@@ -289,8 +289,15 @@ class S64Tests(unittest.TestCase):
             "R32": r32 or _result("R32", None, (PROBE,), exit_code=2, stderr=b"context_file: not found"),
             "R48": r48 or _result("R48", None, (PROBE,), exit_code=2,
                                   stderr=b"--context ../outside.md: is outside the workspace"),
-            "R49": r49 or _result("R49", _summary(suppressed=[SUPPRESSED_151_B], findings=[KEPT_135])),
+            "R49": r49 or _result("R49", _summary(suppressed=[SUPPRESSED_151_B], findings=[KEPT_135],
+                                                  rules_files_uncommitted=[runs.RULES_B])),
         }
+
+    def test_an_ignored_suppress_file_missing_from_the_uncommitted_notice_fails(self) -> None:
+        # Loop 1 (0.28.1): an ignored rules file is the notice's main case now; it must be named.
+        r49 = _result("R49", _summary(suppressed=[SUPPRESSED_151_B], findings=[KEPT_135],
+                                      rules_files_uncommitted=[]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r49=r49)[rules.S64_ASSERTIONS[5]])
 
     def test_an_ignored_suppress_file_that_was_refused_fails(self) -> None:
         # Hotfix 0.28.1: the 0.28.0 behavior, an ignored --suppress refused before any model call.
