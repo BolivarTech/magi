@@ -384,13 +384,13 @@ def _reviewed(texts, indexes, run_id, run):
     """Read the review *run* once and judge the assertions *indexes* of *texts* over it.
 
     The one place the summary and the text report are read: every scenario that judges a
-    completed review (S61 over R25, S64 over R29 and R30, S65 over R29, S66 over R34, S67 over
+    completed review (S61 over R25, S64 over R29, R30 and R49, S65 over R29, S66 over R34, S67 over
     R35, S69 over R39 and R40, S70 over R41, R42 and R40, S72 over R47) goes through here.
 
     Args:
         texts: The scenario's assertion texts.
         indexes: The positions in *texts* this run feeds.
-        run_id: The run (``R25``, ``R29``, ``R30``, ``R34``, ``R35``, ``R39`` to ``R42`` or ``R47``); with *texts*,
+        run_id: The run (``R25``, ``R29``, ``R30``, ``R34``, ``R35``, ``R39`` to ``R42``, ``R47`` or ``R49``); with *texts*,
             picks the checks.
         run: Its ``RunResult``, or ``None``.
 
