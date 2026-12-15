@@ -6657,6 +6657,35 @@ mod tests {
         assert_eq!(both.suppressions.expect("loaded").path(), "local.toml");
     }
 
+    #[test]
+    fn the_model_context_error_wins_and_its_toml_context_file_is_never_opened() {
+        // Loop 1 (0.28.1): `resolve_model_context` resolves the model's context first, so its
+        // error wins over a bad toml `suppress_file`; and the model's context replaces the toml
+        // `context_file`, which is never opened (a missing one would otherwise fail the load).
+        let (_tmp, ws) = ignoring_workspace();
+        let bad_suppress: magi_rs::review::config::CodeReviewSection = toml::from_str(
+            "model = \"g\"\nmin_confidence = 0.5\nsuppress_file = \"missing.toml\"\n",
+        )
+        .expect("section");
+        let rules = ReviewRulesConfig::new(ws.clone(), bad_suppress);
+        match rules.resolve_model_context(Some(Path::new("local.md"))) {
+            Err(
+                e @ ReviewError::RulesFile {
+                    key: "--context", ..
+                },
+            ) => assert!(e.to_string().contains("is excluded by .gitignore"), "{e}"),
+            other => panic!("expected the context error first, got {other:?}"),
+        }
+        let missing_context: magi_rs::review::config::CodeReviewSection =
+            toml::from_str("model = \"g\"\nmin_confidence = 0.5\ncontext_file = \"missing.md\"\n")
+                .expect("section");
+        let rules = ReviewRulesConfig::new(ws, missing_context);
+        let options = rules
+            .resolve_model_context(Some(Path::new("kept.md")))
+            .expect("the toml context_file is replaced, never opened");
+        assert_eq!(options.context.expect("context").path(), "kept.md");
+    }
+
     /// Runs git in `dir` with a local identity and no autocrlf.
     fn git_in(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
