@@ -1060,13 +1060,15 @@ impl ReviewRulesConfig {
         Self { workspace, section }
     }
 
-    /// [`resolve_review_options`] through the workspace's `PathGuard` (`review_path_guard`),
-    /// its workspace argument the guard's canonical root. Its `is_ignored` is the review's own
-    /// named-file rule: `ignored_paths(&ReviewInput::File(shown), shown, workspace,
-    /// &ScrubbedGit::new(workspace))` contains `shown` (REQ-C11 [U-CP2-2]); outside a work tree
-    /// that set is empty, as for a review. An `Err` of `ignored_paths` is the predicate's `Err`
-    /// (fail closed, the resolver's `cannot be read`), never an empty set. The subcommand, the
-    /// TUI and the tool all resolve here, so the rule holds on the three surfaces.
+    /// The rules files of a review whose paths the user chose: the `--context` / `--suppress`
+    /// options of the subcommand and the TUI, else the `[code_review]` keys.
+    ///
+    /// [`resolve_review_options`] through the workspace's `PathGuard` (`review_path_guard`), its
+    /// workspace argument the guard's canonical root, with nothing treated as ignored: a rules
+    /// file may be a temporary, untracked note, and the user who names it has chosen to send it,
+    /// so `.gitignore` never refuses it. Every other rule still holds (guard, regular file, hard
+    /// link, a path the review never sends), the content is masked on egress, and REQ-C17 still
+    /// reports the file in `rules_files_uncommitted`.
     ///
     /// # Arguments
     /// * `context` - The `--context` path, if given (replaces `context_file`).
@@ -1078,7 +1080,9 @@ impl ReviewRulesConfig {
     /// # Errors
     /// As `resolve_review_options`; [`ReviewError::Io`] when the workspace cannot be guarded.
     ///
-    /// Complexity: O(size of the two files) plus at most two `git ls-files` calls.
+    /// Complexity: O(size of the two files).
+    // Hotfix 0.28.1: the `.gitignore` refusal of REQ-C11 [U-CP2-2] made a user keep every rules
+    // file under version control; it now applies only to a path the model chooses.
     pub(crate) fn resolve(
         &self,
         context: Option<&Path>,
@@ -1087,6 +1091,28 @@ impl ReviewRulesConfig {
         self.resolve_in(context, suppress, &self.section, false)
     }
 
+    /// The rules files of an agent-tool review: the `context` path the model supplied, and the
+    /// `[code_review]` keys for the rest (suppressions only ever come from the toml, D4).
+    ///
+    /// A model-chosen `context` keeps the review's named-file ignore rule (REQ-C11 [U-CP2-2]):
+    /// `ignored_paths(&ReviewInput::File(shown), shown, workspace, &ScrubbedGit::new(workspace))`
+    /// containing `shown` refuses it, so an ignored file such as `.env` never reaches the trio on
+    /// the model's word; outside a work tree that set is empty, and an `Err` of `ignored_paths`
+    /// refuses the file (fail closed, the resolver's `cannot be read`). The toml keys are the
+    /// user's choice and resolve as in [`Self::resolve`]. Without a `context`, this is
+    /// [`Self::resolve`] with no options. The context is resolved first, so its error wins.
+    ///
+    /// # Arguments
+    /// * `context` - The path the model supplied, if any (replaces `context_file`).
+    ///
+    /// # Returns
+    /// The options the review plans with; the default when nothing is declared.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`], plus `is excluded by .gitignore` for an ignored model-chosen
+    /// context; the key of a context error is `--context` (the caller renames it).
+    ///
+    /// Complexity: O(size of the two files) plus at most one `git ls-files` call.
     pub(crate) fn resolve_model_context(
         &self,
         context: Option<&Path>,
@@ -1106,6 +1132,11 @@ impl ReviewRulesConfig {
         })
     }
 
+    /// [`resolve_review_options`] over `section`, refusing a `.gitignore`d path only when
+    /// `refuse_ignored` is set (the named-file rule of [`Self::resolve_model_context`]).
+    ///
+    /// # Errors
+    /// As [`resolve_review_options`]; [`ReviewError::Io`] when the workspace cannot be guarded.
     fn resolve_in(
         &self,
         context: Option<&Path>,
@@ -1195,10 +1226,11 @@ impl CodeReviewTool {
     /// The options of `args`: its `context` (never a suppression file: those come only from the
     /// toml, D4) resolved with the tool's rules; a rules-file error names the field `context`.
     ///
-    /// The resolution is [`ReviewRulesConfig::resolve`], the one the subcommand and the TUI use,
-    /// so the agent's path gets the same guard and the same named-file egress rule (never-sent
-    /// and `.gitignore`d paths refused, REQ-C11 [U-CP2-2]). A model-written context is an
-    /// accepted risk (PM-S-4): only its path is checked, never its intent.
+    /// The resolution is [`ReviewRulesConfig::resolve_model_context`]: the agent's path gets
+    /// the same guard as the subcommand and the TUI plus the named-file egress rule (never-sent
+    /// and `.gitignore`d paths refused, REQ-C11 [U-CP2-2]), while the toml's `suppress_file`
+    /// loads as on the other surfaces. A model-written context is an accepted risk (PM-S-4):
+    /// only its path is checked, never its intent.
     ///
     /// # Arguments
     /// * `args` - The arguments the model supplied.
@@ -2040,9 +2072,14 @@ impl ProductionReviewRunner {
         review_path_guard(&self.guard, p)
     }
 
-    /// The rules files of `options` read again now, under every rule the resolver applies
-    /// ([`reread_review_options`]: guard, hard link, the handle bound to the path, never sent,
-    /// `.gitignore`), with the review's own named-file ignore query.
+    /// The rules files of `options` read again now, under the resolver's path rules
+    /// ([`reread_review_options`]: guard, hard link, the handle bound to the path, never sent),
+    /// with nothing treated as ignored.
+    ///
+    /// The `.gitignore` refusal of a model-chosen context ran when the options were resolved
+    /// ([`ReviewRulesConfig::resolve_model_context`]); the runner cannot tell which surface chose
+    /// a file, and refusing here would fail a user-chosen ignored file at planning. The digest
+    /// binds the bytes that were checked, so a file changed afterwards still fails the run.
     ///
     /// # Errors
     /// As [`reread_review_options`].
