@@ -86,7 +86,8 @@ S64_ASSERTIONS = (
     "a context_file that does not exist is refused before any model call, naming context_file",
     "a --context path outside the workspace is refused before any model call, naming --context, "
     "though the toml's context_file is valid",
-    "a --suppress file .gitignore excludes still applies for the run",
+    "a --suppress file .gitignore excludes still applies for the run and is named under "
+    "code_review.rules_files_uncommitted",
 )
 S65_ASSERTIONS = (
     "the suppressed finding is listed under code_review.suppressed with its reason, entry and suppress_file",
@@ -648,7 +649,8 @@ def _check_s64_option(section, run_id):
 
     Every suppressed finding is attributed to ``RULES_B``, there is at least one and one is F151;
     F135 (``RULES_A``'s, unapplied) stays in ``findings`` and F151 is not there. In R49 ``RULES_B``
-    is excluded by the workspace's ``.gitignore``, so the same check shows it was accepted.
+    is excluded by the workspace's ``.gitignore``, so the same check shows it was accepted, and
+    ``rules_files_uncommitted`` must name it (REQ-C17 counts an ignored file).
 
     Args:
         section: The run's ``code_review`` summary (``{}`` when absent).
@@ -662,9 +664,14 @@ def _check_s64_option(section, run_id):
     only_b = bool(suppressed) and all(_field(entry, "suppress_file") == runs.RULES_B for entry in suppressed)
     held = (only_b and any(_at(entry, F151) for entry in suppressed)
             and any(_at(entry, F135) for entry in findings) and not any(_at(entry, F151) for entry in findings))
+    uncommitted = section.get("rules_files_uncommitted")
+    if run_id == "R49":
+        held = held and isinstance(uncommitted, list) and runs.RULES_B in uncommitted
     return _verdict(S64_ASSERTIONS, _S64_OPTION_INDEX[run_id], run_id, held,
-                    "expected only %s's suppression of F151 and F135 kept; suppressed is %r, findings %r"
-                    % (runs.RULES_B, suppressed, findings))
+                    "expected only %s's suppression of F151 and F135 kept%s; suppressed is %r, findings %r, "
+                    "rules_files_uncommitted %r"
+                    % (runs.RULES_B, " and the file named uncommitted" if run_id == "R49" else "",
+                       suppressed, findings, uncommitted))
 
 
 def _check_s64(pair):
