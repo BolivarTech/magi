@@ -37,7 +37,7 @@ from smoke.secrets import PlantedSecret, mint_credential, scrub
 from smoke.runs.workspace import (Commit, GIT_TIMEOUT_S, LINK_NOT_FOLLOWED, LOG_DIR_PARTS, _chain_from_repository,
                                   _copy_tree_without_links, _error_detail, _linked_ancestor, _linked_component,
                                   _reject_links, _remove_tree, _resolved, _skip_top_level_logs, commit_files,
-                                  git_command, git_env, protected_candidates, verify_visible)
+                                  git_command, git_env, protected_candidates, verify_hidden, verify_visible)
 from smoke.runs.capture import _read_bounded, _regular_files_without_links
 from smoke.runs.loopback import (BACKEND_USER, ERROR_BACKEND_TOKEN, PASSWORD_PLACEHOLDER, RelayUnavailable,
                                  RequestBodies, RequestLog, USER_PLACEHOLDER, _BACKEND_KEY_VARIABLE,
@@ -477,6 +477,9 @@ class RunDefinition:
             ``(path, content)`` pairs. A review run reads its input from disk,
             so the input has to exist first. The workspace is rebuilt from
             nothing on every run, so the pairs are always written fresh.
+        ignored: Paths of :attr:`files` the run's own ``.gitignore`` must hide
+            from git. Every other file must be visible; these must not be, or
+            a run about an ignored file would prove nothing (exit 3).
         forbids_model_calls: Whether the run must end before any model is
             contacted. Its exit code and stderr cannot show that -- a product
             that paid for a model and then refused would read the same -- so
@@ -517,6 +520,7 @@ class RunDefinition:
     env: tuple[tuple[str, str | None], ...] = ()
     rotates: bool = False
     files: tuple[tuple[str, bytes], ...] = ()
+    ignored: tuple[str, ...] = ()
     forbids_model_calls: bool = False
     unreachable_embedder: bool = False
     records_requests: bool = False
@@ -1985,6 +1989,17 @@ DEFINITIONS: dict[str, RunDefinition] = {
         needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_REFUSED_TIMEOUT_S,
         files=scripted_source_files() + context_file(_context_body()),
         scripted=_suppression_script((("context_file", RULES_CONTEXT_PATH),))),
+    # R49 feeds S64 (hotfix 0.28.1): R30 with rules/b.toml excluded by the workspace's .gitignore,
+    # so the option's file applying shows that a user-chosen ignored rules file is accepted.
+    "R49": RunDefinition(
+        run_id="R49",
+        argv=_suppress_argv(RULES_B),
+        stdin=b"",
+        needs_trio=False, payload_size=PAYLOAD_SMALL, timeout_s=_RULES_CONTEXT_RUN_TIMEOUT_S,
+        files=scripted_source_files() + ((RULES_A, _RULES_A_BODY), (RULES_B, _RULES_B_BODY),
+                                         (".gitignore", RULES_B.encode("ascii") + b"\n")),
+        ignored=(RULES_B,),
+        scripted=_suppression_script((("suppress_file", RULES_A),))),
 }
 
 
@@ -2767,7 +2782,9 @@ class RunExecutor:
         # A tracked file the run rewrites (R20's dirty copy) is no untracked file git lists.
         committed = {path for step in definition.setup if isinstance(step, Commit)
                      for path, _ in step.files}
-        verify_visible(workspace, [path for path, _ in definition.files if path not in committed])
+        verify_visible(workspace, [path for path, _ in definition.files
+                                   if path not in committed and path not in definition.ignored])
+        verify_hidden(workspace, definition.ignored)
         return workspace
 
     def _write_files(self, definition: RunDefinition,

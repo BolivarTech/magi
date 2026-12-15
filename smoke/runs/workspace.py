@@ -254,6 +254,30 @@ def verify_visible(workspace, paths) -> None:
             "it from the product too" % (", ".join(hidden), workspace))
 
 
+def verify_hidden(workspace, paths) -> None:
+    """Check that git, run from *workspace*, lists none of *paths*.
+
+    A run that exercises an ignored rules file proves nothing if git can see
+    the file, so a listed path is a fact about the harness's workspace and
+    raises the harness error (exit 3), as :func:`verify_visible` does.
+
+    Complexity: ``O(output bytes)``.
+
+    Args:
+        workspace: The review workspace (a git repository of its own).
+        paths: Workspace-relative paths that must be hidden, ``/``-separated.
+
+    Raises:
+        HarnessError: If git fails, or lists any of *paths*.
+    """
+    listed = visible_paths(workspace)
+    shown = [path for path in paths if path in listed]
+    if shown:
+        raise HarnessError(
+            "git lists %s in %s, which the run needs hidden by .gitignore"
+            % (", ".join(shown), workspace))
+
+
 #: Upper-case ASCII letters to their lower-case forms, and nothing else.
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 

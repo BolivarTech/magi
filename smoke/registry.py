@@ -154,7 +154,11 @@ DECLARED_SCENARIO_COUNT = 72
 #: 223 on 2026-12-14: S64 adds 1 assertion (a --context path outside the workspace is refused before any
 #: model call, naming the option, beside a valid context_file in the toml: REQ-S01's out-of-workspace
 #: context and CLI over toml for the context), REQ-C09 and C11, v0.28.0. The scenario count stays 72.
-DECLARED_ASSERTION_COUNT = 223
+#:
+#: 224 on 2026-12-15: S64 adds 1 assertion (a --suppress file the workspace's .gitignore excludes still
+#: applies for the run: a rules file the user names may stay out of version control), REQ-C11, v0.28.1.
+#: The scenario count stays 72.
+DECLARED_ASSERTION_COUNT = 224
 
 #: A scenario takes the run it declared, and -- only when it declares
 #: needs_ambient -- the ambient state as a second argument. The union is

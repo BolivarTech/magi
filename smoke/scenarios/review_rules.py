@@ -20,7 +20,8 @@ or nothing at all is read off the bytes that left the process:
   replaces it for the run, and a ``--suppress`` outside the workspace or a
   missing ``context_file`` is refused before any model call, naming it; so is a
   ``--context`` outside the workspace beside a valid ``context_file`` (R48),
-  naming the option, which shows the option replaced the key.
+  naming the option, which shows the option replaced the key. A ``--suppress``
+  file the workspace's ``.gitignore`` excludes still applies (R49).
 * S65 (R29, C-S5, C-S6, C-S15): the suppressed finding leaves the main list
   for ``suppressed`` and the text's ``## Suppressed``, never reaches the gate,
   the entry that matched nothing is reported, and every entry reaches the
@@ -85,6 +86,7 @@ S64_ASSERTIONS = (
     "a context_file that does not exist is refused before any model call, naming context_file",
     "a --context path outside the workspace is refused before any model call, naming --context, "
     "though the toml's context_file is valid",
+    "a --suppress file .gitignore excludes still applies for the run",
 )
 S65_ASSERTIONS = (
     "the suppressed finding is listed under code_review.suppressed with its reason, entry and suppress_file",
@@ -436,8 +438,8 @@ def _reviewed(texts, indexes, run_id, run):
     # defect (exit 3) rather than being judged as S64.2.
     if texts is S64_ASSERTIONS and run_id == "R29":
         return [_check_s64_toml(section)]
-    if texts is S64_ASSERTIONS and run_id == "R30":
-        return [_check_s64_option(section)]
+    if texts is S64_ASSERTIONS and run_id in ("R30", "R49"):
+        return [_check_s64_option(section, run_id)]
     raise HarnessError("no checks read run %s for the assertions %r" % (run_id, texts))
 
 
@@ -636,33 +638,40 @@ def _check_s64_toml(section):
                     "code_review.suppressed holds no finding suppressed by %s: %r" % (runs.RULES_A, suppressed))
 
 
-def _check_s64_option(section):
-    """Judge S64.2 over R30: ``--suppress`` replaced the toml's file.
+#: The S64 assertion each ``--suppress`` run feeds: R30 the replacement of the toml's file, R49 the
+#: same replacement with ``RULES_B`` excluded by ``.gitignore`` (hotfix 0.28.1).
+_S64_OPTION_INDEX = {"R30": 1, "R49": 5}
+
+
+def _check_s64_option(section, run_id):
+    """Judge S64.2 over R30, or S64.6 over R49: ``--suppress`` replaced the toml's file.
 
     Every suppressed finding is attributed to ``RULES_B``, there is at least one and one is F151;
-    F135 (``RULES_A``'s, unapplied) stays in ``findings`` and F151 is not there.
+    F135 (``RULES_A``'s, unapplied) stays in ``findings`` and F151 is not there. In R49 ``RULES_B``
+    is excluded by the workspace's ``.gitignore``, so the same check shows it was accepted.
 
     Args:
-        section: R30's ``code_review`` summary (``{}`` when absent).
+        section: The run's ``code_review`` summary (``{}`` when absent).
+        run_id: ``R30`` or ``R49``.
 
     Returns:
-        Finding: S64.2's.
+        Finding: S64.2's or S64.6's.
     """
     suppressed = _entries(section.get("suppressed"))
     findings = _entries(section.get("findings"))
     only_b = bool(suppressed) and all(_field(entry, "suppress_file") == runs.RULES_B for entry in suppressed)
     held = (only_b and any(_at(entry, F151) for entry in suppressed)
             and any(_at(entry, F135) for entry in findings) and not any(_at(entry, F151) for entry in findings))
-    return _verdict(S64_ASSERTIONS, 1, "R30", held,
+    return _verdict(S64_ASSERTIONS, _S64_OPTION_INDEX[run_id], run_id, held,
                     "expected only %s's suppression of F151 and F135 kept; suppressed is %r, findings %r"
                     % (runs.RULES_B, suppressed, findings))
 
 
 def _check_s64(pair):
-    """Judge S64 over R29-R32 and R48.
+    """Judge S64 over R29-R32, R48 and R49.
 
     Args:
-        pair: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ..., "R48": ...}``, a ``None`` entry for a
+        pair: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ..., "R48": ..., "R49": ...}``, a ``None`` entry for a
             run without a capture.
 
     Returns:
@@ -676,7 +685,8 @@ def _check_s64(pair):
             + [_refusal(texts, 2, "R31", pair.get("R31"), (SUPPRESS_OPTION, runs.RULES_OUTSIDE_CAUSE)),
                _refusal(texts, 3, "R32", pair.get("R32"), (RULES_CONTEXT_FILE_KEY,)),
                # MAGI FIX (S6 B2 loop1): REQ-S01 «Contexto», an outside --context over a valid toml key.
-               _refusal(texts, 4, "R48", pair.get("R48"), (RULES_CONTEXT_OPTION, runs.RULES_OUTSIDE_CAUSE))])
+               _refusal(texts, 4, "R48", pair.get("R48"), (RULES_CONTEXT_OPTION, runs.RULES_OUTSIDE_CAUSE))]
+            + _reviewed(texts, (5,), "R49", pair.get("R49")))
 
 
 def _check_s65(section, text, requests):
@@ -1008,12 +1018,12 @@ def an_oversized_context_is_refused(run):
     yield from _judge(S63_ASSERTIONS, run)
 
 
-@scenario("S64", assertions=S64_ASSERTIONS, run=("R29", "R30", "R31", "R32", "R48"))
+@scenario("S64", assertions=S64_ASSERTIONS, run=("R29", "R30", "R31", "R32", "R48", "R49"))
 def the_suppression_file_follows_cli_over_toml(run):
     """Check the rules files' precedence and the refusal of an outside or missing rules path.
 
     Args:
-        run: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ..., "R48": ...}``, each a ``RunResult`` or
+        run: ``{"R29": ..., "R30": ..., "R31": ..., "R32": ..., "R48": ..., "R49": ...}``, each a ``RunResult`` or
             ``None``.
 
     Yields:

@@ -60,7 +60,8 @@ from smoke.runs.workspace import (CHANGED_AFTER_LISTING, Commit, GIT_ENV_PREFIX,
                                   PRODUCT_GIT_VARIABLES, PRODUCT_MAX_OPERATOR_GIT_CONFIG_ENTRIES,
                                   PRODUCT_OPERATOR_GIT_PREFIXES, PRODUCT_OPERATOR_GIT_VARIABLES, READ_CHUNK_BYTES,
                                   REPOSITORY_ROOT, TRIMMED_TRAILING, commit_files, git_command, git_env,
-                                  protected_candidates, same_product_name, verify_visible, visible_paths)
+                                  protected_candidates, same_product_name, verify_hidden, verify_visible,
+                                  visible_paths)
 from smoke.runs.capture import (MAX_ENVIRONMENT_LOG_FILE_BYTES, MAX_ENVIRONMENT_LOG_TOTAL_BYTES,
                                 MAX_REVIEW_LOG_FILE_BYTES, MAX_REVIEW_LOG_TOTAL_BYTES, OVER_ENTRY_CAP, OVER_FILE_CAP,
                                 OVER_TOTAL_CAP, read_log_files)
@@ -167,7 +168,7 @@ __all__ = [
     "review_input_files", "review_keyblock_files", "review_masked_files", "review_skipped_files",
     "rewrite_code_review", "same_product_name", "scratch_root", "scripted_batch_files", "scripted_finding",
     "scripted_source_files",
-    "trio_bodies", "verify_visible", "visible_paths",
+    "trio_bodies", "verify_hidden", "verify_visible", "visible_paths",
     "workspace_root",
 ]
 
