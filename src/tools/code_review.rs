@@ -1084,20 +1084,48 @@ impl ReviewRulesConfig {
         context: Option<&Path>,
         suppress: Option<&Path>,
     ) -> Result<ReviewOptions, ReviewError> {
+        self.resolve_in(context, suppress, &self.section, false)
+    }
+
+    pub(crate) fn resolve_model_context(
+        &self,
+        context: Option<&Path>,
+    ) -> Result<ReviewOptions, ReviewError> {
+        let Some(context) = context else {
+            return self.resolve(None, None);
+        };
+        let mut only_context = self.section.clone();
+        only_context.suppress_file = None;
+        let strict = self.resolve_in(Some(context), None, &only_context, true)?;
+        let mut only_suppress = self.section.clone();
+        only_suppress.context_file = None;
+        let lenient = self.resolve_in(None, None, &only_suppress, false)?;
+        Ok(ReviewOptions {
+            context: strict.context,
+            suppressions: lenient.suppressions,
+        })
+    }
+
+    fn resolve_in(
+        &self,
+        context: Option<&Path>,
+        suppress: Option<&Path>,
+        section: &magi_rs::review::config::CodeReviewSection,
+        refuse_ignored: bool,
+    ) -> Result<ReviewOptions, ReviewError> {
         let guard = PathGuard::new(self.workspace.clone())
             .map_err(|e| ReviewError::Io(egress_text(&e.to_string())))?;
         let root = guard.workspace_root().to_path_buf();
         let git = ScrubbedGit::new(root.clone());
         let guarded = |p: &Path| review_path_guard(&guard, p);
-        let is_ignored = |shown: &str| named_file_ignored(shown, &root, &git);
-        resolve_review_options(
-            context,
-            suppress,
-            &self.section,
-            &root,
-            &guarded,
-            &is_ignored,
-        )
+        let is_ignored = |shown: &str| {
+            if refuse_ignored {
+                named_file_ignored(shown, &root, &git)
+            } else {
+                Ok(false)
+            }
+        };
+        resolve_review_options(context, suppress, section, &root, &guarded, &is_ignored)
     }
 }
 
@@ -1199,7 +1227,7 @@ impl CodeReviewTool {
             };
         };
         rules
-            .resolve(context.as_deref(), None)
+            .resolve_model_context(context.as_deref())
             .map_err(|e| match e {
                 ReviewError::RulesFile { key, path, cause } if key == CONTEXT_OPTION => {
                     ReviewError::RulesFile {
@@ -2020,7 +2048,7 @@ impl ProductionReviewRunner {
     /// As [`reread_review_options`].
     fn reread(&self, options: &ReviewOptions) -> Result<RereadRules, ReviewError> {
         let guard = |p: &Path| self.guard(p);
-        let is_ignored = |shown: &str| named_file_ignored(shown, &self.workspace, &self.git);
+        let is_ignored = |_: &str| -> Result<bool, ReviewError> { Ok(false) };
         reread_review_options(options, &self.workspace, &guard, &is_ignored)
     }
 
