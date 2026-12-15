@@ -1103,7 +1103,9 @@ const CAUSE_UNREADABLE: &str = "cannot be read";
 /// A rules file goes to the trio, so it obeys the review's egress rule for a named file: after
 /// the regular-file check and before any read, its shown path is refused when
 /// `is_never_reviewed` holds, then when `is_ignored(shown)` answers `true`. Neither check reads
-/// the file. An empty suppressions file is a file in use (`Some` with no entries, REQ-C05); a
+/// the file. What counts as ignored is the caller's decision: `magi-rs` answers `true` only for
+/// a context path the agent tool's model chose, and passes a predicate that never refuses for
+/// paths the user names (`--context`, `--suppress`, `context_file`, `suppress_file`). An empty suppressions file is a file in use (`Some` with no entries, REQ-C05); a
 /// blank context file is no context (REQ-C01).
 ///
 /// # Arguments
@@ -1210,8 +1212,10 @@ pub struct RereadRules {
 /// default `approved` reads nothing.
 ///
 /// What binds an approved plan to its rules files (REQ-C18) therefore never reads a file the
-/// resolver would refuse: a file replaced after the approval by a hard link, a link into `.git`
-/// or an ignored file fails here, whatever bytes it holds.
+/// resolver would refuse: a file replaced after the approval by a hard link or a link into
+/// `.git` fails here, whatever bytes it holds, and so does an ignored file when `is_ignored`
+/// says so. `magi-rs` passes a predicate that never refuses here: the `.gitignore` check of an
+/// agent-chosen context runs at load, and the digest binds the bytes that passed it.
 ///
 /// # Arguments
 /// * `approved` - The options the plan was approved with.
