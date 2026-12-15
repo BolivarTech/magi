@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.28.0
-# Date: 2026-12-12
+# Version: 0.28.1
+# Date: 2026-12-15
 """S58 and R22: a review with seeded history and an unreachable embedder (RV07, RV-S8)."""
 
 import dataclasses

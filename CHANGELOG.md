@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While the version is `0.x`, the **minor** position signals significant or breaking
 changes and the **patch** position signals backward-compatible fixes.
 
+## [0.28.1] - 2026-12-15
+
+### Fixed
+
+- **A rules file you name works even when `.gitignore` excludes it.** In 0.28.0, `--context`, `--suppress`, `context_file` and `suppress_file` refused a path `.gitignore` excludes, so notes meant for one round had to go under version control. Now they load. If you want them versioned, take them out of `.gitignore` and commit them. Such a file is listed under `rules_files_uncommitted`, like an untracked one. Two refusals stay: a path the review never sends (`.git`, `.magi`, the memory database) on every surface, and, in the agent tool, a `context` path that `.gitignore` excludes, because there the model picks the path. Nothing changes for the files being reviewed.
+
 ## [0.28.0] - 2026-12-12
 
 **Upgrading from 0.27:** the `code-review` JSON report only gains keys: `gate_dropped`, `context_file`, `suppress_file`, `suppressed`, `suppressions_unused`, `suppressed_reported_by`, `verdict_may_rest_on_suppressed`, `rules_files_in_change` and `rules_files_uncommitted`. No existing key changes or goes away. Without a context file or a suppression file, the report and the prompts are those of 0.27.2, and the new keys are empty or `null`. **For users of the `magi_rs` library:** `review::pipeline::plan_review` takes a new last argument, `options: &ReviewOptions`, and `ReviewRequest` has a new public field, `options`. Pass `ReviewOptions::default()` (from `review::rules`) to keep the 0.27.2 behavior. Code that calls `plan_review` or builds `ReviewRequest` with a struct literal stops compiling until it adds them, a breaking change that semver allows in a 0.x minor release.

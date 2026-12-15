@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.28.0
-# Date: 2026-12-12
+# Version: 0.28.1
+# Date: 2026-12-15
 
 """The run definitions, their inputs and the executor, plus the module state.
 

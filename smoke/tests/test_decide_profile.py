@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
-# Version: 0.28.0
-# Date: 2026-12-12
+# Version: 0.28.1
+# Date: 2026-12-15
 """The cheap profile's decision model, the preflight's view of it, and the decide scenario count."""
 
 import tomllib
