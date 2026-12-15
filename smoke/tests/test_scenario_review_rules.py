@@ -280,7 +280,7 @@ KEPT_135 = {"file": "scripted/config.py", "line": 135, "title": "Config change b
 
 class S64Tests(unittest.TestCase):
 
-    def _runs(self, r29=None, r30=None, r31=None, r32=None, r48=None):
+    def _runs(self, r29=None, r30=None, r31=None, r32=None, r48=None, r49=None):
         return {
             "R29": r29 or _result("R29", _summary(suppressed=[SUPPRESSED_135], findings=[KEPT_151])),
             "R30": r30 or _result("R30", _summary(suppressed=[SUPPRESSED_151_B], findings=[KEPT_135])),
@@ -289,7 +289,18 @@ class S64Tests(unittest.TestCase):
             "R32": r32 or _result("R32", None, (PROBE,), exit_code=2, stderr=b"context_file: not found"),
             "R48": r48 or _result("R48", None, (PROBE,), exit_code=2,
                                   stderr=b"--context ../outside.md: is outside the workspace"),
+            "R49": r49 or _result("R49", _summary(suppressed=[SUPPRESSED_151_B], findings=[KEPT_135])),
         }
+
+    def test_an_ignored_suppress_file_that_was_refused_fails(self) -> None:
+        # Hotfix 0.28.1: the 0.28.0 behavior, an ignored --suppress refused before any model call.
+        r49 = _result("R49", None, (PROBE,), exit_code=2,
+                      stderr=b"--suppress rules/b.toml: is excluded by .gitignore")
+        self.assertEqual(Outcome.FAIL, self._outcomes(r49=r49)[rules.S64_ASSERTIONS[5]])
+
+    def test_an_ignored_suppress_file_that_suppressed_nothing_fails(self) -> None:
+        r49 = _result("R49", _summary(suppressed=[], findings=[KEPT_151, KEPT_135]))
+        self.assertEqual(Outcome.FAIL, self._outcomes(r49=r49)[rules.S64_ASSERTIONS[5]])
 
     def test_an_outside_context_option_that_reached_the_trio_fails(self) -> None:
         # MAGI FIX (S6 B2 loop1): REQ-S01 named an outside --context and CLI over toml for the context.

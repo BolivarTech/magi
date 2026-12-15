@@ -393,6 +393,21 @@ class VisibilityPreflightTests(unittest.TestCase):
             root = self._repo(tmp, None)
             runs.verify_visible(root, ("gen/a.rs",))
 
+    @unittest.skipUnless(_git_available(), "git is required")
+    def test_a_file_meant_to_be_ignored_that_git_lists_is_a_harness_error(self) -> None:
+        # Hotfix 0.28.1: R49 relies on .gitignore hiding its rules file; were it listed, the run
+        # would prove nothing about an ignored file, so the harness stops instead of judging.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp, None)
+            with self.assertRaises(HarnessError):
+                runs.verify_hidden(root, ("gen/a.rs",))
+
+    @unittest.skipUnless(_git_available(), "git is required")
+    def test_a_file_git_hides_passes_the_hidden_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._repo(tmp, "gen/a.rs\n")
+            runs.verify_hidden(root, ("gen/a.rs",))
+
 
     @unittest.skipUnless(_git_available(), "git is required")
     def test_a_repository_selecting_environment_does_not_redirect_the_query(self) -> None:

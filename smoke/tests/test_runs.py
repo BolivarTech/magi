@@ -378,8 +378,18 @@ class DefinitionTableTests(unittest.TestCase):
         self.assertEqual(["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15",
                           "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "R25", "R26", "R27",
                           "R28", "R29", "R30", "R31", "R32", "R34", "R35", "R36", "R37", "R38", "R39", "R40", "R41",
-                          "R42", "R44", "R45", "R46", "R45b", "R47", "R48"],
+                          "R42", "R44", "R45", "R46", "R45b", "R47", "R48", "R49"],
                          list(runs.DEFINITIONS))
+
+    def test_r49_names_a_suppression_file_its_gitignore_hides(self) -> None:
+        # Hotfix 0.28.1: R49 is R30 with rules/b.toml excluded by the workspace's .gitignore.
+        definition = runs.DEFINITIONS["R49"]
+        argv = list(definition.argv)
+        self.assertEqual(runs.RULES_B, argv[argv.index("--suppress") + 1])
+        self.assertEqual((runs.RULES_B,), definition.ignored)
+        files = dict(definition.files)
+        self.assertIn(runs.RULES_B, files)
+        self.assertIn(runs.RULES_B, files[".gitignore"].decode("ascii").splitlines())
 
     def test_every_invocation_asks_for_json_and_names_the_workspace(self) -> None:
         for run_id, definition in runs.DEFINITIONS.items():
