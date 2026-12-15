@@ -5188,6 +5188,24 @@ mod tests {
         assert_eq!(plan.options, options);
     }
 
+    #[test]
+    fn a_plan_with_a_gitignored_rules_file_the_user_named_is_approved() {
+        // Hotfix 0.28.1: the re-read that binds the plan to its rules files (REQ-C18) applies the
+        // policy they were loaded with, so a user-chosen ignored file does not fail at planning.
+        let (_tmp, ws, options) = workspace_with_suppressions();
+        git_in(&ws, &["init", "-q"]);
+        std::fs::write(ws.join(".gitignore"), "docs/s.toml\n").expect(".gitignore");
+        let runner = production_runner(&ws, Arc::new(CountingConsult::default()));
+        let plan = runner
+            .plan(&ReviewInput::File("src".into()), options.clone())
+            .expect("an ignored rules file the user named plans");
+        assert_eq!(plan.options, options);
+        assert_ne!(
+            plan.rules_digest, [0u8; 32],
+            "the file is bound to the plan"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_rules_path_that_links_outside_the_workspace_is_refused() {
@@ -6493,42 +6511,85 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_rules_config_refuses_what_gitignore_excludes_or_the_review_never_sends() {
-        // [CP2-13-C4] C-S20 / REQ-C11 [U-CP2-2], end to end over a real repository: the production
-        // predicate is the review's named-file rule (`a_named_file_that_gitignore_matches_is_refused…`).
-        // The causes are C2's constants (private from its Green), so their text is pinned here.
+    /// A git work tree whose `.gitignore` excludes `local.md` and `local.toml` (both valid rules
+    /// files), with `.magi/notes.md` and the untracked, not ignored `kept.md`.
+    fn ignoring_workspace() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ws = dunce::canonicalize(tmp.path()).expect("canonical");
         git_in(&ws, &["init", "-q"]);
-        std::fs::write(ws.join(".gitignore"), "local.md\n").expect(".gitignore");
+        std::fs::write(ws.join(".gitignore"), "local.md\nlocal.toml\n").expect(".gitignore");
         std::fs::write(ws.join("local.md"), "ratified\n").expect("local.md");
+        std::fs::write(ws.join("local.toml"), RULES_SUPPRESSIONS).expect("local.toml");
         std::fs::create_dir_all(ws.join(".magi")).expect(".magi");
         std::fs::write(ws.join(".magi").join("notes.md"), "ratified\n").expect("notes.md");
         std::fs::write(ws.join("kept.md"), "ratified\n").expect("kept.md");
+        (tmp, ws)
+    }
+
+    #[test]
+    fn the_rules_config_loads_a_gitignored_file_the_user_names_and_refuses_a_never_sent_one() {
+        // Hotfix 0.28.1 (supersedes the `.gitignore` half of [CP2-13-C4] / REQ-C11 [U-CP2-2] for
+        // user-chosen paths): a rules file may be temporary and kept out of version control, so a
+        // path the user names through `--context`/`--suppress` or the toml keys loads even when
+        // `.gitignore` excludes it. A path the review never sends is still refused.
+        let (_tmp, ws) = ignoring_workspace();
         let section: magi_rs::review::config::CodeReviewSection =
-            toml::from_str("model = \"g\"\nmin_confidence = 0.5\n").expect("section");
+            toml::from_str("model = \"g\"\nmin_confidence = 0.5\ncontext_file = \"local.md\"\n")
+                .expect("section");
         let rules = ReviewRulesConfig::new(ws, section);
-        for (path, cause) in [
-            ("local.md", "is excluded by .gitignore"),
-            (".magi/notes.md", "is a path the review never sends"),
-        ] {
-            match rules.resolve(Some(Path::new(path)), None) {
-                Err(
-                    e @ ReviewError::RulesFile {
-                        key: "--context", ..
-                    },
-                ) => {
-                    assert!(e.to_string().contains(cause), "{path}: {e}");
-                }
-                other => panic!("{path}: expected RulesFile naming --context, got {other:?}"),
-            }
+        let cli = rules
+            .resolve(None, Some(Path::new("local.toml")))
+            .expect("an ignored --suppress file loads");
+        assert_eq!(cli.suppressions.expect("loaded").path(), "local.toml");
+        assert_eq!(cli.context.expect("toml key").path(), "local.md");
+        let flag = rules
+            .resolve(Some(Path::new("local.md")), None)
+            .expect("an ignored --context file loads");
+        assert!(flag.context.is_some(), "local.md is the context in use");
+        match rules.resolve(Some(Path::new(".magi/notes.md")), None) {
+            Err(
+                e @ ReviewError::RulesFile {
+                    key: "--context", ..
+                },
+            ) => assert!(
+                e.to_string().contains("is a path the review never sends"),
+                "{e}"
+            ),
+            other => panic!("expected RulesFile naming --context, got {other:?}"),
         }
         // The control: untracked and not ignored still loads (REQ-C17 admits it).
         let kept = rules
             .resolve(Some(Path::new("kept.md")), None)
             .expect("an untracked file loads");
         assert!(kept.context.is_some(), "kept.md is the context in use");
+    }
+
+    #[test]
+    fn the_tool_refuses_a_gitignored_context_the_model_names_but_loads_an_ignored_toml_file() {
+        // Hotfix 0.28.1: the tool's `context` is written by the model, so `.gitignore` still
+        // refuses it (an ignored `.env` must not reach the trio on the model's word); the toml's
+        // `suppress_file` is the user's choice and loads even when ignored.
+        let (_tmp, ws) = ignoring_workspace();
+        let section: magi_rs::review::config::CodeReviewSection =
+            toml::from_str("model = \"g\"\nmin_confidence = 0.5\nsuppress_file = \"local.toml\"\n")
+                .expect("section");
+        let tool = CodeReviewTool::new(Arc::new(FakeRunner::default()), true)
+            .with_rules(ReviewRulesConfig::new(ws, section));
+        match tool.options_for(&serde_json::json!({"path": "src", "context": "local.md"})) {
+            Err(e @ ReviewError::RulesFile { key, .. }) if key == CONTEXT_FIELD => {
+                assert!(e.to_string().contains("is excluded by .gitignore"), "{e}")
+            }
+            other => panic!("expected RulesFile naming `context`, got {other:?}"),
+        }
+        let toml_only = tool
+            .options_for(&serde_json::json!({"path": "src"}))
+            .expect("the ignored toml suppress_file loads");
+        assert_eq!(toml_only.suppressions.expect("loaded").path(), "local.toml");
+        let both = tool
+            .options_for(&serde_json::json!({"path": "src", "context": "kept.md"}))
+            .expect("a not-ignored model context beside an ignored toml file");
+        assert_eq!(both.context.expect("context").path(), "kept.md");
+        assert_eq!(both.suppressions.expect("loaded").path(), "local.toml");
     }
 
     /// Runs git in `dir` with a local identity and no autocrlf.
