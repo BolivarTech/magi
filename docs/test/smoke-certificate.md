@@ -1,16 +1,16 @@
 # Smoke Certificate
 
-- version: 0.28.0
-- commit: 0f286e4f
-- date: 2026-12-14 (UTC)
+- version: 0.28.1
+- commit: f9153196
+- date: 2026-12-16 (UTC)
 - profile: product defaults (no --profile)
-- binary: sha256 ff54b9f3bcb9964477b688c156107d4420468e44c4fa165e49f4e3732462a7b6 (rebuilt from the commit above)
-- real cost: 47 backend run(s) in 2375s
-- rounds needed: 3
+- binary: sha256 6df596f50f4365fa1ad8b39266b69d7fecda62d105e8a9467a177f73652f8857 (rebuilt from the commit above)
+- real cost: 48 backend run(s) in 2562s
+- rounds needed: 2
 - scope: 72 of 72 scenarios evaluated
 - contract coverage: StructuredVerdicts v0.14.3 (6/6 REQ-EA); Vault v0.9.0, Headless v0.10.0, MagiCore MS1-MS3, OperationBudget, CodeReviewRounds v0.28.0 (U1, U2) -- partial
-- environment: active memories not measured, 1232 KB database, 1069 KB archived
-- result: 223 passed, 0 not passed, 223 total
+- environment: active memories not measured, 1310 KB database, 1107 KB archived
+- result: 224 passed, 0 not passed, 224 total
 
 [PASS] D1 - decide answers one question of each type against local Ollama with exit 0
 [PASS] D1 - every answer carries a Magi confidence between 0 and 1
@@ -209,6 +209,7 @@
 [PASS] S64 run=R31 - a --suppress path outside the workspace is refused before any model call, naming --suppress
 [PASS] S64 run=R32 - a context_file that does not exist is refused before any model call, naming context_file
 [PASS] S64 run=R48 - a --context path outside the workspace is refused before any model call, naming --context, though the toml's context_file is valid
+[PASS] S64 run=R49 - a --suppress file .gitignore excludes still applies for the run and is named under code_review.rules_files_uncommitted
 [PASS] S65 run=R29 - the suppressed finding is listed under code_review.suppressed with its reason, entry and suppress_file
 [PASS] S65 run=R29 - the suppressed finding is not in the main findings list
 [PASS] S65 run=R29 - the suppressed finding never reaches the gate
